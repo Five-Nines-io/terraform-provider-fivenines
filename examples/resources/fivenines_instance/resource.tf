@@ -3,8 +3,6 @@
 resource "fivenines_instance" "web_server" {
   display_name = "Web Server (Production)"
   description  = "Primary web tier"
-
-  host_group_id = fivenines_host_group.production.id
 }
 
 # The full monitoring configuration is writable too. Collector settings not

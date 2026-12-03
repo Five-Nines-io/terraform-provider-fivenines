@@ -47,9 +47,8 @@ func isNotFound(err error) bool {
 }
 
 func vanishedHostGroupDetail(id int64) string {
-	return fmt.Sprintf("Host group %d was removed outside of Terraform — the API deletes a group once its "+
-		"last instance leaves it. Re-run the apply to recreate it; if the plan was saved or refreshing is "+
-		"disabled, refresh first so Terraform can see it is gone.", id)
+	return fmt.Sprintf("Host group %d was removed outside of Terraform. Re-run the apply to recreate it; "+
+		"if the plan was saved or refreshing is disabled, refresh first so Terraform can see it is gone.", id)
 }
 
 // settledPosition decides which position an apply records: the one Terraform
@@ -84,9 +83,8 @@ func (r *hostGroupResource) Metadata(_ context.Context, req resource.MetadataReq
 
 func (r *hostGroupResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages a FiveNines host group. Note that the API deletes a group automatically " +
-			"once its last instance leaves it; Terraform treats the vanished group as removed and " +
-			"recreates it on the next apply.",
+		Description: "Manages a FiveNines host group. A group deleted outside Terraform is treated as " +
+			"removed and recreated on the next apply.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{
 				Description: "Unique identifier.",
@@ -186,8 +184,8 @@ func (r *hostGroupResource) Read(ctx context.Context, req resource.ReadRequest, 
 
 	group, _, err := r.client.GetHostGroup(ctx, state.ID.ValueInt64())
 	if err != nil {
-		// The API drops a group as soon as its last instance leaves it, so a 404 here
-		// is an expected outcome rather than a hard failure.
+		// A group deleted outside Terraform answers 404: an expected outcome rather
+		// than a hard failure.
 		if isNotFound(err) {
 			tflog.Debug(ctx, "Host group no longer exists, removing from state", map[string]interface{}{"id": state.ID.ValueInt64()})
 			resp.State.RemoveResource(ctx)

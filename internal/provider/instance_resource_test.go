@@ -27,45 +27,34 @@ resource "fivenines_instance" "test" {
 
 // The writable host-settings surface against the real API: configured
 // settings and a credential land and read back, the credential drops without
-// wiping the stored value, and the host leaves its group when the reference
-// goes. The PlanOnly steps are the live half of what the plan tests assert
+// wiping the stored value, and no write carries the read-only host_group_id
+// (the API answers 422 deprecated_parameter to one that does). The PlanOnly steps are the live half of what the plan tests assert
 // against a fake — no setting may plan a permanent diff.
 func TestAccInstance_settings(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-instance")
-	group := acctest.RandomWithPrefix("tf-acc-group")
 
 	full := fmt.Sprintf(providerConfig+`
-resource "fivenines_host_group" "test" {
-  name = %[2]q
-}
-
 resource "fivenines_instance" "test" {
   display_name   = %[1]q
   description    = "managed by terraform"
   cluster_name   = "tf-acc"
-  host_group_id  = fivenines_host_group.test.id
   docker_enabled = true
   redis_enabled  = true
   redis_port     = 6390
   redis_password = "s3cret"
 }
-`, name, group)
+`, name)
 
-	// The credential and the group reference are gone; docker_enabled is no
-	// longer managed. On the wire: redis_enabled flips, host_group_id clears
-	// to an explicit null, and the rest is simply omitted.
+	// The credential is gone; docker_enabled is no longer managed. On the
+	// wire: redis_enabled flips, and the rest is simply omitted.
 	trimmed := fmt.Sprintf(providerConfig+`
-resource "fivenines_host_group" "test" {
-  name = %[2]q
-}
-
 resource "fivenines_instance" "test" {
   display_name  = %[1]q
   description   = "managed by terraform"
   cluster_name  = "tf-acc"
   redis_enabled = false
 }
-`, name, group)
+`, name)
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -81,7 +70,6 @@ resource "fivenines_instance" "test" {
 					resource.TestCheckResourceAttr("fivenines_instance.test", "redis_port", "6390"),
 					resource.TestCheckResourceAttr("fivenines_instance.test", "redis_password_set", "true"),
 					resource.TestCheckResourceAttr("fivenines_instance.test", "mysql_password_set", "false"),
-					resource.TestCheckResourceAttrSet("fivenines_instance.test", "host_group_id"),
 				),
 			},
 			{Config: full, PlanOnly: true},
@@ -102,8 +90,6 @@ resource "fivenines_instance" "test" {
 					resource.TestCheckNoResourceAttr("fivenines_instance.test", "redis_password"),
 					resource.TestCheckResourceAttr("fivenines_instance.test", "redis_password_set", "true"),
 					resource.TestCheckResourceAttr("fivenines_instance.test", "docker_enabled", "true"),
-					// The group reference is a clear, not a keep.
-					resource.TestCheckNoResourceAttr("fivenines_instance.test", "host_group_id"),
 				),
 			},
 			{Config: trimmed, PlanOnly: true},

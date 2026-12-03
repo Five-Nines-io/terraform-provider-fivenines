@@ -43,7 +43,7 @@ func (d *hostGroupsDataSource) Metadata(_ context.Context, req datasource.Metada
 
 func (d *hostGroupsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Lists the host groups in the organization, so a `host_group_id` can be looked " +
+		Description: "Lists the host groups in the organization, so a group id can be looked " +
 			"up by name instead of hardcoded. All filters are optional and are combined; omitting " +
 			"them returns every group, in the dashboard's display order.",
 		Attributes: map[string]schema.Attribute{
@@ -78,7 +78,7 @@ func (d *hostGroupsDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"id": schema.Int64Attribute{
-							Description: "Host group ID, the value a `host_group_id` argument expects.",
+							Description: "Host group ID, the value `fivenines_instance.host_group_id` reports.",
 							Computed:    true,
 						},
 						"name": schema.StringAttribute{

@@ -454,3 +454,71 @@ resource "fivenines_status_page" "test" {
 		},
 	})
 }
+
+// A custom_domain that is only known at apply time (here derived from
+// timestamp(), which a plan cannot resolve) has to leave custom_domain_enabled
+// unknown in the plan. Terraform plans the resource again during the apply,
+// with the domain known, and the modifier decides then: on create "a domain on
+// a new page turns it on", on an update whose domain resolves to "" "clearing
+// the domain turns it off". Any known guess at plan time (the stored toggle,
+// or false) disagrees with that final plan, and Terraform aborts the apply
+// with "Provider produced inconsistent final plan".
+//
+// Value: protects=a plan with a custom_domain unknown until apply (create turns the toggle on, an update clearing the domain turns it off, no inconsistent final plan); fails_when=customDomainEnabledModifier plans a known value (the stored toggle, or false) while the domain is unknown, verified by mutating the modifier in a scratch copy: both variants fail only this test; why_new=no other plan test has an unknown custom_domain, and the unit rows for customDomainEnabledFor do not drive the modifier itself; seam=none; no_claim=customDomainEnabledInput's unknown branch, which Terraform's apply-time re-plan never reaches, or an unknown domain resolving to a different non-empty domain
+func TestStatusPagePlan_DomainKnownOnlyAtApply(t *testing.T) {
+	fake := newStatusPageFake(t, true)
+	planTest(t, fake.handler)
+
+	// ignore_changes keeps terraform_data's output stable once created, so the
+	// domain is unknown only in the step that creates or replaces it.
+	cfg := func(generation, domain string) string {
+		return providerConfig + fmt.Sprintf(`
+resource "terraform_data" "domain" {
+  input            = timestamp()
+  triggers_replace = %q
+  lifecycle {
+    ignore_changes = [input]
+  }
+}
+
+resource "fivenines_status_page" "test" {
+  name          = "ACME Status"
+  custom_domain = terraform_data.domain.output != "" ? %q : "unreachable"
+}`, generation, domain)
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg("1", "status.acme.com"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectUnknownValue(statusPageAddr, tfjsonpath.New("custom_domain")),
+						plancheck.ExpectUnknownValue(statusPageAddr, tfjsonpath.New("custom_domain_enabled")),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(statusPageAddr, "custom_domain", "status.acme.com"),
+					resource.TestCheckResourceAttr(statusPageAddr, "custom_domain_enabled", "true"),
+					func(_ *terraform.State) error { return expectSent(fake, "custom_domain_enabled", true) },
+				),
+			},
+			{Config: cfg("1", "status.acme.com"), PlanOnly: true},
+			{
+				Config: cfg("2", ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectUnknownValue(statusPageAddr, tfjsonpath.New("custom_domain")),
+						plancheck.ExpectUnknownValue(statusPageAddr, tfjsonpath.New("custom_domain_enabled")),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(statusPageAddr, "custom_domain", ""),
+					resource.TestCheckResourceAttr(statusPageAddr, "custom_domain_enabled", "false"),
+					func(_ *terraform.State) error { return expectSent(fake, "custom_domain_enabled", false) },
+				),
+			},
+			{Config: cfg("2", ""), PlanOnly: true},
+		},
+	})
+}

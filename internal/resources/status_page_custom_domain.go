@@ -209,8 +209,12 @@ func CustomDomainEnabledFollowsDomain() planmodifier.Bool {
 // (`-refresh=false`, a saved plan from before the server's migration) from
 // writing `false` over a toggle the server has since turned on.
 //
-// An unknown plan value means custom_domain was unknown at plan time; it is
-// known now, so the same rule is applied to it here.
+// The planned value normally arrives known: when custom_domain is unknown at
+// plan time Terraform plans the resource again during the apply, with the
+// domain resolved, and the modifier decides then
+// (TestStatusPagePlan_DomainKnownOnlyAtApply). An unknown is handled anyway, by
+// the same rule, so a framework that skipped that re-plan could not make the
+// provider send a guess.
 func customDomainEnabledInput(planned types.Bool, configured bool, planDomain types.String, stateExists bool, stateDomain types.String, stateEnabled types.Bool) *bool {
 	if planned.IsUnknown() {
 		resolved, known := customDomainEnabledFor(planDomain, stateExists, stateDomain, stateEnabled)

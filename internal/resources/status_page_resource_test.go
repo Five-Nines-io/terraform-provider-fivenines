@@ -788,6 +788,8 @@ func TestDescriptionsArePresent(t *testing.T) {
 		"CanonicalCustomDomain": {CanonicalCustomDomain().Description(ctx), CanonicalCustomDomain().MarkdownDescription(ctx)},
 		"CustomDomainEnabledFollowsDomain": {CustomDomainEnabledFollowsDomain().Description(ctx),
 			CustomDomainEnabledFollowsDomain().MarkdownDescription(ctx)},
+		"CustomDomainStateFollowsDomain": {CustomDomainStateFollowsDomain().Description(ctx),
+			CustomDomainStateFollowsDomain().MarkdownDescription(ctx)},
 	}
 
 	for name, pair := range descriptions {

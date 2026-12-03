@@ -522,3 +522,126 @@ resource "fivenines_status_page" "test" {
 		},
 	})
 }
+
+// A domain cleared while state holds a stale `false` (the server's migration
+// turned the toggle on after the last refresh): the toggle is sent as false
+// anyway. Omitted, the server would keep its `true` beside a blank domain and
+// refuse the save with "Custom domain can't be blank".
+func TestStatusPagePlan_ClearingTheDomainOverAStaleToggle(t *testing.T) {
+	fake := newStatusPageFake(t, true)
+	planTest(t, fake.handler)
+
+	cleared := providerConfig + `
+resource "fivenines_status_page" "test" {
+  name          = "ACME Status"
+  custom_domain = ""
+}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + `
+resource "fivenines_status_page" "test" {
+  name                  = "ACME Status"
+  custom_domain         = "status.acme.com"
+  custom_domain_enabled = false
+}`,
+			},
+			{
+				PreConfig: func() {
+					fake.mu.Lock()
+					fake.beforePatch = map[string]interface{}{"custom_domain_enabled": true}
+					fake.mu.Unlock()
+				},
+				Config: cleared,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(statusPageAddr, "custom_domain", ""),
+					resource.TestCheckResourceAttr(statusPageAddr, "custom_domain_enabled", "false"),
+					func(_ *terraform.State) error { return expectSent(fake, "custom_domain_enabled", false) },
+				),
+			},
+			{Config: cleared, PlanOnly: true},
+		},
+	})
+}
+
+// The DNS records are meant to feed a DNS provider's resources, so an update
+// that leaves the domain alone (a rename) plans them as stored rather than
+// "known after apply", which would plan a DNS change on every edit of the
+// page. Changing the domain still plans them unknown: the server issues a new
+// TXT value.
+func TestStatusPagePlan_UnrelatedUpdateKeepsTheDNSRecordsKnown(t *testing.T) {
+	fake := newStatusPageFake(t, true)
+	planTest(t, fake.handler)
+
+	cfg := func(name, domain string) string {
+		return providerConfig + fmt.Sprintf(`
+resource "fivenines_status_page" "test" {
+  name          = %q
+  custom_domain = %q
+}`, name, domain)
+	}
+	txtValue := tfjsonpath.New("custom_domain_verification").AtMapKey("txt_record").AtMapKey("value")
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: cfg("ACME Status", "status.acme.com")},
+			{
+				Config: cfg("ACME Corp Status", "status.acme.com"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(statusPageAddr, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(statusPageAddr, txtValue, knownvalue.StringExact("fivenines-verify=0123abcd")),
+						plancheck.ExpectKnownValue(statusPageAddr, tfjsonpath.New("custom_domain_status"), knownvalue.StringExact("pending")),
+					},
+				},
+			},
+			{
+				Config: cfg("ACME Corp Status", "status.acme.org"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectUnknownValue(statusPageAddr, tfjsonpath.New("custom_domain_verification")),
+						plancheck.ExpectUnknownValue(statusPageAddr, tfjsonpath.New("custom_domain_status")),
+					},
+				},
+				Check: resource.TestCheckResourceAttr(statusPageAddr, "custom_domain_verification.txt_record.name", "_fivenines-challenge.status.acme.org"),
+			},
+			{Config: cfg("ACME Corp Status", "status.acme.org"), PlanOnly: true},
+		},
+	})
+}
+
+// A page whose domain is managed outside Terraform (set in the dashboard, the
+// configuration names neither custom_domain nor the toggle): a rename sends
+// neither, so the domain stays on, and nothing drifts afterwards.
+func TestStatusPagePlan_UnmanagedDomainRenameKeepsToggle(t *testing.T) {
+	fake := newStatusPageFake(t, true)
+	planTest(t, fake.handler)
+
+	cfg := func(name string) string {
+		return providerConfig + fmt.Sprintf(`
+resource "fivenines_status_page" "test" {
+  name = %q
+}`, name)
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: cfg("ACME Status")},
+			{
+				PreConfig: func() {
+					fake.set("custom_domain", "status.acme.com")
+					fake.set("custom_domain_enabled", true)
+				},
+				Config: cfg("ACME Corp Status"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(statusPageAddr, "custom_domain", "status.acme.com"),
+					resource.TestCheckResourceAttr(statusPageAddr, "custom_domain_enabled", "true"),
+					func(_ *terraform.State) error { return expectSent(fake, "custom_domain_enabled", nil) },
+					func(_ *terraform.State) error { return expectSent(fake, "custom_domain", nil) },
+				),
+			},
+			{Config: cfg("ACME Corp Status"), PlanOnly: true},
+		},
+	})
+}

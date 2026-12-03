@@ -178,6 +178,10 @@ func TestCustomDomainEnabledInput(t *testing.T) {
 		{"unconfigured transition is sent", on, false, domain, true, null, off, boolPtr(on)},
 		{"unknown resolving to the stored value is omitted", types.BoolUnknown(), false, domain, true, domain, on, nil},
 		{"unknown resolving to a transition is sent", types.BoolUnknown(), false, types.StringValue(""), true, domain, on, boolPtr(off)},
+		// A stale `false` beside a blank domain: omitting it would leave a
+		// toggle the server turned on since, and the save would 422.
+		{"a blank domain always sends false", off, false, types.StringValue(""), true, domain, off, boolPtr(off)},
+		{"a blank domain kept blank still sends false", off, false, types.StringValue(""), true, types.StringValue(""), off, boolPtr(off)},
 	}
 	for _, tc := range cases {
 		got := customDomainEnabledInput(tc.planned, tc.configured, tc.planDomain, tc.stateExists, tc.stateDomain, tc.stateEnabled)

@@ -8,10 +8,12 @@ import (
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -136,16 +138,17 @@ func CanonicalCustomDomain() validator.String {
 // server's deploy migration switched on plan no diff.
 //
 // domain is the configured custom_domain (plan time) or the planned one (apply
-// time). stateExists is false on create. A null result is "unknown": the
-// decision waits for the apply, or, when the domain is not managed at all on
-// create, for the server's default.
+// time). stateExists is false on create. The second result reports whether a
+// decision was made: it is false only while the domain is unknown, and the
+// decision then waits for the apply.
 func customDomainEnabledFor(domain types.String, stateExists bool, stateDomain types.String, stateEnabled types.Bool) (types.Bool, bool) {
 	switch {
 	case domain.IsUnknown():
 		return types.BoolUnknown(), false
 	case domain.IsNull():
 		if !stateExists {
-			// Nothing is sent, so the server's default (false) applies.
+			// No domain is sent: plan the server's default, false, which Create
+			// sends explicitly.
 			return types.BoolValue(false), true
 		}
 		return stateEnabled, !stateEnabled.IsUnknown()
@@ -209,6 +212,12 @@ func CustomDomainEnabledFollowsDomain() planmodifier.Bool {
 // (`-refresh=false`, a saved plan from before the server's migration) from
 // writing `false` over a toggle the server has since turned on.
 //
+// The one exception is a blank domain, which always sends `false`. It is the
+// only value the model accepts beside a blank domain, so it can never overwrite
+// a toggle worth keeping, and omitting it would leave a toggle the server turned
+// on behind a stale state in place and fail the apply with "Custom domain can't
+// be blank".
+//
 // The planned value normally arrives known: when custom_domain is unknown at
 // plan time Terraform plans the resource again during the apply, with the
 // domain resolved, and the modifier decides then
@@ -218,18 +227,89 @@ func CustomDomainEnabledFollowsDomain() planmodifier.Bool {
 func customDomainEnabledInput(planned types.Bool, configured bool, planDomain types.String, stateExists bool, stateDomain types.String, stateEnabled types.Bool) *bool {
 	if planned.IsUnknown() {
 		resolved, known := customDomainEnabledFor(planDomain, stateExists, stateDomain, stateEnabled)
-		if !known || (stateExists && resolved.Equal(stateEnabled)) {
+		if !known {
 			return nil
 		}
-		return boolPtr(resolved)
+		planned = resolved
 	}
 	if planned.IsNull() {
 		return nil
 	}
-	if configured || !stateExists || !planned.Equal(stateEnabled) {
+	clearsDomain := isKnown(planDomain) && railsBlank(planDomain.ValueString()) && !planned.ValueBool()
+	if configured || clearsDomain || !stateExists || !planned.Equal(stateEnabled) {
 		return boolPtr(planned)
 	}
 	return nil
+}
+
+// --- read-only custom domain state ---
+
+// customDomainStateModifier plans custom_domain_status and
+// custom_domain_verification as their stored values while the configuration
+// changes neither custom_domain nor custom_domain_enabled.
+//
+// Left to the framework, every in-place update (a rename) plans both as
+// "known after apply". The records in custom_domain_verification are meant to
+// be fed to a DNS provider's resources, so that would plan a DNS change, or a
+// record replacement where the provider forces one on a new name, for every
+// unrelated edit of the page. A save that keeps the host keeps its TXT token
+// and its CNAME target, so the stored records are still the right ones.
+//
+// The hourly verification job can still move verified_at, last_checked_at or
+// the status between the plan and the apply. mapStatusPageToPlan keeps the
+// planned values when that happens, and the next refresh reports the server's.
+type customDomainStateModifier struct{}
+
+func (m customDomainStateModifier) Description(_ context.Context) string {
+	return "Keeps the stored value while custom_domain and custom_domain_enabled are unchanged."
+}
+
+func (m customDomainStateModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (m customDomainStateModifier) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if m.keep(ctx, req.Config, req.State, &resp.Diagnostics) {
+		resp.PlanValue = req.StateValue
+	}
+}
+
+func (m customDomainStateModifier) PlanModifyObject(ctx context.Context, req planmodifier.ObjectRequest, resp *planmodifier.ObjectResponse) {
+	if m.keep(ctx, req.Config, req.State, &resp.Diagnostics) {
+		resp.PlanValue = req.StateValue
+	}
+}
+
+// keep reports whether this plan leaves the page's custom domain as it is: an
+// update whose configuration either omits custom_domain and
+// custom_domain_enabled (neither is then sent) or repeats the stored values.
+// It reads the configuration rather than the plan because the toggle's own
+// modifier may not have run yet.
+func (m customDomainStateModifier) keep(ctx context.Context, config tfsdk.Config, state tfsdk.State, diags *diag.Diagnostics) bool {
+	if state.Raw.IsNull() {
+		return false
+	}
+	var configDomain, stateDomain types.String
+	var configEnabled, stateEnabled types.Bool
+	diags.Append(config.GetAttribute(ctx, path.Root("custom_domain"), &configDomain)...)
+	diags.Append(config.GetAttribute(ctx, path.Root("custom_domain_enabled"), &configEnabled)...)
+	diags.Append(state.GetAttribute(ctx, path.Root("custom_domain"), &stateDomain)...)
+	diags.Append(state.GetAttribute(ctx, path.Root("custom_domain_enabled"), &stateEnabled)...)
+	if diags.HasError() {
+		return false
+	}
+	domainKept := configDomain.IsNull() || (!configDomain.IsUnknown() && configDomain.Equal(stateDomain))
+	enabledKept := configEnabled.IsNull() || (!configEnabled.IsUnknown() && configEnabled.Equal(stateEnabled))
+	return domainKept && enabledKept
+}
+
+// CustomDomainStateFollowsDomain returns the plan modifier for the read-only
+// custom domain attributes.
+func CustomDomainStateFollowsDomain() interface {
+	planmodifier.String
+	planmodifier.Object
+} {
+	return customDomainStateModifier{}
 }
 
 // --- read-only verification block ---

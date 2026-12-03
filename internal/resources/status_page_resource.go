@@ -152,13 +152,21 @@ func (r *statusPageResource) Schema(_ context.Context, _ resource.SchemaRequest,
 					"disappeared; not served). Serving also needs a white-label plan. Until the proof rule reaches the " +
 					"organization this reads `live` or `disabled`, and it is null on an API that does not report it.",
 				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					CustomDomainStateFollowsDomain(),
+				},
 			},
 			"custom_domain_verification": schema.SingleNestedAttribute{
 				Description: "Read-only DNS records that serve and prove the custom domain, and what the hourly check last " +
 					"saw. Publish both records at your DNS provider: with `custom_domain_enabled` true the domain is verified " +
 					"within the hour after the TXT record appears. Null until a domain is saved, and while the proof rule has " +
-					"not reached the organization. Changing `custom_domain` starts over with a new TXT value.",
+					"not reached the organization. Changing `custom_domain` starts over with a new TXT value. An update " +
+					"that changes neither `custom_domain` nor `custom_domain_enabled` plans the stored records, so DNS " +
+					"resources fed from them do not change; the timestamps in this block refresh on the next plan.",
 				Computed: true,
+				PlanModifiers: []planmodifier.Object{
+					CustomDomainStateFollowsDomain(),
+				},
 				Attributes: map[string]schema.Attribute{
 					"cname_record": schema.SingleNestedAttribute{
 						Description: "CNAME record pointing the domain at FiveNines.",
@@ -569,6 +577,8 @@ func mapStatusPageToPlan(p *client.StatusPage, plan *statusPageModel) {
 	plannedItems := plan.Items
 	plannedSections := plan.Sections
 	plannedToggle := plan.CustomDomainEnabled
+	plannedStatus := plan.CustomDomainStatus
+	plannedVerification := plan.CustomDomainVerification
 
 	mapStatusPageToState(p, plan)
 
@@ -581,6 +591,14 @@ func mapStatusPageToPlan(p *client.StatusPage, plan *statusPageModel) {
 	// refresh reports the server's value; failing this apply would not.
 	if !plannedToggle.IsUnknown() {
 		plan.CustomDomainEnabled = plannedToggle
+	}
+	// The same for the read-only domain state CustomDomainStateFollowsDomain
+	// planned from state: the hourly verification job may have moved it since.
+	if !plannedStatus.IsUnknown() {
+		plan.CustomDomainStatus = plannedStatus
+	}
+	if !plannedVerification.IsUnknown() {
+		plan.CustomDomainVerification = plannedVerification
 	}
 	if !plannedItems.IsUnknown() {
 		plan.Items = mergePlannedItems(plannedItems, p.Items)

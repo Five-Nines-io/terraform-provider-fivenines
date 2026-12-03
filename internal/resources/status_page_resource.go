@@ -423,6 +423,7 @@ func (r *statusPageResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
+	customDomainDroppedError(page, plan, &resp.Diagnostics)
 	warnKeptValuesTheServerMoved(page, plan, &resp.Diagnostics)
 	mapStatusPageToPlan(page, &plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
@@ -520,6 +521,7 @@ func (r *statusPageResource) Update(ctx context.Context, req resource.UpdateRequ
 		break
 	}
 
+	customDomainDroppedError(page, plan, &resp.Diagnostics)
 	warnKeptValuesTheServerMoved(page, plan, &resp.Diagnostics)
 	mapStatusPageToPlan(page, &plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)

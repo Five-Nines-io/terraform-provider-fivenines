@@ -198,11 +198,19 @@ func (m customDomainEnabledModifier) PlanModifyBool(ctx context.Context, req pla
 	}
 	resp.PlanValue = planned
 
-	// A page that kept a stored `false` beside its domain is not served. The
-	// provider up to v0.27.0 created every page that way, and the server's
-	// migration only turned on the pages it found at its deploy, so say so
-	// instead of leaving custom_domain_status = "disabled" as the only hint.
-	// Turning it on here would override a domain switched off on purpose.
+	// Under the DNS proof rule a page that kept a stored `false` beside its
+	// domain is not served. The provider up to v0.27.0 created every page that
+	// way, and the server's migration only turned on the pages it found at its
+	// deploy, so say so instead of leaving custom_domain_status = "disabled" as
+	// the only hint. Turning it on here would override a domain switched off on
+	// purpose.
+	//
+	// Only under the rule: before it reaches the organization the server
+	// serves the domain whatever the toggle says (custom_domain_claim_serves?),
+	// while custom_domain_status still reads "disabled", and advising `false`
+	// there would pin a toggle that stops serving the domain once the rule
+	// arrives. custom_domain_verification is the API's only signal of the rule:
+	// the serializer returns it only for an organization under it.
 	if !stateExists || planned.ValueBool() {
 		return
 	}
@@ -211,8 +219,11 @@ func (m customDomainEnabledModifier) PlanModifyBool(ctx context.Context, req pla
 		effective = stateDomain
 	}
 	var status types.String
+	var verification types.Object
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("custom_domain_status"), &status)...)
-	if isKnown(effective) && !railsBlank(effective.ValueString()) && isKnown(status) && status.ValueString() == "disabled" {
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("custom_domain_verification"), &verification)...)
+	if isKnown(effective) && !railsBlank(effective.ValueString()) && isKnown(status) && status.ValueString() == "disabled" &&
+		isKnown(verification) {
 		resp.Diagnostics.AddAttributeWarning(req.Path, "Custom Domain Not Served",
 			fmt.Sprintf("custom_domain is %q but custom_domain_enabled is false on the server, so the page is not "+
 				"served on it. Set custom_domain_enabled = true to serve it, or custom_domain_enabled = false to keep "+
@@ -347,6 +358,23 @@ func customDomainOrKeptBlank(p *string, current types.String) types.String {
 		return current
 	}
 	return optionalString(p)
+}
+
+// customDomainDroppedError reports a non-blank custom_domain the save came back
+// without. An organization without white-label has its domain dropped to null
+// on every save (StatusPage#sanitize_white_label_features); the controller
+// refuses only a request turning the toggle on, so a save that sends the
+// domain with the toggle off or omitted succeeds without it. The state takes
+// the server's null, which an error lets Terraform accept, instead of failing
+// with "Provider produced inconsistent result" and no reason.
+func customDomainDroppedError(p *client.StatusPage, plan statusPageModel, diags *diag.Diagnostics) {
+	if p.CustomDomain != nil || !isKnown(plan.CustomDomain) || railsBlank(plan.CustomDomain.ValueString()) {
+		return
+	}
+	diags.AddAttributeError(path.Root("custom_domain"), "Custom Domain Dropped By The Server",
+		fmt.Sprintf("The page was saved without its custom domain %q. Custom domains need a white-label plan, "+
+			"and the server drops the domain on every save of a page whose organization does not have one. "+
+			"Remove custom_domain from the configuration, or set it to \"\".", plan.CustomDomain.ValueString()))
 }
 
 // keptValuesTheServerMoved names the custom domain attributes whose planned

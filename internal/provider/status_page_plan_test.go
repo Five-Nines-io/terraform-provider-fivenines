@@ -695,3 +695,51 @@ resource "fivenines_status_page" "test" {
 		},
 	})
 }
+
+// A non-blank custom_domain on an organization without white-label: the server
+// saves the page without it whenever the request does not turn the toggle on
+// (that one is refused). The apply fails naming the reason, instead of
+// "Provider produced inconsistent result", both on a page configured with the
+// toggle off and on a page whose organization lost white-label since.
+func TestStatusPagePlan_DomainDroppedWithoutWhiteLabel(t *testing.T) {
+	t.Run("toggle off", func(t *testing.T) {
+		fake := newStatusPageFake(t, true)
+		fake.noWhiteLabel = true
+		planTest(t, fake.handler)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{{
+				Config: providerConfig + `
+resource "fivenines_status_page" "test" {
+  name                  = "ACME Status"
+  custom_domain         = "status.acme.com"
+  custom_domain_enabled = false
+}`,
+				ExpectError: regexp.MustCompile(`Custom Domain Dropped By The Server`),
+			}},
+		})
+	})
+
+	t.Run("white-label lapsed", func(t *testing.T) {
+		fake := newStatusPageFake(t, true)
+		planTest(t, fake.handler)
+		cfg := func(name string) string {
+			return providerConfig + fmt.Sprintf(`
+resource "fivenines_status_page" "test" {
+  name          = %q
+  custom_domain = "status.acme.com"
+}`, name)
+		}
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{Config: cfg("ACME Status")},
+				{
+					PreConfig:   func() { fake.mu.Lock(); fake.noWhiteLabel = true; fake.mu.Unlock() },
+					Config:      cfg("ACME Corp Status"),
+					ExpectError: regexp.MustCompile(`Custom Domain Dropped By The Server`),
+				},
+			},
+		})
+	})
+}

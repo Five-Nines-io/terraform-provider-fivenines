@@ -356,12 +356,19 @@ func TestKeptValuesTheServerMoved(t *testing.T) {
 
 // A page with a domain and a stored false toggle is not served under the proof
 // rule. The modifier keeps the toggle but says so, unless the configuration
-// already decides it.
+// already decides it. Outside the rule (no custom_domain_verification) the
+// server serves the domain whatever the toggle says, so it stays quiet.
 func TestCustomDomainEnabledModifier_WarnsAboutAnUnservedDomain(t *testing.T) {
 	ctx := context.Background()
 	s := statusPageSchema(t)
 
-	run := func(configToggle types.Bool, stateEnabled bool, status types.String) planmodifier.BoolResponse {
+	underTheRule := customDomainVerificationObject(&client.StatusPageCustomDomainVerification{
+		CNAMERecord: &client.StatusPageDNSRecord{Name: "status.acme.com", Value: "status-pages.fivenines.io"},
+		TXTRecord:   &client.StatusPageDNSRecord{Name: "_fivenines-challenge.status.acme.com", Value: "fivenines-verify=0123abcd"},
+	})
+	outsideTheRule := types.ObjectNull(statusPageCustomDomainVerificationAttrTypes)
+
+	run := func(configToggle types.Bool, stateEnabled bool, status types.String, verification types.Object) planmodifier.BoolResponse {
 		t.Helper()
 		config := baseStatusPageModel()
 		config.CustomDomainEnabled = configToggle
@@ -369,6 +376,7 @@ func TestCustomDomainEnabledModifier_WarnsAboutAnUnservedDomain(t *testing.T) {
 		state.CustomDomain = types.StringValue("status.acme.com")
 		state.CustomDomainEnabled = types.BoolValue(stateEnabled)
 		state.CustomDomainStatus = status
+		state.CustomDomainVerification = verification
 		req := planmodifier.BoolRequest{
 			Path:        path.Root("custom_domain_enabled"),
 			Config:      tfsdk.Config{Schema: s, Raw: statusPageRaw(t, s, config)},
@@ -386,17 +394,45 @@ func TestCustomDomainEnabledModifier_WarnsAboutAnUnservedDomain(t *testing.T) {
 		return resp
 	}
 
-	resp := run(types.BoolNull(), false, types.StringValue("disabled"))
+	resp := run(types.BoolNull(), false, types.StringValue("disabled"), underTheRule)
 	if resp.Diagnostics.WarningsCount() != 1 || !resp.PlanValue.Equal(types.BoolValue(false)) {
 		t.Errorf("stored false beside a domain: want the false kept with one warning, got %s and %v", resp.PlanValue, resp.Diagnostics)
 	}
 	for name, resp := range map[string]planmodifier.BoolResponse{
-		"configured false":           run(types.BoolValue(false), false, types.StringValue("disabled")),
-		"server on":                  run(types.BoolNull(), true, types.StringValue("pending")),
-		"API without the proof rule": run(types.BoolNull(), false, types.StringNull()),
+		"configured false":           run(types.BoolValue(false), false, types.StringValue("disabled"), underTheRule),
+		"server on":                  run(types.BoolNull(), true, types.StringValue("pending"), underTheRule),
+		"API without the proof rule": run(types.BoolNull(), false, types.StringNull(), outsideTheRule),
+		// The served-whatever-the-toggle case: the API reports a status but
+		// the organization is not under the rule yet.
+		"organization outside the rule": run(types.BoolNull(), false, types.StringValue("disabled"), outsideTheRule),
 	} {
 		if resp.Diagnostics.WarningsCount() != 0 {
 			t.Errorf("%s: want no warning, got %v", name, resp.Diagnostics)
+		}
+	}
+}
+
+func TestCustomDomainDroppedError(t *testing.T) {
+	domain, blank := "status.acme.com", ""
+	cases := []struct {
+		name    string
+		saved   *string
+		planned types.String
+		want    bool
+	}{
+		{"dropped by an organization without white-label", nil, types.StringValue(domain), true},
+		{"saved", &domain, types.StringValue(domain), false},
+		{"blank planned, null saved", nil, types.StringValue(blank), false},
+		{"no domain planned", nil, types.StringNull(), false},
+		{"domain unknown at plan", nil, types.StringUnknown(), false},
+	}
+	for _, tc := range cases {
+		plan := baseStatusPageModel()
+		plan.CustomDomain = tc.planned
+		var diags diag.Diagnostics
+		customDomainDroppedError(&client.StatusPage{CustomDomain: tc.saved}, plan, &diags)
+		if diags.HasError() != tc.want {
+			t.Errorf("%s: error = %v, want %v (%v)", tc.name, diags.HasError(), tc.want, diags)
 		}
 	}
 }

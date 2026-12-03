@@ -38,18 +38,21 @@ type statusPageResource struct {
 }
 
 type statusPageModel struct {
-	ID                      types.Int64  `tfsdk:"id"`
-	Name                    types.String `tfsdk:"name"`
-	Slug                    types.String `tfsdk:"slug"`
-	Description             types.String `tfsdk:"description"`
-	Public                  types.Bool   `tfsdk:"public"`
-	Uptime                  types.Bool   `tfsdk:"uptime"`
-	CustomDomain            types.String `tfsdk:"custom_domain"`
-	CustomDomainEnabled     types.Bool   `tfsdk:"custom_domain_enabled"`
-	CustomFooter            types.String `tfsdk:"custom_footer"`
-	CustomFooterEnabled     types.Bool   `tfsdk:"custom_footer_enabled"`
-	IncidentsHistoryEnabled types.Bool   `tfsdk:"incidents_history_enabled"`
-	ThemeVariant            types.String `tfsdk:"theme_variant"`
+	ID                       types.Int64  `tfsdk:"id"`
+	Name                     types.String `tfsdk:"name"`
+	Slug                     types.String `tfsdk:"slug"`
+	Description              types.String `tfsdk:"description"`
+	Public                   types.Bool   `tfsdk:"public"`
+	Uptime                   types.Bool   `tfsdk:"uptime"`
+	CustomDomain             types.String `tfsdk:"custom_domain"`
+	CustomDomainEnabled      types.Bool   `tfsdk:"custom_domain_enabled"`
+	CustomDomainStatus       types.String `tfsdk:"custom_domain_status"`
+	CustomDomainVerification types.Object `tfsdk:"custom_domain_verification"`
+	BadgeVisibility          types.String `tfsdk:"badge_visibility"`
+	CustomFooter             types.String `tfsdk:"custom_footer"`
+	CustomFooterEnabled      types.Bool   `tfsdk:"custom_footer_enabled"`
+	IncidentsHistoryEnabled  types.Bool   `tfsdk:"incidents_history_enabled"`
+	ThemeVariant             types.String `tfsdk:"theme_variant"`
 
 	ContactURL                  types.String `tfsdk:"contact_url"`
 	SubscriptionsEnabled        types.Bool   `tfsdk:"subscriptions_enabled"`
@@ -121,15 +124,75 @@ func (r *statusPageResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Default:     booldefault.StaticBool(true),
 			},
 			"custom_domain": schema.StringAttribute{
-				Description: "Custom domain for the status page.",
-				Optional:    true,
-				Computed:    true,
+				Description: "Custom domain for the status page, as a bare lowercase host name (`status.example.com`): " +
+					"the API stores it without a scheme, path, port or trailing dot, so any other form is rejected at plan time. " +
+					"Requires a white-label plan. Publish the DNS records in `custom_domain_verification` to have it served.",
+				Optional: true,
+				Computed: true,
+				Validators: []validator.String{
+					CanonicalCustomDomain(),
+				},
 			},
 			"custom_domain_enabled": schema.BoolAttribute{
-				Description: "Whether custom domain is enabled (requires plan upgrade).",
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(false),
+				Description: "Whether the page is served on `custom_domain` (requires a white-label plan). The domain is " +
+					"served, and its DNS proof checked, only while this is true. Left unset, it follows the stored value, " +
+					"except that it turns on when a domain is configured on a page that has none (on create, for example) " +
+					"and off when `custom_domain` is set to `\"\"`.",
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					CustomDomainEnabledFollowsDomain(),
+				},
+			},
+			"custom_domain_status": schema.StringAttribute{
+				Description: "Read-only state of the custom domain's DNS claim: `disabled` (no domain, or " +
+					"`custom_domain_enabled` is false), `pending` (waiting for the TXT record, or a proof older than 72 hours; " +
+					"not served), `live` (verified), `grace` (a domain set before the DNS proof was required, served unverified " +
+					"until `custom_domain_verification.grace_until`) or `deactivated` (was verified, then the TXT record " +
+					"disappeared; not served). Serving also needs a white-label plan. Until the proof rule reaches the " +
+					"organization this reads `live` or `disabled`, and it is null on an API that does not report it.",
+				Computed: true,
+			},
+			"custom_domain_verification": schema.SingleNestedAttribute{
+				Description: "Read-only DNS records that serve and prove the custom domain, and what the hourly check last " +
+					"saw. Publish both records at your DNS provider: with `custom_domain_enabled` true the domain is verified " +
+					"within the hour after the TXT record appears. Null until a domain is saved, and while the proof rule has " +
+					"not reached the organization. Changing `custom_domain` starts over with a new TXT value.",
+				Computed: true,
+				Attributes: map[string]schema.Attribute{
+					"cname_record": schema.SingleNestedAttribute{
+						Description: "CNAME record pointing the domain at FiveNines.",
+						Computed:    true,
+						Attributes:  statusPageDNSRecordSchema(),
+					},
+					"txt_record": schema.SingleNestedAttribute{
+						Description: "TXT record proving ownership of the domain. Meant for public DNS, not a secret.",
+						Computed:    true,
+						Attributes:  statusPageDNSRecordSchema(),
+					},
+					"verified_at": schema.StringAttribute{
+						Description: "When the current proof was last confirmed. Null before the first verification and once deactivated.",
+						Computed:    true,
+					},
+					"grace_until": schema.StringAttribute{
+						Description: "Only for a domain enabled before the proof was required: when it stops being served without a verified TXT record. Null once verified.",
+						Computed:    true,
+					},
+					"last_checked_at": schema.StringAttribute{
+						Description: "When the domain was last checked.",
+						Computed:    true,
+					},
+					"last_error": schema.StringAttribute{
+						Description: "What the last unsuccessful check found, for example no matching TXT record yet.",
+						Computed:    true,
+					},
+				},
+			},
+			"badge_visibility": schema.StringAttribute{
+				Description: "Read-only. Who may load the page's badges, independently of `public`: `follow_page` (badges " +
+					"follow the page) or `token` (anyone holding the page's secret badge URL, even when the page is private). " +
+					"Set it in the dashboard.",
+				Computed: true,
 			},
 			"custom_footer": schema.StringAttribute{
 				Description: "Custom footer HTML.",
@@ -318,10 +381,8 @@ func (r *statusPageResource) Create(ctx context.Context, req resource.CreateRequ
 		input.Uptime = &v
 	}
 	input.CustomDomain = stringPtr(plan.CustomDomain)
-	if !plan.CustomDomainEnabled.IsNull() {
-		v := plan.CustomDomainEnabled.ValueBool()
-		input.CustomDomainEnabled = &v
-	}
+	input.CustomDomainEnabled = customDomainEnabledInput(plan.CustomDomainEnabled, true, plan.CustomDomain,
+		false, types.StringNull(), types.BoolNull())
 	input.CustomFooter = stringPtr(plan.CustomFooter)
 	if !plan.CustomFooterEnabled.IsNull() {
 		v := plan.CustomFooterEnabled.ValueBool()
@@ -394,17 +455,24 @@ func (r *statusPageResource) Update(ctx context.Context, req resource.UpdateRequ
 
 	id := state.ID.ValueInt64()
 
+	var configuredToggle types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("custom_domain_enabled"), &configuredToggle)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	// A null plan value means "keep the server value" and the key is omitted.
 	// items needs the pointer-to-slice shape for one reason: an explicit
 	// `items = []` has to reach the API as [], which a plain slice with
 	// omitempty cannot express.
 	input := client.UpdateStatusPageInput{
-		Name:                    stringPtr(plan.Name),
-		Description:             stringPtr(plan.Description),
-		Public:                  boolPtr(plan.Public),
-		Uptime:                  boolPtr(plan.Uptime),
-		CustomDomain:            stringPtr(plan.CustomDomain),
-		CustomDomainEnabled:     boolPtr(plan.CustomDomainEnabled),
+		Name:         stringPtr(plan.Name),
+		Description:  stringPtr(plan.Description),
+		Public:       boolPtr(plan.Public),
+		Uptime:       boolPtr(plan.Uptime),
+		CustomDomain: stringPtr(plan.CustomDomain),
+		CustomDomainEnabled: customDomainEnabledInput(plan.CustomDomainEnabled, !configuredToggle.IsNull(),
+			plan.CustomDomain, true, state.CustomDomain, state.CustomDomainEnabled),
 		CustomFooter:            stringPtr(plan.CustomFooter),
 		CustomFooterEnabled:     boolPtr(plan.CustomFooterEnabled),
 		IncidentsHistoryEnabled: boolPtr(plan.IncidentsHistoryEnabled),
@@ -500,11 +568,19 @@ func (r *statusPageResource) ImportState(ctx context.Context, req resource.Impor
 func mapStatusPageToPlan(p *client.StatusPage, plan *statusPageModel) {
 	plannedItems := plan.Items
 	plannedSections := plan.Sections
+	plannedToggle := plan.CustomDomainEnabled
 
 	mapStatusPageToState(p, plan)
 
 	if !plannedSections.IsUnknown() {
 		plan.Sections = plannedSections
+	}
+	// An unconfigured toggle the plan leaves unchanged is not sent, so the echo
+	// can disagree with it when the server flipped it after the refresh (its
+	// deploy migration turning a served domain's toggle on, say). The next
+	// refresh reports the server's value; failing this apply would not.
+	if !plannedToggle.IsUnknown() {
+		plan.CustomDomainEnabled = plannedToggle
 	}
 	if !plannedItems.IsUnknown() {
 		plan.Items = mergePlannedItems(plannedItems, p.Items)
@@ -594,6 +670,9 @@ func mapStatusPageToState(p *client.StatusPage, state *statusPageModel) {
 	state.Uptime = types.BoolValue(p.Uptime)
 	state.CustomDomain = optionalString(p.CustomDomain)
 	state.CustomDomainEnabled = types.BoolValue(p.CustomDomainEnabled)
+	state.CustomDomainStatus = optionalString(p.CustomDomainStatus)
+	state.CustomDomainVerification = customDomainVerificationObject(p.CustomDomainVerification)
+	state.BadgeVisibility = optionalString(p.BadgeVisibility)
 	state.CustomFooter = optionalString(p.CustomFooter)
 	state.CustomFooterEnabled = types.BoolValue(p.CustomFooterEnabled)
 	state.IncidentsHistoryEnabled = types.BoolValue(p.IncidentsHistoryEnabled)

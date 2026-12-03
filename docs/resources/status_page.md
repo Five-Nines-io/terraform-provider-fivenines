@@ -41,13 +41,17 @@ resource "fivenines_status_page" "public" {
 
 # Status page with custom domain, footer and branding
 resource "fivenines_status_page" "branded" {
-  name                      = "ACME Status"
-  description               = "ACME Corp service status"
-  public                    = true
-  uptime                    = true
-  theme_variant             = "dark"
-  custom_domain_enabled     = true
+  name          = "ACME Status"
+  description   = "ACME Corp service status"
+  public        = true
+  uptime        = true
+  theme_variant = "dark"
+
+  # A bare lowercase host name: no scheme, path, port or trailing dot.
+  # custom_domain_enabled turns on by itself when a domain is first set; it is
+  # spelled out here because the domain is served only while it is true.
   custom_domain             = "status.acme.com"
+  custom_domain_enabled     = true
   custom_footer_enabled     = true
   custom_footer             = "© 2026 ACME Corp. All rights reserved."
   incidents_history_enabled = true
@@ -90,6 +94,21 @@ output "acme_logo_url" {
   value = fivenines_status_page.branded.logo_url
 }
 
+# The custom domain is served once a DNS TXT record proves you own it. Publish
+# both records (for example with your DNS provider's Terraform resources); the
+# domain is verified within the hour and custom_domain_status turns "live".
+# custom_domain_verification is null until the API reports the records.
+output "acme_dns_records" {
+  value = fivenines_status_page.branded.custom_domain_verification == null ? null : {
+    cname = fivenines_status_page.branded.custom_domain_verification.cname_record
+    txt   = fivenines_status_page.branded.custom_domain_verification.txt_record
+  }
+}
+
+output "acme_custom_domain_status" {
+  value = fivenines_status_page.branded.custom_domain_status
+}
+
 # Emptying a page: an explicit `[]` removes every item and section. Dropping the
 # attributes instead would leave whatever the page already has in place.
 resource "fivenines_status_page" "empty" {
@@ -109,8 +128,8 @@ resource "fivenines_status_page" "empty" {
 ### Optional
 
 - `contact_url` (String) URL of the contact or support page linked from the status page. Must start with http:// or https://.
-- `custom_domain` (String) Custom domain for the status page.
-- `custom_domain_enabled` (Boolean) Whether custom domain is enabled (requires plan upgrade).
+- `custom_domain` (String) Custom domain for the status page, as a bare lowercase host name (`status.example.com`): the API stores it without a scheme, path, port or trailing dot, so any other form is rejected at plan time. Requires a white-label plan. Publish the DNS records in `custom_domain_verification` to have it served.
+- `custom_domain_enabled` (Boolean) Whether the page is served on `custom_domain` (requires a white-label plan). The domain is served, and its DNS proof checked, only while this is true. Left unset, it follows the stored value, except that it turns on when a domain is configured on a page that has none (on create, for example) and off when `custom_domain` is set to `""`.
 - `custom_footer` (String) Custom footer HTML.
 - `custom_footer_enabled` (Boolean) Whether custom footer is enabled (requires plan upgrade).
 - `description` (String) Description of the status page.
@@ -128,7 +147,10 @@ resource "fivenines_status_page" "empty" {
 
 ### Read-Only
 
+- `badge_visibility` (String) Read-only. Who may load the page's badges, independently of `public`: `follow_page` (badges follow the page) or `token` (anyone holding the page's secret badge URL, even when the page is private). Set it in the dashboard.
 - `created_at` (String) Creation timestamp.
+- `custom_domain_status` (String) Read-only state of the custom domain's DNS claim: `disabled` (no domain, or `custom_domain_enabled` is false), `pending` (waiting for the TXT record, or a proof older than 72 hours; not served), `live` (verified), `grace` (a domain set before the DNS proof was required, served unverified until `custom_domain_verification.grace_until`) or `deactivated` (was verified, then the TXT record disappeared; not served). Serving also needs a white-label plan. Until the proof rule reaches the organization this reads `live` or `disabled`, and it is null on an API that does not report it.
+- `custom_domain_verification` (Attributes) Read-only DNS records that serve and prove the custom domain, and what the hourly check last saw. Publish both records at your DNS provider: with `custom_domain_enabled` true the domain is verified within the hour after the TXT record appears. Null until a domain is saved, and while the proof rule has not reached the organization. Changing `custom_domain` starts over with a new TXT value. (see [below for nested schema](#nestedatt--custom_domain_verification))
 - `id` (Number) Unique identifier.
 - `logo_url` (String) Public URL of the uploaded logo, or null when the page has no logo.
 - `slug` (String) URL slug (auto-generated if not provided).
@@ -147,3 +169,33 @@ Optional:
 - `description` (String) Short text shown under the item. Omitting it preserves the description curated elsewhere, for example from the dashboard.
 - `display_label` (String) Label shown instead of the item's own name. Omitting it preserves the label curated elsewhere, for example from the dashboard.
 - `section` (String) Name of the section this item belongs to. Must be declared in `sections`. Omitting it preserves the section curated elsewhere, for example from the dashboard.
+
+
+<a id="nestedatt--custom_domain_verification"></a>
+### Nested Schema for `custom_domain_verification`
+
+Read-Only:
+
+- `cname_record` (Attributes) CNAME record pointing the domain at FiveNines. (see [below for nested schema](#nestedatt--custom_domain_verification--cname_record))
+- `grace_until` (String) Only for a domain enabled before the proof was required: when it stops being served without a verified TXT record. Null once verified.
+- `last_checked_at` (String) When the domain was last checked.
+- `last_error` (String) What the last unsuccessful check found, for example no matching TXT record yet.
+- `txt_record` (Attributes) TXT record proving ownership of the domain. Meant for public DNS, not a secret. (see [below for nested schema](#nestedatt--custom_domain_verification--txt_record))
+- `verified_at` (String) When the current proof was last confirmed. Null before the first verification and once deactivated.
+
+<a id="nestedatt--custom_domain_verification--cname_record"></a>
+### Nested Schema for `custom_domain_verification.cname_record`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `value` (String) Record value.
+
+
+<a id="nestedatt--custom_domain_verification--txt_record"></a>
+### Nested Schema for `custom_domain_verification.txt_record`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `value` (String) Record value.

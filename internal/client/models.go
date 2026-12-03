@@ -941,6 +941,31 @@ type StatusPage struct {
 	Items                       []StatusPageItem `json:"items"`
 	CreatedAt                   string           `json:"created_at"`
 	UpdatedAt                   string           `json:"updated_at"`
+
+	// Read-only. Pointers because a server that predates them omits them, and
+	// a missing key has to map to a Terraform null rather than "".
+	BadgeVisibility          *string                             `json:"badge_visibility"`
+	CustomDomainStatus       *string                             `json:"custom_domain_status"`
+	CustomDomainVerification *StatusPageCustomDomainVerification `json:"custom_domain_verification"`
+}
+
+// StatusPageCustomDomainVerification is the DNS proof of ownership a custom
+// domain needs before the page is served on it: the two records to publish and
+// what the hourly check last saw. The API returns null until a saved domain has
+// its TXT token, and for an organization the proof rule has not reached yet.
+type StatusPageCustomDomainVerification struct {
+	CNAMERecord   *StatusPageDNSRecord `json:"cname_record"`
+	TXTRecord     *StatusPageDNSRecord `json:"txt_record"`
+	VerifiedAt    *string              `json:"verified_at"`
+	GraceUntil    *string              `json:"grace_until"`
+	LastCheckedAt *string              `json:"last_checked_at"`
+	LastError     *string              `json:"last_error"`
+}
+
+// StatusPageDNSRecord is one DNS record to publish at the domain's provider.
+type StatusPageDNSRecord struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // StatusPageItem represents an item on a status page as the API reports it.

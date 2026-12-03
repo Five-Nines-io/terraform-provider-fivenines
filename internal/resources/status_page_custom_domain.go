@@ -1,0 +1,284 @@
+package resources
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"unicode"
+
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+)
+
+// --- custom_domain normalization ---
+
+// normalizeCustomDomain is a port of the server's CustomDomainResolver.normalize,
+// the one normalizer the status page model applies to custom_domain on save:
+//
+//	h = host.to_s.strip.downcase
+//	h = h.sub(%r{\Ahttps?://}, "") # strip scheme if pasted
+//	h = h.split("/").first.to_s    # strip path
+//	h = h.split(":").first.to_s    # strip port
+//	h = h.sub(/\.\z/, "")          # strip trailing dot
+//	h.presence
+//
+// The model skips a blank value (Rails `blank?`) and stores it as sent, so
+// callers check railsBlank first; "" here means the server would store null.
+//
+// Byte for byte for ASCII. For a non-ASCII capital Ruby's full case mapping and
+// Go's simple one can differ in the result ("İ" lowers to "i̇" in Ruby, "i" in
+// Go), but never in WHETHER the value changes, which is all the validator acts
+// on; the result only feeds the suggestion in its message.
+func normalizeCustomDomain(s string) string {
+	h := strings.TrimFunc(s, isRubyStripSpace)
+	h = strings.ToLower(h)
+	if rest, ok := strings.CutPrefix(h, "http://"); ok {
+		h = rest
+	} else if rest, ok := strings.CutPrefix(h, "https://"); ok {
+		h = rest
+	}
+	h, _, _ = strings.Cut(h, "/")
+	h, _, _ = strings.Cut(h, ":")
+	return strings.TrimSuffix(h, ".")
+}
+
+// isRubyStripSpace is the set Ruby's String#strip removes from both ends: NUL,
+// tab, line feed, vertical tab, form feed, carriage return and space. ASCII
+// only, unlike `blank?`: a no-break space survives a strip.
+func isRubyStripSpace(r rune) bool {
+	return r == 0 || r == ' ' || (r >= '\t' && r <= '\r')
+}
+
+// railsBlank is Rails' String#blank?: empty, or only Unicode whitespace.
+func railsBlank(s string) bool {
+	return strings.TrimFunc(s, unicode.IsSpace) == ""
+}
+
+// canonicalCustomDomainValidator rejects a custom_domain the server would store
+// in another form. A value written "Status.Acme.com" or
+// "https://status.acme.com/" is saved as "status.acme.com", so the apply fails
+// with "Provider produced inconsistent result after apply" and every later plan
+// shows a diff. A server that does not normalize yet stores it verbatim, and
+// never serves it: browsers send the host lowercase and bare, and the lookup is
+// an exact match.
+type canonicalCustomDomainValidator struct{}
+
+func (v canonicalCustomDomainValidator) Description(_ context.Context) string {
+	return "must be a bare lowercase host name: no scheme, path, port or trailing dot"
+}
+
+func (v canonicalCustomDomainValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v canonicalCustomDomainValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	if railsBlank(value) {
+		// The model leaves a blank value alone, so it round-trips as written.
+		return
+	}
+	if normalizeCustomDomain(value) == value {
+		return
+	}
+	// Suggest the fixed point, not one pass: "status.acme.com.." is saved as
+	// "status.acme.com.", which the next save would rewrite again.
+	// Every pass after the first only shortens the string, so this settles
+	// quickly; the bound is belt and braces.
+	normalized := value
+	for range 16 {
+		next := normalizeCustomDomain(normalized)
+		if next == normalized {
+			break
+		}
+		normalized = next
+	}
+	if railsBlank(normalized) {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid Custom Domain",
+			fmt.Sprintf("%q has no host name: the API would store it as null. Write a bare host name, "+
+				"for example \"status.example.com\".", value))
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Non-canonical Custom Domain",
+		fmt.Sprintf("The API stores a custom domain as a bare lowercase host name (no scheme, path, port "+
+			"or trailing dot), so %q would be saved as %q and never match this configuration. Write %q.",
+			value, normalized, normalized))
+}
+
+// CanonicalCustomDomain returns a validator requiring custom_domain to already
+// be in the form the API stores.
+func CanonicalCustomDomain() validator.String {
+	return canonicalCustomDomainValidator{}
+}
+
+// --- custom_domain_enabled ---
+
+// customDomainEnabledFor decides custom_domain_enabled for a configuration that
+// does not set it. It never turns a toggle off that the server holds on, and on
+// an update it only ever writes one of two transitions, both of which follow a
+// change of custom_domain in the same configuration:
+//
+//   - a domain configured where the page has none (create, or a page without
+//     one) turns the toggle on. Since fivenines_server#1251 a domain is served,
+//     and verified, only while the toggle is on, so a domain with the toggle
+//     off is a page nobody can reach.
+//   - custom_domain = "" turns it off: the model refuses an enabled toggle
+//     without a domain ("Custom domain can't be blank").
+//
+// Anything else keeps the stored toggle, which is what makes a page the
+// server's deploy migration switched on plan no diff.
+//
+// domain is the configured custom_domain (plan time) or the planned one (apply
+// time). stateExists is false on create. A null result is "unknown": the
+// decision waits for the apply, or, when the domain is not managed at all on
+// create, for the server's default.
+func customDomainEnabledFor(domain types.String, stateExists bool, stateDomain types.String, stateEnabled types.Bool) (types.Bool, bool) {
+	switch {
+	case domain.IsUnknown():
+		return types.BoolUnknown(), false
+	case domain.IsNull():
+		if !stateExists {
+			// Nothing is sent, so the server's default (false) applies.
+			return types.BoolValue(false), true
+		}
+		return stateEnabled, !stateEnabled.IsUnknown()
+	case railsBlank(domain.ValueString()):
+		return types.BoolValue(false), true
+	case !stateExists || stateDomain.IsNull() || railsBlank(stateDomain.ValueString()):
+		return types.BoolValue(true), true
+	default:
+		return stateEnabled, !stateEnabled.IsUnknown()
+	}
+}
+
+// customDomainEnabledModifier plans custom_domain_enabled when the configuration
+// leaves it out: see customDomainEnabledFor. It replaces the static `false`
+// default the attribute used to carry, which planned `true -> false` on every
+// page the server had switched on and turned the domain off on the next apply.
+type customDomainEnabledModifier struct{}
+
+func (m customDomainEnabledModifier) Description(_ context.Context) string {
+	return "Keeps the stored toggle; turns it on when a domain is first configured, off when custom_domain is set to \"\"."
+}
+
+func (m customDomainEnabledModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (m customDomainEnabledModifier) PlanModifyBool(ctx context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+	if !req.ConfigValue.IsNull() || req.Plan.Raw.IsNull() {
+		// Configured, or the resource is being destroyed.
+		return
+	}
+
+	var domain types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("custom_domain"), &domain)...)
+	stateExists := !req.State.Raw.IsNull()
+	stateDomain := types.StringNull()
+	if stateExists {
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("custom_domain"), &stateDomain)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if planned, known := customDomainEnabledFor(domain, stateExists, stateDomain, req.StateValue); known {
+		resp.PlanValue = planned
+	}
+}
+
+// CustomDomainEnabledFollowsDomain returns the custom_domain_enabled plan
+// modifier.
+func CustomDomainEnabledFollowsDomain() planmodifier.Bool {
+	return customDomainEnabledModifier{}
+}
+
+// customDomainEnabledInput is the custom_domain_enabled value to send, or nil to
+// leave the stored toggle alone.
+//
+// A configured toggle is always sent. An unconfigured one is sent only when the
+// plan changes it, which customDomainEnabledFor allows for exactly the two
+// transitions it documents. Omitting it otherwise is what keeps a stale state
+// (`-refresh=false`, a saved plan from before the server's migration) from
+// writing `false` over a toggle the server has since turned on.
+//
+// An unknown plan value means custom_domain was unknown at plan time; it is
+// known now, so the same rule is applied to it here.
+func customDomainEnabledInput(planned types.Bool, configured bool, planDomain types.String, stateExists bool, stateDomain types.String, stateEnabled types.Bool) *bool {
+	if planned.IsUnknown() {
+		resolved, known := customDomainEnabledFor(planDomain, stateExists, stateDomain, stateEnabled)
+		if !known || (stateExists && resolved.Equal(stateEnabled)) {
+			return nil
+		}
+		return boolPtr(resolved)
+	}
+	if planned.IsNull() {
+		return nil
+	}
+	if configured || !stateExists || !planned.Equal(stateEnabled) {
+		return boolPtr(planned)
+	}
+	return nil
+}
+
+// --- read-only verification block ---
+
+var statusPageDNSRecordAttrTypes = map[string]attr.Type{
+	"name":  types.StringType,
+	"value": types.StringType,
+}
+
+var statusPageCustomDomainVerificationAttrTypes = map[string]attr.Type{
+	"cname_record":    types.ObjectType{AttrTypes: statusPageDNSRecordAttrTypes},
+	"txt_record":      types.ObjectType{AttrTypes: statusPageDNSRecordAttrTypes},
+	"verified_at":     types.StringType,
+	"grace_until":     types.StringType,
+	"last_checked_at": types.StringType,
+	"last_error":      types.StringType,
+}
+
+func statusPageDNSRecordObject(r *client.StatusPageDNSRecord) types.Object {
+	if r == nil {
+		return types.ObjectNull(statusPageDNSRecordAttrTypes)
+	}
+	return types.ObjectValueMust(statusPageDNSRecordAttrTypes, map[string]attr.Value{
+		"name":  types.StringValue(r.Name),
+		"value": types.StringValue(r.Value),
+	})
+}
+
+// customDomainVerificationObject maps the API's verification block, null when
+// the API reports none.
+func customDomainVerificationObject(v *client.StatusPageCustomDomainVerification) types.Object {
+	if v == nil {
+		return types.ObjectNull(statusPageCustomDomainVerificationAttrTypes)
+	}
+	return types.ObjectValueMust(statusPageCustomDomainVerificationAttrTypes, map[string]attr.Value{
+		"cname_record":    statusPageDNSRecordObject(v.CNAMERecord),
+		"txt_record":      statusPageDNSRecordObject(v.TXTRecord),
+		"verified_at":     optionalString(v.VerifiedAt),
+		"grace_until":     optionalString(v.GraceUntil),
+		"last_checked_at": optionalString(v.LastCheckedAt),
+		"last_error":      optionalString(v.LastError),
+	})
+}
+
+func statusPageDNSRecordSchema() map[string]schema.Attribute {
+	return map[string]schema.Attribute{
+		"name": schema.StringAttribute{
+			Description: "Record name.",
+			Computed:    true,
+		},
+		"value": schema.StringAttribute{
+			Description: "Record value.",
+			Computed:    true,
+		},
+	}
+}

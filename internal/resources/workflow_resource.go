@@ -240,18 +240,9 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 	// Activation does not care how the graph got there. Nesting it inside the
 	// block above meant `active = true` on a workflow whose version came from a
 	// template, or from the UI, silently did nothing.
-	if plan.Active.ValueBool() {
-		if err := r.client.ActivateWorkflow(ctx, workflow.ID); err != nil {
-			resp.Diagnostics.AddError("Error activating workflow", activationErrorDetail(err))
-			return
-		}
-	}
-
-	// Publishing, templating and activating each move the workflow on, so the
-	// authoritative state is what comes back from a fresh read.
-	workflow, _, err = r.client.GetWorkflow(ctx, workflow.ID)
-	if err != nil {
-		resp.Diagnostics.AddError("Error reading workflow after create", err.Error())
+	workflow, d := r.reconcileActive(ctx, workflow.ID, plan.Active.ValueBool())
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -354,25 +345,9 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		}
 	}
 
-	// Handle activate/pause transitions
-	wantActive := plan.Active.ValueBool()
-	isActive := workflow.Status == "active"
-	if wantActive && !isActive {
-		if err := r.client.ActivateWorkflow(ctx, id); err != nil {
-			resp.Diagnostics.AddError("Error activating workflow", activationErrorDetail(err))
-			return
-		}
-	} else if !wantActive && isActive {
-		if err := r.client.PauseWorkflow(ctx, id); err != nil {
-			resp.Diagnostics.AddError("Error pausing workflow", err.Error())
-			return
-		}
-	}
-
-	// Re-read final state
-	workflow, _, err = r.client.GetWorkflow(ctx, id)
-	if err != nil {
-		resp.Diagnostics.AddError("Error reading workflow after update", err.Error())
+	workflow, d = r.reconcileActive(ctx, id, plan.Active.ValueBool())
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -550,6 +525,54 @@ func (r *workflowResource) publishGraph(ctx context.Context, workflowID int64, g
 	}
 
 	return nil
+}
+
+// reconcileActive brings the workflow's status to what `active` asks for and
+// returns the workflow as it then reads.
+//
+// It compares against a read taken AFTER any publish, never the status the
+// workflow had before: publishing makes a draft active on its own (the
+// server's Workflow#publish_version!: "a draft becomes active, an active
+// workflow keeps running, a paused one stays paused"). Deciding from the
+// earlier status left a freshly published workflow running under
+// `active = false`, and the apply failed with "Provider produced inconsistent
+// result after apply: .active: was false, but now true".
+//
+// `active = false` pauses only a workflow that is active: a draft with nothing
+// published has nothing to pause and stays a draft.
+func (r *workflowResource) reconcileActive(ctx context.Context, id int64, wantActive bool) (*client.Workflow, diag.Diagnostics) {
+	var diags diag.Diagnostics
+
+	workflow, _, err := r.client.GetWorkflow(ctx, id)
+	if err != nil {
+		diags.AddError("Error reading workflow", err.Error())
+		return nil, diags
+	}
+
+	isActive := workflow.Status == "active"
+	switch {
+	case wantActive && !isActive:
+		if err := r.client.ActivateWorkflow(ctx, id); err != nil {
+			diags.AddError("Error activating workflow", activationErrorDetail(err))
+			return nil, diags
+		}
+	case !wantActive && isActive:
+		if err := r.client.PauseWorkflow(ctx, id); err != nil {
+			diags.AddError("Error pausing workflow", err.Error())
+			return nil, diags
+		}
+	default:
+		return workflow, diags
+	}
+
+	// Activating and pausing each move the workflow on, so the state written is
+	// what a fresh read answers.
+	workflow, _, err = r.client.GetWorkflow(ctx, id)
+	if err != nil {
+		diags.AddError("Error reading workflow", err.Error())
+		return nil, diags
+	}
+	return workflow, diags
 }
 
 // readPublishedGraph returns the execution graph and canvas layout of the

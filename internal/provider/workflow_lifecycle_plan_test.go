@@ -1,0 +1,192 @@
+package provider_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+)
+
+// workflowLifecycleFake models the server's workflow status machine where it
+// touches `active`: a create is a draft, POST /publish makes a draft active
+// (Workflow#publish_version!: "a draft becomes active, an active workflow keeps
+// running, a paused one stays paused"), and /activate and /pause move between
+// the two. It records the action calls so a test can say which ones ran.
+type workflowLifecycleFake struct {
+	mu        sync.Mutex
+	status    string
+	published *int64
+	graph     map[string]any
+	nextVer   int64
+	actions   []string
+}
+
+func (f *workflowLifecycleFake) workflow() map[string]any {
+	return map[string]any{
+		"id": 42, "name": "tf-acc-lifecycle", "status": f.status,
+		"published_version_id": f.published,
+		"created_at":           "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+	}
+}
+
+func (f *workflowLifecycleFake) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	path := strings.TrimPrefix(r.URL.Path, "/api/v1/workflows")
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case r.Method == http.MethodPost && path == "":
+		f.status = "draft"
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
+	case r.Method == http.MethodPost && path == "/42/versions":
+		var body struct {
+			ExecutionGraph map[string]any `json:"execution_graph"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.nextVer++
+		f.graph = body.ExecutionGraph
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": map[string]any{"id": f.nextVer}})
+	case r.Method == http.MethodPost && path == "/42/publish":
+		f.actions = append(f.actions, "publish")
+		v := f.nextVer
+		f.published = &v
+		if f.status == "draft" {
+			f.status = "active"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
+	case r.Method == http.MethodPost && path == "/42/activate":
+		f.actions = append(f.actions, "activate")
+		f.status = "active"
+		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
+	case r.Method == http.MethodPost && path == "/42/pause":
+		f.actions = append(f.actions, "pause")
+		f.status = "paused"
+		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/42/versions/"):
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": map[string]any{
+			"id": f.nextVer, "execution_graph": f.graph, "canvas_data": nil,
+		}})
+	case r.Method == http.MethodPatch && path == "/42", r.Method == http.MethodGet && path == "/42":
+		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
+	case r.Method == http.MethodDelete && path == "/42":
+		f.status = "archived"
+		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
+	default:
+		http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+	}
+}
+
+func (f *workflowLifecycleFake) took(action string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range f.actions {
+		if a == action {
+			return true
+		}
+	}
+	return false
+}
+
+const lifecycleGraph = `{"nodes":[{"id":"t","type":"host_status","data":{}}],"edges":[]}`
+
+func workflowLifecycleConfig(graph string, active string) string {
+	cfg := providerConfig + `
+resource "fivenines_workflow" "test" {
+  name = "tf-acc-lifecycle"
+`
+	if graph != "" {
+		cfg += "  execution_graph_json = " + jsonHCL(graph) + "\n"
+	}
+	if active != "" {
+		cfg += "  active = " + active + "\n"
+	}
+	return cfg + "}\n"
+}
+
+func jsonHCL(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// Publishing a graph on create made the server activate the draft, and with
+// `active` left at its default the apply failed: "Provider produced
+// inconsistent result after apply: .active: was false, but now true". Found by
+// the first acceptance run against production (#74). The provider now pauses
+// what the publish activated, and the second plan is empty.
+func TestWorkflowPlan_PublishOnCreateHonoursActiveFalse(t *testing.T) {
+	fake := &workflowLifecycleFake{}
+	planTest(t, fake.serve)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{{
+			Config: workflowLifecycleConfig(lifecycleGraph, ""),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("fivenines_workflow.test", "active", "false"),
+				resource.TestCheckResourceAttr("fivenines_workflow.test", "status", "paused"),
+			),
+		}, {
+			Config:   workflowLifecycleConfig(lifecycleGraph, ""),
+			PlanOnly: true,
+		}},
+	})
+	if !fake.took("pause") {
+		t.Error("the publish activated the draft and nothing paused it")
+	}
+}
+
+// The update path had the same fault from another angle: it compared `active`
+// against the status the PATCH answered, before the publish, so a draft that
+// got its first graph in an update was left running.
+func TestWorkflowPlan_FirstPublishOnUpdateHonoursActiveFalse(t *testing.T) {
+	fake := &workflowLifecycleFake{}
+	planTest(t, fake.serve)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{{
+			// No graph: a draft, and `active = false` leaves a draft alone.
+			Config: workflowLifecycleConfig("", ""),
+			Check:  resource.TestCheckResourceAttr("fivenines_workflow.test", "status", "draft"),
+		}, {
+			Config: workflowLifecycleConfig(lifecycleGraph, ""),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("fivenines_workflow.test", "active", "false"),
+				resource.TestCheckResourceAttr("fivenines_workflow.test", "status", "paused"),
+			),
+		}, {
+			Config:   workflowLifecycleConfig(lifecycleGraph, ""),
+			PlanOnly: true,
+		}},
+	})
+}
+
+// `active = true` with a graph: the publish already activated the draft, so no
+// separate activate call is needed, and the workflow reads active.
+func TestWorkflowPlan_PublishOnCreateWithActiveTrue(t *testing.T) {
+	fake := &workflowLifecycleFake{}
+	planTest(t, fake.serve)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{{
+			Config: workflowLifecycleConfig(lifecycleGraph, "true"),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("fivenines_workflow.test", "active", "true"),
+				resource.TestCheckResourceAttr("fivenines_workflow.test", "status", "active"),
+			),
+		}, {
+			Config:   workflowLifecycleConfig(lifecycleGraph, "true"),
+			PlanOnly: true,
+		}},
+	})
+	if fake.took("pause") || fake.took("activate") {
+		t.Errorf("actions %v: the publish alone should have activated it", fake.actions)
+	}
+}

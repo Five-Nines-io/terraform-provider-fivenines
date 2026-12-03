@@ -121,8 +121,10 @@ resource "fivenines_service" "test" {
 `, name)
 
 	resource.Test(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		PreCheck: func() { testAccPreCheck(t) },
+		// A fresh provider per Terraform run, as the CLI starts one: Terraform
+		// moves state before it configures the provider.
+		ProtoV6ProviderFactories: freshProviderFactories(),
 		CheckDestroy:             testAccCheckServiceDestroyed(),
 		Steps: []resource.TestStep{
 			{Config: testAccHostGroupConfig(name)},

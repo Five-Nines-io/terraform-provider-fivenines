@@ -30,7 +30,7 @@ resource "fivenines_instance" "checkout_web" {
 
 ### Optional
 
-- `id` (String) ID (UUID) of the service to read. Exactly one of `id` and `name` must be set.
+- `id` (String) ID (UUID) of the service to read, lowercase as the API returns it. Exactly one of `id` and `name` must be set.
 - `name` (String) Name of the service to read, matched case-insensitively (names are unique per organization, regardless of case). Exactly one of `id` and `name` must be set. The value you configure is kept as written.
 
 ### Read-Only

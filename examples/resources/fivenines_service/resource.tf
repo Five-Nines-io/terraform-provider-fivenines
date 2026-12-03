@@ -10,8 +10,8 @@ resource "fivenines_service" "checkout" {
   task_ids           = [fivenines_task.nightly_reconciliation.id]
 }
 
-# Membership can also be written from the instance side. Pick ONE side per
-# membership: here the hosts join through their own service_ids, so the
+# Membership can also be written from the instance side, but never both for
+# one service: here the hosts join through their own service_ids, so the
 # service above leaves host_ids unset and just reads them back.
 resource "fivenines_instance" "checkout_web" {
   display_name = "checkout-web-01"

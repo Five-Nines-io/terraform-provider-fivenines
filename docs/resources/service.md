@@ -28,9 +28,14 @@ per kind. Each list follows the same rules:
   the difference.
 
 An instance's membership can be written from either side: `host_ids` here, or
-`service_ids` on the [`fivenines_instance`](instance.md). **Pick one side per
-membership.** Writing the same instance from both sides makes the two resources
-undo each other's write on every apply.
+`service_ids` on the [`fivenines_instance`](instance.md). Both write a whole
+set, so **the two doors cannot be mixed**: while a service sets `host_ids`, no
+instance may name it in `service_ids`, and an instance that sets `service_ids`
+must not appear in any service's `host_ids`. Otherwise each apply of one
+resource undoes the other's write. For example, a service with
+`host_ids = [web]` and `web` with `service_ids = [other]` remove `web` from the
+service and add it back on every apply, although no single pair is written
+twice.
 
 Services are listed by name everywhere in FiveNines. The API's deprecated
 `position` orders nothing and is not exposed here.
@@ -57,7 +62,10 @@ resource "fivenines_service" "production" {
 }
 ```
 
-The plan shows the move and no change. The provider finds the service through
+The plan shows the move and no change, provided the configuration matches the
+service: a host group had no description, so if the service has one now, add
+`description` to the resource or the plan clears it. The provider finds the
+service through
 its `host_group_id`, the integer the host group resource held, which the API
 publishes for one release only: move before you upgrade past it. The hosts
 already in the group stay in the service, and since `host_ids` is unset,
@@ -111,8 +119,8 @@ resource "fivenines_service" "checkout" {
   task_ids           = [fivenines_task.nightly_reconciliation.id]
 }
 
-# Membership can also be written from the instance side. Pick ONE side per
-# membership: here the hosts join through their own service_ids, so the
+# Membership can also be written from the instance side, but never both for
+# one service: here the hosts join through their own service_ids, so the
 # service above leaves host_ids unset and just reads them back.
 resource "fivenines_instance" "checkout_web" {
   display_name = "checkout-web-01"
@@ -134,7 +142,7 @@ resource "fivenines_instance" "checkout_web" {
 ### Optional
 
 - `description` (String) Free-form description. Up to 500 characters. Removing it clears the value. An empty description reads as unset, so leave it out rather than set it to "".
-- `host_ids` (Set of String) IDs (UUIDs) of the instances in this service. Setting it replaces that membership on every apply, and `[]` empties it. Left unset, Terraform does not manage it: it reads back what the service holds and never sends it, and removing it from the configuration leaves the membership as it is rather than emptying it. Only the instances the API key can reach are written: an id from another organization, or outside the key's reach, is dropped, and a member the key cannot reach is kept. Get the ids from `fivenines_instance.<name>.id`. Write a host's membership from ONE side only: either here, or with `fivenines_instance.service_ids`, never both for the same pair, or the two resources undo each other's write on every apply.
+- `host_ids` (Set of String) IDs (UUIDs) of the instances in this service. Setting it replaces that membership on every apply, and `[]` empties it. Left unset, Terraform does not manage it: it reads back what the service holds and never sends it, and removing it from the configuration leaves the membership as it is rather than emptying it. Only the instances the API key can reach are written: an id from another organization, or outside the key's reach, is dropped, and a member the key cannot reach is kept. Get the ids from `fivenines_instance.<name>.id`. Both doors write a whole set, so they cannot be mixed: while `host_ids` is set, no `fivenines_instance` may name this service in `service_ids`, and no instance listed here may set `service_ids` at all, or the two resources undo each other's write on every apply.
 - `network_device_ids` (Set of String) IDs (UUIDs) of the network devices in this service. Setting it replaces that membership on every apply, and `[]` empties it. Left unset, Terraform does not manage it: it reads back what the service holds and never sends it, and removing it from the configuration leaves the membership as it is rather than emptying it. Only the network devices the API key can reach are written: an id from another organization, or outside the key's reach, is dropped, and a member the key cannot reach is kept. Get the ids from `fivenines_network_device.<name>.id`.
 - `task_ids` (Set of String) IDs (UUIDs) of the tasks in this service. Setting it replaces that membership on every apply, and `[]` empties it. Left unset, Terraform does not manage it: it reads back what the service holds and never sends it, and removing it from the configuration leaves the membership as it is rather than emptying it. Only the tasks the API key can reach are written: an id from another organization, or outside the key's reach, is dropped, and a member the key cannot reach is kept. Get the ids from `fivenines_task.<name>.id`.
 - `uptime_monitor_ids` (Set of String) IDs (UUIDs) of the uptime monitors in this service. Setting it replaces that membership on every apply, and `[]` empties it. Left unset, Terraform does not manage it: it reads back what the service holds and never sends it, and removing it from the configuration leaves the membership as it is rather than emptying it. Only the uptime monitors the API key can reach are written: an id from another organization, or outside the key's reach, is dropped, and a member the key cannot reach is kept. Get the ids from `fivenines_uptime_monitor.<name>.id`.

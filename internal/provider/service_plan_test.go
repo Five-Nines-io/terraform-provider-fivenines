@@ -290,7 +290,10 @@ resource "fivenines_service" "prod" {
 
 	var groupID string
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		// A fresh provider per Terraform run, as the CLI starts one: the move
+		// must find a configured client without one left over from the step
+		// that created the host group.
+		ProtoV6ProviderFactories: freshProviderFactories(),
 		Steps: []resource.TestStep{
 			{
 				Config: providerConfig + `
@@ -341,7 +344,7 @@ func TestServicePlan_MovedFromUnknownHostGroupFailsWithTheRecipe(t *testing.T) {
 	f := servicePlanTest(t)
 
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: freshProviderFactories(),
 		Steps: []resource.TestStep{
 			{
 				Config: providerConfig + `

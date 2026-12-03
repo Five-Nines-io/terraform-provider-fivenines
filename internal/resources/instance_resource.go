@@ -302,9 +302,10 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 					"it: it reads back the services the instance is in and never sends it, and removing it " +
 					"from the configuration leaves the memberships as they are rather than emptying them. " +
 					"Only services the API key can reach are written: a service the key cannot reach that " +
-					"already holds the instance is kept. Write a host's membership from ONE side only: " +
-					"either here, or with `host_ids` on the `fivenines_service`, never both for the same " +
-					"pair, or the two resources undo each other's write on every apply.",
+					"already holds the instance is kept. Both doors write a whole set, so they cannot be " +
+					"mixed: while `service_ids` is set, no `fivenines_service` may list this instance in " +
+					"`host_ids`, and no service named here may set `host_ids` at all, or the two resources " +
+					"undo each other's write on every apply.",
 				ElementType: types.StringType,
 				Optional:    true,
 				Computed:    true,

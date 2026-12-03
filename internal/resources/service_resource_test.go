@@ -267,39 +267,22 @@ func listServicesHandler(rows ...map[string]interface{}) http.HandlerFunc {
 	}
 }
 
+// Terraform calls MoveState on a provider it has not configured yet, so the
+// move must not need the API: it records the host group id, pending a refresh.
 func TestServiceMoveState(t *testing.T) {
 	ctx := context.Background()
-	srv := httptest.NewServer(listServicesHandler(apiService(testHostA)))
-	t.Cleanup(srv.Close)
-	c := client.NewClient(srv.URL, "k")
-	viaProvider := &serviceResource{providerClient: func() *client.Client { return c }}
 
-	t.Run("resolves the service by host_group_id through the provider's client", func(t *testing.T) {
+	t.Run("records the host group as a pending id, without the API", func(t *testing.T) {
 		req, resp := moveRequest(t, "fivenines_host_group", 7)
-		viaProvider.moveFromHostGroup(ctx, req, resp)
+		moveFromHostGroup(ctx, req, resp)
 		if resp.Diagnostics.HasError() {
 			t.Fatalf("move: %v", resp.Diagnostics)
 		}
 		var moved serviceModel
 		resp.TargetState.Get(ctx, &moved)
-		if moved.ID.ValueString() != testServiceID || !moved.HostIDs.Equal(idSet(testHostA)) {
+		if moved.ID.ValueString() != "host_group:7" || moved.Name.ValueString() != "Checkout" ||
+			moved.HostGroupID.ValueInt64() != 7 || !moved.HostIDs.IsNull() {
 			t.Errorf("moved state: %+v", moved)
-		}
-	})
-
-	t.Run("no service with that host_group_id fails with the import recipe", func(t *testing.T) {
-		req, resp := moveRequest(t, "fivenines_host_group", 8)
-		viaProvider.moveFromHostGroup(ctx, req, resp)
-		if !hasErrorContaining(resp.Diagnostics, "a `removed` block from fivenines_host_group") {
-			t.Errorf("expected the import recipe, got %v", resp.Diagnostics)
-		}
-	})
-
-	t.Run("an unconfigured provider fails with the import recipe", func(t *testing.T) {
-		req, resp := moveRequest(t, "fivenines_host_group", 7)
-		(&serviceResource{providerClient: func() *client.Client { return nil }}).moveFromHostGroup(ctx, req, resp)
-		if !hasErrorContaining(resp.Diagnostics, "not configured") {
-			t.Errorf("expected a not-configured error, got %v", resp.Diagnostics)
 		}
 	})
 
@@ -312,7 +295,7 @@ func TestServiceMoveState(t *testing.T) {
 	t.Run("an undecodable source state fails with the import recipe", func(t *testing.T) {
 		req, resp := moveRequest(t, "fivenines_host_group", 7)
 		req.SourceState = nil
-		viaProvider.moveFromHostGroup(ctx, req, resp)
+		moveFromHostGroup(ctx, req, resp)
 		if !hasErrorContaining(resp.Diagnostics, "could not be read") ||
 			!hasErrorContaining(resp.Diagnostics, "a `removed` block from fivenines_host_group") {
 			t.Errorf("expected the unreadable-state error with the import recipe, got %v", resp.Diagnostics)
@@ -322,9 +305,69 @@ func TestServiceMoveState(t *testing.T) {
 	t.Run("another source type is left to other movers", func(t *testing.T) {
 		req, resp := moveRequest(t, "fivenines_host_group", 7)
 		req.SourceTypeName = "fivenines_instance"
-		viaProvider.moveFromHostGroup(ctx, req, resp)
+		moveFromHostGroup(ctx, req, resp)
 		if resp.Diagnostics.HasError() || !resp.TargetState.Raw.IsNull() {
 			t.Errorf("a non host group source must be ignored, got %v", resp.Diagnostics)
+		}
+	})
+}
+
+// pendingState is the state a move leaves: the host group's id, pending a
+// refresh.
+func pendingState(t *testing.T, groupID int64) tfsdk.State {
+	t.Helper()
+	req, resp := moveRequest(t, "fivenines_host_group", groupID)
+	moveFromHostGroup(context.Background(), req, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("move: %v", resp.Diagnostics)
+	}
+	return resp.TargetState
+}
+
+// The refresh after a move resolves the pending id to the service, on the
+// configured provider; a host group the API no longer reports is an error,
+// never a removal (the plan would create a second service).
+func TestServiceRead_ResolvesAPendingHostGroupMove(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(listServicesHandler(apiService(testHostA)))
+	t.Cleanup(srv.Close)
+	r := &serviceResource{client: client.NewClient(srv.URL, "k")}
+
+	read := func(groupID int64) *resource.ReadResponse {
+		st := pendingState(t, groupID)
+		resp := &resource.ReadResponse{State: st}
+		r.Read(ctx, resource.ReadRequest{State: st}, resp)
+		return resp
+	}
+
+	t.Run("a service reporting the host_group_id is adopted", func(t *testing.T) {
+		resp := read(7)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("read: %v", resp.Diagnostics)
+		}
+		var got serviceModel
+		resp.State.Get(ctx, &got)
+		if got.ID.ValueString() != testServiceID || !got.HostIDs.Equal(idSet(testHostA)) {
+			t.Errorf("resolved state: %+v", got)
+		}
+	})
+
+	t.Run("no service with that host_group_id fails with the import recipe", func(t *testing.T) {
+		resp := read(8)
+		if !hasErrorContaining(resp.Diagnostics, "a `removed` block from fivenines_host_group") {
+			t.Errorf("expected the import recipe, got %v", resp.Diagnostics)
+		}
+		if resp.State.Raw.IsNull() {
+			t.Error("an unresolved move must not remove the resource from state")
+		}
+	})
+
+	t.Run("a destroy before the refresh refuses rather than dropping the service", func(t *testing.T) {
+		st := pendingState(t, 7)
+		resp := &resource.DeleteResponse{State: st}
+		r.Delete(ctx, resource.DeleteRequest{State: st}, resp)
+		if !hasErrorContaining(resp.Diagnostics, "refresh") {
+			t.Errorf("expected the unresolved-move error, got %v", resp.Diagnostics)
 		}
 	})
 }
@@ -508,6 +551,29 @@ func TestServiceUpdate_KeepsThePlannedSetWhenTheAPIStoresADifferentOne(t *testin
 				t.Errorf("state must keep the planned host_ids, got %s", got.HostIDs)
 			}
 		})
+	}
+}
+
+// Value: protects=an update applied from a plan saved before the API stopped
+// publishing host_group_id; fails_when=settleServiceState maps the API's
+// missing host_group_id over the known planned value, and Terraform aborts the
+// apply with "Provider produced inconsistent result after apply";
+// why_new=every other fixture still answers host_group_id; seam=none;
+// no_claim=does not prove when the server drops the field.
+func TestServiceUpdate_KeepsAPlannedHostGroupIDTheAPINoLongerSends(t *testing.T) {
+	resp := updateService(t, func(w http.ResponseWriter, r *http.Request) {
+		body := apiService(testHostA)
+		delete(body["service"].(map[string]interface{}), "host_group_id")
+		w.Header().Set("ETag", `"e"`)
+		json.NewEncoder(w).Encode(body)
+	})
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected error: %v", resp.Diagnostics)
+	}
+	var got serviceModel
+	resp.State.Get(context.Background(), &got)
+	if got.HostGroupID.ValueInt64() != 7 {
+		t.Errorf("the planned host_group_id must be kept, got %s", got.HostGroupID)
 	}
 }
 

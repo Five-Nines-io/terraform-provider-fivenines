@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
@@ -34,13 +35,6 @@ var (
 // to call a host group.
 type serviceResource struct {
 	client *client.Client
-
-	// providerClient reaches the client the provider was configured with.
-	// MoveState needs the API to turn a host group's integer id into the
-	// service's uuid, and the framework (v1.12) calls MoveState on a resource it
-	// never configures, so r.client is nil there. Nil in unit tests that build
-	// the resource directly.
-	providerClient func() *client.Client
 }
 
 type serviceModel struct {
@@ -56,18 +50,8 @@ type serviceModel struct {
 	UpdatedAt        types.String `tfsdk:"updated_at"`
 }
 
-// NewServiceResource builds an unwired resource: MoveState cannot reach the
-// API from it. The provider registers ServiceResourceFactory instead.
 func NewServiceResource() resource.Resource {
 	return &serviceResource{}
-}
-
-// ServiceResourceFactory returns the constructor the provider registers,
-// carrying a way back to the provider's configured client for MoveState.
-func ServiceResourceFactory(providerClient func() *client.Client) func() resource.Resource {
-	return func() resource.Resource {
-		return &serviceResource{providerClient: providerClient}
-	}
 }
 
 // lowercaseUUID matches an id the way the API serializes it. The API answers
@@ -110,9 +94,9 @@ func (r *serviceResource) Metadata(_ context.Context, req resource.MetadataReque
 
 func (r *serviceResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	hostIDs := memberSetAttribute("instances", "fivenines_instance.<name>.id")
-	hostIDs.Description += " Write a host's membership from ONE side only: either here, or with " +
-		"`fivenines_instance.service_ids`, never both for the same pair, or the two resources " +
-		"undo each other's write on every apply."
+	hostIDs.Description += " Both doors write a whole set, so they cannot be mixed: while `host_ids` is " +
+		"set, no `fivenines_instance` may name this service in `service_ids`, and no instance listed " +
+		"here may set `service_ids` at all, or the two resources undo each other's write on every apply."
 
 	resp.Schema = schema.Schema{
 		Description: "Manages a FiveNines service: a named container of instances, uptime monitors, " +
@@ -338,7 +322,14 @@ func settleServiceState(ctx context.Context, s *client.Service, plan, config *se
 	for i, a := range serviceMemberAttrs {
 		planned[i] = *a.model(plan)
 	}
+	plannedHostGroupID := plan.HostGroupID
 	mapServiceToState(s, plan)
+	// The API stops publishing host_group_id in a coming release. A plan saved
+	// before that deploy, or made with -refresh=false, still holds the value:
+	// keep it rather than fail the apply; the next refresh clears it.
+	if s.HostGroupID == nil && !plannedHostGroupID.IsNull() && !plannedHostGroupID.IsUnknown() {
+		plan.HostGroupID = plannedHostGroupID
+	}
 	for i, a := range serviceMemberAttrs {
 		settled, dropped, kept := settleIDs(ctx, planned[i], a.api(s))
 		*a.model(plan) = settled
@@ -381,6 +372,17 @@ func (r *serviceResource) Read(ctx context.Context, req resource.ReadRequest, re
 		return
 	}
 
+	if groupID, pending := pendingHostGroupID(state.ID); pending {
+		svc, diags := r.serviceForHostGroup(ctx, groupID)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		mapServiceToState(svc, &state)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		return
+	}
+
 	svc, _, err := r.client.GetService(ctx, state.ID.ValueString())
 	if err != nil {
 		if client.IsNotFound(err) {
@@ -410,6 +412,10 @@ func (r *serviceResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 
+	if _, pending := pendingHostGroupID(state.ID); pending {
+		resp.Diagnostics.AddError("Host group move not resolved", unresolvedMoveDetail)
+		return
+	}
 	id := state.ID.ValueString()
 	input, diags := serviceInput(ctx, &plan, &config)
 	resp.Diagnostics.Append(diags...)
@@ -469,6 +475,11 @@ func (r *serviceResource) Delete(ctx context.Context, req resource.DeleteRequest
 		return
 	}
 
+	if _, pending := pendingHostGroupID(state.ID); pending {
+		resp.Diagnostics.AddError("Host group move not resolved", unresolvedMoveDetail)
+		return
+	}
+
 	tflog.Debug(ctx, "Deleting service", map[string]interface{}{"id": state.ID.ValueString()})
 
 	// Deleting a service removes its members from it; it never deletes them.
@@ -495,6 +506,25 @@ func (r *serviceResource) ImportState(ctx context.Context, req resource.ImportSt
 
 // --- Moving a fivenines_host_group to fivenines_service ---
 
+// Terraform calls MoveState before it configures the provider, so the move
+// cannot ask the API which service the host group became. It records the host
+// group id as a pending id instead, and the refresh that follows in the same
+// plan, on a configured provider, resolves it to the service.
+const pendingHostGroupPrefix = "host_group:"
+
+func pendingHostGroupID(id types.String) (int64, bool) {
+	v := id.ValueString()
+	if id.IsNull() || id.IsUnknown() || !strings.HasPrefix(v, pendingHostGroupPrefix) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimPrefix(v, pendingHostGroupPrefix), 10, 64)
+	return n, err == nil
+}
+
+const unresolvedMoveDetail = "This service's state still holds the host group it was moved from, which a " +
+	"refresh resolves to the service. Run the plan or apply again with refresh enabled (the default, without " +
+	"-refresh=false) and without a plan saved before the move."
+
 // MoveState lets a `moved` block carry a fivenines_host_group's state over to
 // this resource (Terraform 1.8 and later), so the container the dashboard
 // already shows is adopted rather than destroyed and recreated.
@@ -503,7 +533,7 @@ func (r *serviceResource) MoveState(ctx context.Context) []resource.StateMover {
 	(&hostGroupResource{}).Schema(ctx, resource.SchemaRequest{}, &source)
 	return []resource.StateMover{{
 		SourceSchema: &source.Schema,
-		StateMover:   r.moveFromHostGroup,
+		StateMover:   moveFromHostGroup,
 	}}
 }
 
@@ -514,7 +544,7 @@ const hostGroupMoveRecipe = "Import the service instead: look its UUID up with t
 	"group without deleting it. The fivenines_service documentation shows the full configuration under " +
 	"\"Migrating from fivenines_host_group\"."
 
-func (r *serviceResource) moveFromHostGroup(ctx context.Context, req resource.MoveStateRequest, resp *resource.MoveStateResponse) {
+func moveFromHostGroup(ctx context.Context, req resource.MoveStateRequest, resp *resource.MoveStateResponse) {
 	// Any provider address whose type is fivenines: a mirror, a dev override
 	// and the test harness all use a different hostname or namespace.
 	if req.SourceTypeName != "fivenines_host_group" || !strings.HasSuffix(req.SourceProviderAddress, "/fivenines") {
@@ -527,7 +557,9 @@ func (r *serviceResource) moveFromHostGroup(ctx context.Context, req resource.Mo
 	}
 
 	var groupID types.Int64
+	var name types.String
 	resp.Diagnostics.Append(req.SourceState.GetAttribute(ctx, path.Root("id"), &groupID)...)
+	resp.Diagnostics.Append(req.SourceState.GetAttribute(ctx, path.Root("name"), &name)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -536,42 +568,45 @@ func (r *serviceResource) moveFromHostGroup(ctx context.Context, req resource.Mo
 		return
 	}
 
-	c := r.client
-	if c == nil && r.providerClient != nil {
-		c = r.providerClient()
-	}
-	if c == nil {
-		resp.Diagnostics.AddError("Unable to move host group state",
-			"The provider was not configured when Terraform asked it to move the host group, so it cannot "+
-				"look the service up. "+hostGroupMoveRecipe)
-		return
-	}
+	tflog.Debug(ctx, "Moving host group state to service, pending a refresh", map[string]interface{}{
+		"host_group_id": groupID.ValueInt64(),
+	})
+	nullSet := types.SetNull(types.StringType)
+	resp.Diagnostics.Append(resp.TargetState.Set(ctx, &serviceModel{
+		ID:               types.StringValue(fmt.Sprintf("%s%d", pendingHostGroupPrefix, groupID.ValueInt64())),
+		Name:             name,
+		Description:      types.StringNull(),
+		HostIDs:          nullSet,
+		UptimeMonitorIDs: nullSet,
+		TaskIDs:          nullSet,
+		NetworkDeviceIDs: nullSet,
+		HostGroupID:      groupID,
+		CreatedAt:        types.StringNull(),
+		UpdatedAt:        types.StringNull(),
+	})...)
+}
 
-	services, err := c.ListServices(ctx, nil)
+// serviceForHostGroup finds the service whose host_group_id is groupID. It
+// never reports "gone" by removing the resource: the plan would then create a
+// second service beside the one the host group became.
+func (r *serviceResource) serviceForHostGroup(ctx context.Context, groupID int64) (*client.Service, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	services, err := r.client.ListServices(ctx, nil)
 	if err != nil {
-		resp.Diagnostics.AddError("Unable to move host group state", "Listing services failed: "+err.Error())
-		return
+		diags.AddError("Unable to move host group state", "Listing services failed: "+err.Error())
+		return nil, diags
 	}
-	var match *client.Service
 	for i := range services {
-		if services[i].HostGroupID != nil && *services[i].HostGroupID == groupID.ValueInt64() {
-			match = &services[i]
-			break
+		if services[i].HostGroupID != nil && *services[i].HostGroupID == groupID {
+			tflog.Debug(ctx, "Resolved moved host group to service", map[string]interface{}{
+				"host_group_id": groupID, "service_id": services[i].ID,
+			})
+			return &services[i], diags
 		}
 	}
-	if match == nil {
-		resp.Diagnostics.AddError("Unable to move host group state",
-			fmt.Sprintf("No service reports host_group_id %d. Either the host group was deleted, or the API "+
-				"no longer publishes the host group ids (it does so for one release only). %s",
-				groupID.ValueInt64(), hostGroupMoveRecipe))
-		return
-	}
-
-	tflog.Debug(ctx, "Moving host group state to service", map[string]interface{}{
-		"host_group_id": groupID.ValueInt64(), "service_id": match.ID,
-	})
-
-	var target serviceModel
-	mapServiceToState(match, &target)
-	resp.Diagnostics.Append(resp.TargetState.Set(ctx, &target)...)
+	diags.AddError("Unable to move host group state",
+		fmt.Sprintf("No service reports host_group_id %d. Either the host group was deleted, the API key "+
+			"cannot reach its service, or the API no longer publishes the host group ids (it does so for one "+
+			"release only). %s", groupID, hostGroupMoveRecipe))
+	return nil, diags
 }

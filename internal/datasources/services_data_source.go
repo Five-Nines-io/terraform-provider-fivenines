@@ -3,6 +3,7 @@ package datasources
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
@@ -157,9 +158,17 @@ func (d *servicesDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 func (d *serviceDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	attrs := serviceAttributes()
 	attrs["id"] = schema.StringAttribute{
-		Description: "ID (UUID) of the service to read. Exactly one of `id` and `name` must be set.",
-		Optional:    true,
-		Computed:    true,
+		Description: "ID (UUID) of the service to read, lowercase as the API returns it. Exactly one of " +
+			"`id` and `name` must be set.",
+		Optional: true,
+		Computed: true,
+		// The id is kept as configured, and the member lists refuse anything
+		// but a lowercase UUID: refuse it here, where the mistake is made.
+		Validators: []validator.String{
+			stringvalidator.RegexMatches(regexp.MustCompile(
+				`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`),
+				"must be a lowercase UUID, the form the API returns ids in"),
+		},
 	}
 	attrs["name"] = schema.StringAttribute{
 		Description: "Name of the service to read, matched case-insensitively (names are unique per " +
@@ -278,7 +287,8 @@ func (d *serviceDataSource) Read(ctx context.Context, req datasource.ReadRequest
 			return
 		}
 		for i := range services {
-			if strings.EqualFold(services[i].Name, name) {
+			// The server's uniqueness is LOWER(name), not Unicode case folding.
+			if strings.ToLower(services[i].Name) == strings.ToLower(name) {
 				found = &services[i]
 				break
 			}

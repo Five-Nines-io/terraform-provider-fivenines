@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"strconv"
-	"sync/atomic"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/datasources"
@@ -18,12 +17,7 @@ import (
 
 var _ provider.Provider = &fiveninesProvider{}
 
-type fiveninesProvider struct {
-	// client is the configured API client, kept for the one caller the
-	// framework never configures: fivenines_service's MoveState, which needs
-	// the API to resolve a moved host group's service.
-	client atomic.Pointer[client.Client]
-}
+type fiveninesProvider struct{}
 
 type fiveninesProviderModel struct {
 	APIKey             types.String `tfsdk:"api_key"`
@@ -108,7 +102,6 @@ func (p *fiveninesProvider) Configure(ctx context.Context, req provider.Configur
 	c.SkipPlanValidation = skipPlanValidation
 	resp.DataSourceData = c
 	resp.ResourceData = c
-	p.client.Store(c)
 }
 
 func (p *fiveninesProvider) Resources(_ context.Context) []func() resource.Resource {
@@ -125,7 +118,7 @@ func (p *fiveninesProvider) Resources(_ context.Context) []func() resource.Resou
 		resources.NewStatusPageMaintenanceWindowResource,
 		resources.NewIntegrationResource,
 		resources.NewHostGroupResource,
-		resources.ServiceResourceFactory(p.client.Load),
+		resources.NewServiceResource,
 		resources.NewMQTTBrokerResource,
 		resources.NewMQTTTopicMonitorResource,
 		resources.NewAPITokenResource,

@@ -28,9 +28,14 @@ per kind. Each list follows the same rules:
   the difference.
 
 An instance's membership can be written from either side: `host_ids` here, or
-`service_ids` on the [`fivenines_instance`](instance.md). **Pick one side per
-membership.** Writing the same instance from both sides makes the two resources
-undo each other's write on every apply.
+`service_ids` on the [`fivenines_instance`](instance.md). Both write a whole
+set, so **the two doors cannot be mixed**: while a service sets `host_ids`, no
+instance may name it in `service_ids`, and an instance that sets `service_ids`
+must not appear in any service's `host_ids`. Otherwise each apply of one
+resource undoes the other's write. For example, a service with
+`host_ids = [web]` and `web` with `service_ids = [other]` remove `web` from the
+service and add it back on every apply, although no single pair is written
+twice.
 
 Services are listed by name everywhere in FiveNines. The API's deprecated
 `position` orders nothing and is not exposed here.
@@ -57,7 +62,10 @@ resource "fivenines_service" "production" {
 }
 ```
 
-The plan shows the move and no change. The provider finds the service through
+The plan shows the move and no change, provided the configuration matches the
+service: a host group had no description, so if the service has one now, add
+`description` to the resource or the plan clears it. The provider finds the
+service through
 its `host_group_id`, the integer the host group resource held, which the API
 publishes for one release only: move before you upgrade past it. The hosts
 already in the group stay in the service, and since `host_ids` is unset,

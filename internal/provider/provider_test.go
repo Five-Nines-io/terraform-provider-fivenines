@@ -82,3 +82,14 @@ var regexpMissingRequired = regexp.MustCompile(`Missing required attribute`)
 const providerConfig = `
 provider "fivenines" {}
 `
+
+// freshProviderFactories builds a new provider each time Terraform starts one,
+// so no state (a configured client) carries over from an earlier run the way
+// it does through the shared testAccProtoV6ProviderFactories instance.
+func freshProviderFactories() map[string]func() (tfprotov6.ProviderServer, error) {
+	return map[string]func() (tfprotov6.ProviderServer, error){
+		"fivenines": func() (tfprotov6.ProviderServer, error) {
+			return providerserver.NewProtocol6WithError(provider.New())()
+		},
+	}
+}

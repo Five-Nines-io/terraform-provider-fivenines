@@ -502,8 +502,11 @@ would destroy the group, which is the service.
 
 Membership is written from either side: `host_ids` (and `uptime_monitor_ids`,
 `task_ids`, `network_device_ids`) on the service, or `service_ids` on the
-instance. Pick one side per membership. A list left unset is not managed, and
-removing one from the configuration leaves the membership as it is.
+instance. Both write a whole set, so do not mix them: a service that sets
+`host_ids` must not be named in any instance's `service_ids`, and an instance
+that sets `service_ids` must not be listed in any `host_ids`. A list left unset
+is not managed, and removing one from the configuration leaves the membership
+as it is.
 
 ### Upgrading: `fivenines_instance.host_group_id` is read-only (v0.27.1)
 

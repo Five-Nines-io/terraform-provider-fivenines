@@ -10,13 +10,18 @@ install: build
 test:
 	go test ./... -v
 
+# The dedicated acceptance organisation (slug s2mdakqn). testacc and sweep
+# refuse a FIVENINES_API_KEY of any other organisation.
+FIVENINES_ACC_ORG_ID ?= 1902
+
 testacc:
+	TF_ACC=1 FIVENINES_ACC_ORG_ID=$(FIVENINES_ACC_ORG_ID) go run ./cmd/tf-acc-sweep -check-org
 	TF_ACC=1 go test ./internal/provider/ ./internal/client/ -v -timeout 120m
 
-# Deletes every tf-acc- resource older than an hour in the organisation
-# FIVENINES_API_KEY belongs to. SWEEP_FLAGS=-dry-run lists without deleting.
+# Deletes every tf-acc- resource older than an hour in the acceptance
+# organisation. SWEEP_FLAGS=-dry-run lists without deleting.
 sweep:
-	TF_ACC=1 go run ./cmd/tf-acc-sweep $(SWEEP_FLAGS)
+	TF_ACC=1 FIVENINES_ACC_ORG_ID=$(FIVENINES_ACC_ORG_ID) go run ./cmd/tf-acc-sweep $(SWEEP_FLAGS)
 
 fmt:
 	go fmt ./...

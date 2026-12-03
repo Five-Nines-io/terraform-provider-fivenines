@@ -22,9 +22,7 @@ package sweep
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -263,7 +261,10 @@ func Sweep(ctx context.Context, c *client.Client, now time.Time, dryRun bool) Re
 	var res Result
 	for _, k := range kinds {
 		items, err := k.list(ctx, c)
-		if isForbidden(err) {
+		// A 403 is an index the organisation's plan does not include. The suite
+		// cannot have created anything there either, since the create answers
+		// the same 403; the failing tests are what report the missing entitlement.
+		if client.IsForbidden(err) {
 			res.Unavailable = append(res.Unavailable, k.resourceType)
 			continue
 		}
@@ -286,7 +287,9 @@ func Sweep(ctx context.Context, c *client.Client, now time.Time, dryRun bool) Re
 				continue
 			}
 			if !dryRun {
-				if err := k.delete(ctx, c, item.ID); err != nil && !isNotFound(err) {
+				// A 404 is a resource already gone: the sweep raced its own test's
+				// destroy, or an earlier asynchronous teardown finished.
+				if err := k.delete(ctx, c, item.ID); err != nil && !client.IsNotFound(err) {
 					res.Errors = append(res.Errors, fmt.Errorf("deleting %s: %w", item, err))
 					continue
 				}
@@ -317,19 +320,4 @@ func webhookOwned(integrationType, name string) bool {
 		}
 	}
 	return false
-}
-
-// isForbidden reports an index the organisation's plan does not include. The
-// suite cannot have created anything there either, since the create answers
-// the same 403; the failing tests are what report the missing entitlement.
-func isForbidden(err error) bool {
-	var apiErr *client.APIError
-	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden
-}
-
-// isNotFound reports a resource that is already gone: the sweep raced its own
-// test's destroy, or the server finished an earlier asynchronous teardown.
-func isNotFound(err error) bool {
-	var apiErr *client.APIError
-	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 }

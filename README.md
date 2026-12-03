@@ -649,7 +649,9 @@ organisation with nothing else in it**: every test creates and destroys real
 instances, monitors, tasks, devices, status pages and workflows. Resource names
 are randomised with a `tf-acc-` prefix so parallel runs do not collide, and
 `make sweep` deletes any `tf-acc-` resource over an hour old that a crashed run
-left behind.
+left behind. Both targets first check that the key belongs to the acceptance
+organisation named by `FIVENINES_ACC_ORG_ID` (defaulted in `GNUmakefile` to the
+project's CI organisation) and refuse any other.
 
 CI runs them every day against production, and on pushes to `main` (never on
 pull requests: a fork must not see the key), via

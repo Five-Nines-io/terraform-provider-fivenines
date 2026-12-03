@@ -2,12 +2,15 @@
 // resource named "tf-acc-..." and created more than an hour ago, in the
 // organisation FIVENINES_API_KEY belongs to.
 //
-//	TF_ACC=1 FIVENINES_API_KEY=... go run ./cmd/tf-acc-sweep [-dry-run]
+//	TF_ACC=1 FIVENINES_API_KEY=... FIVENINES_ACC_ORG_ID=... go run ./cmd/tf-acc-sweep [-dry-run | -check-org]
 //
 // It is gated on TF_ACC like the suite itself, so a key that happens to be
 // exported never makes it delete anything. The prefix and the age are constants
-// in internal/sweep, not flags. Point it at the dedicated acceptance
-// organisation only.
+// in internal/sweep, not flags. It refuses any organisation but the one
+// FIVENINES_ACC_ORG_ID names, the dedicated acceptance organisation, so a key
+// of another organisation fails before anything is touched; -check-org stops
+// right after that check, which is how the workflow and `make testacc` guard
+// the suite itself.
 package main
 
 import (
@@ -16,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
@@ -30,6 +34,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	flags := flag.NewFlagSet("tf-acc-sweep", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dryRun := flags.Bool("dry-run", false, "list what would be deleted, delete nothing")
+	checkOrg := flags.Bool("check-org", false, "confirm the key belongs to FIVENINES_ACC_ORG_ID, then stop")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -41,6 +46,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	apiKey := getenv("FIVENINES_API_KEY")
 	if apiKey == "" {
 		fmt.Fprintln(stderr, "tf-acc-sweep: FIVENINES_API_KEY is not set")
+		return 2
+	}
+	wantOrg, err := strconv.ParseInt(getenv("FIVENINES_ACC_ORG_ID"), 10, 64)
+	if err != nil {
+		fmt.Fprintln(stderr, "tf-acc-sweep: FIVENINES_ACC_ORG_ID must be the id of the acceptance organisation")
 		return 2
 	}
 	baseURL := getenv("FIVENINES_BASE_URL")
@@ -61,6 +71,13 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		return 1
 	}
 	fmt.Fprintf(stdout, "tf-acc-sweep: organisation %q (slug %s, id %d) at %s\n", org.DisplayName, org.Slug, org.ID, baseURL)
+	if org.ID != wantOrg {
+		fmt.Fprintf(stderr, "tf-acc-sweep: refusing: organisation %d is not the acceptance organisation (FIVENINES_ACC_ORG_ID=%d)\n", org.ID, wantOrg)
+		return 1
+	}
+	if *checkOrg {
+		return 0
+	}
 
 	res := sweep.Sweep(ctx, c, time.Now(), *dryRun)
 

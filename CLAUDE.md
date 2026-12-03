@@ -39,13 +39,20 @@ work is tracked in GitHub issues #5-#26.
 - `.github/workflows/acceptance.yml` runs it every day at 04:00 UTC, on every
   push to `main` and on `workflow_dispatch`, against **production**
   (`vars.FIVENINES_BASE_URL` stays unset), in a dedicated organisation created
-  for CI with nothing else in it. Its plan has to allow everything the suite
-  creates (status pages, network devices, MQTT, integrations, workflows). The
-  sweeper prints the organisation's name, slug and id at the top of each sweep
-  step, so a run's log always says which organisation it touched.
+  for CI with nothing else in it: slug `s2mdakqn`, id 1902 (created
+  2026-12-03). Its plan has to allow everything the suite creates (status
+  pages, network devices, MQTT, integrations, workflows).
+- That id is enforced, not just documented: `FIVENINES_ACC_ORG_ID` (1902) is set
+  in the workflow and defaulted in `GNUmakefile`, and `tf-acc-sweep` refuses a
+  key of any other organisation. The workflow's "Confirm the acceptance
+  organisation" step (`tf-acc-sweep -check-org`) gates the sweeps and the tests,
+  and `make testacc` runs the same check first. Moving the suite to another
+  organisation is a commit that changes both. Every sweep and check prints the
+  organisation's name, slug and id, so a run's log says which one it touched.
 - The key is the repository secret `FIVENINES_API_KEY`: an API token of that
   organisation with **write** scope. Never point it, `make testacc` or
-  `make sweep` at any other organisation. To rotate: create a new write-scoped
+  `make sweep` at any other organisation (and never override
+  `FIVENINES_ACC_ORG_ID` to get past the check). To rotate: create a new write-scoped
   token in the CI organisation, `gh secret set FIVENINES_API_KEY -R
   Five-Nines-io/terraform-provider-fivenines`, dispatch a run and watch it go
   green, then revoke the old token.

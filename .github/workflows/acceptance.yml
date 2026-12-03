@@ -38,6 +38,11 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      # The dedicated acceptance organisation (slug s2mdakqn). tf-acc-sweep
+      # refuses a key of any other organisation, and nothing below runs until
+      # it has confirmed this one.
+      FIVENINES_ACC_ORG_ID: "1902"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -61,6 +66,14 @@ jobs:
             exit 1
           fi
 
+      - name: Confirm the acceptance organisation
+        id: org
+        env:
+          TF_ACC: "1"
+          FIVENINES_API_KEY: ${{ secrets.FIVENINES_API_KEY }}
+          FIVENINES_BASE_URL: ${{ vars.FIVENINES_BASE_URL }}
+        run: go run ./cmd/tf-acc-sweep -check-org
+
       # Leftovers of a crashed earlier run: every tf-acc- resource older than
       # an hour. A failure here does not stop the suite (it may still pass),
       # but it does turn the run red.
@@ -74,7 +87,7 @@ jobs:
 
       - name: Run acceptance tests
         id: test
-        if: ${{ !cancelled() && steps.key.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.org.outcome == 'success' }}
         env:
           TF_ACC: "1"
           FIVENINES_API_KEY: ${{ secrets.FIVENINES_API_KEY }}
@@ -83,7 +96,7 @@ jobs:
 
       - name: Sweep leftovers (after)
         id: sweep_after
-        if: ${{ always() && steps.key.outcome == 'success' }}
+        if: ${{ always() && steps.org.outcome == 'success' }}
         env:
           TF_ACC: "1"
           FIVENINES_API_KEY: ${{ secrets.FIVENINES_API_KEY }}
@@ -95,12 +108,14 @@ jobs:
         if: always()
         env:
           KEY: ${{ steps.key.outcome }}
+          ORG: ${{ steps.org.outcome }}
           SWEEP_BEFORE: ${{ steps.sweep_before.outcome }}
           TEST: ${{ steps.test.outcome }}
           SWEEP_AFTER: ${{ steps.sweep_after.outcome }}
         run: |
           failed_steps=""
           [ "$KEY" = failure ] && failed_steps+="API key check, "
+          [ "$ORG" = failure ] && failed_steps+="organisation check, "
           [ "$SWEEP_BEFORE" = failure ] && failed_steps+="sweep before, "
           [ "$TEST" = failure ] && failed_steps+="acceptance tests, "
           [ "$SWEEP_AFTER" = failure ] && failed_steps+="sweep after, "

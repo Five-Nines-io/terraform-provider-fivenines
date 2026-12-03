@@ -50,7 +50,7 @@ output "production_group_id" {
 Read-Only:
 
 - `created_at` (String) Creation timestamp.
-- `id` (Number) Host group ID, the value a `host_group_id` argument expects.
+- `id` (Number) Host group ID, the value `fivenines_instance.host_group_id` reports.
 - `name` (String) Host group name. Unique within the organization, case-insensitively.
 - `position` (Number) 1-based display order. Groups never explicitly ordered keep the default 0.
 - `updated_at` (String) Last update timestamp. A reposition does not move it.

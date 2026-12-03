@@ -24,8 +24,6 @@ The collector settings (`*_enabled` toggles and their endpoints) have server-own
 resource "fivenines_instance" "web_server" {
   display_name = "Web Server (Production)"
   description  = "Primary web tier"
-
-  host_group_id = fivenines_host_group.production.id
 }
 
 # The full monitoring configuration is writable too. Collector settings not
@@ -76,7 +74,6 @@ resource "fivenines_instance" "db_server" {
 - `haproxy_stats_socket` (String) Path of the HAProxy admin socket.
 - `haproxy_stats_url` (String) URL of the HAProxy stats endpoint (the `;csv` form).
 - `haproxy_username` (String) Username for the HAProxy stats endpoint.
-- `host_group_id` (Number) ID of the host group this instance belongs to (see `fivenines_host_group`). Must be a group in your organization. Removing it from the configuration removes the instance from its group — and the API deletes a group its last host leaves, so ungrouping the final member also destroys the group itself.
 - `ipv6_enabled` (Boolean) Whether IPv6 monitoring is enabled.
 - `logs_enabled` (Boolean) Whether log collection is enabled.
 - `logs_units_csv` (String) Comma-separated systemd units to collect logs from (e.g. `nginx.service, ssh.service`).
@@ -151,6 +148,7 @@ resource "fivenines_instance" "db_server" {
 - `created_at` (String) Creation timestamp.
 - `first_sync_at` (String) First agent sync time.
 - `haproxy_password_set` (Boolean) Whether an HAProxy password is stored. The value itself is never returned.
+- `host_group_id` (Number, Deprecated) Read-only: the legacy host group id the API reports for this instance, derived from the services it belongs to (the lowest, when it is in several). Membership is written through services now, not through this attribute; setting it is a plan-time error. Null once the API stops reporting it.
 - `hostname` (String) Hostname reported by the agent.
 - `id` (String) Unique identifier (UUID).
 - `ipv4` (String) IPv4 address.

@@ -78,7 +78,7 @@ func (d *hostGroupsDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"id": schema.Int64Attribute{
-							Description: "Host group ID, the value a `host_group_id` argument expects.",
+							Description: "Host group ID, the value `fivenines_instance.host_group_id` reports.",
 							Computed:    true,
 						},
 						"name": schema.StringAttribute{

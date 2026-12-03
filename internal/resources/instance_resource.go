@@ -271,12 +271,21 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Required:    true,
 			},
 			"description": settingString("Free-form description of the host."),
+			// Read-only since the API made a host a member of many services: a
+			// write carrying the key, null included, is refused with 422
+			// deprecated_parameter, so the provider never sends it. No
+			// UseStateForUnknown: the value is derived from the host's services,
+			// so it can change on an apply that writes membership.
 			"host_group_id": schema.Int64Attribute{
-				Description: "ID of the host group this instance belongs to (see `fivenines_host_group`). " +
-					"Must be a group in your organization. Removing it from the configuration removes " +
-					"the instance from its group — and the API deletes a group its last host leaves, " +
-					"so ungrouping the final member also destroys the group itself.",
-				Optional: true,
+				Description: "Read-only: the legacy host group id the API reports for this " +
+					"instance, derived from the services it belongs to (the lowest, when it is in " +
+					"several). Membership is written through services now, not through this " +
+					"attribute; setting it is a plan-time error. Null once the API stops reporting it.",
+				Computed: true,
+				DeprecationMessage: "host_group_id is read-only and deprecated: a host belongs to many " +
+					"services now and the API no longer accepts host_group_id on a write. Remove it " +
+					"from the configuration; manage service membership in the dashboard or with the " +
+					"API's service_ids.",
 			},
 			"cluster_name": settingString("Cluster this host reports under (e.g. `eu-west-1`)."),
 			"enabled": schema.BoolAttribute{
@@ -487,12 +496,11 @@ func (r *instanceResource) Configure(_ context.Context, req resource.ConfigureRe
 // update inputs. Attributes the plan holds no value for — null because they
 // are not configured, or unknown because a fresh plan has not resolved a
 // Computed value yet — become nil pointers, which the input structs omit, so
-// the server keeps what it stores. host_group_id is the exception: nil
-// marshals as an explicit null and removes the host from its group.
+// the server keeps what it stores. host_group_id is read-only and has no
+// field here: the API refuses a write that carries it.
 func instanceSettingsFromPlan(plan *instanceModel) client.InstanceSettingsInput {
 	return client.InstanceSettingsInput{
 		Description: stringPtr(plan.Description),
-		HostGroupID: int64Ptr(plan.HostGroupID),
 		ClusterName: stringPtr(plan.ClusterName),
 
 		SmartStorageHealthEnabled: boolPtr(plan.SmartStorageHealthEnabled),

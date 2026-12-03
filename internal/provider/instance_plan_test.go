@@ -84,9 +84,18 @@ func freshInstanceBody() map[string]interface{} {
 // alone, and secrets are stored as a flipped `_set` boolean, never echoed.
 // The provider's side of the blank-means-keep contract is to OMIT a secret it
 // is not managing — sending "" or null instead is a bug this handler fails.
+//
+// Like the server's refuse_retired_membership_params!, it answers 422
+// deprecated_parameter to any write whose instance object carries the
+// host_group_id KEY, whatever its value, so every instance plan test also
+// proves the provider never sends it.
 func instanceHandler(t *testing.T) func(http.ResponseWriter, *http.Request) {
+	return instanceHandlerFrom(t, freshInstanceBody())
+}
+
+// instanceHandlerFrom is instanceHandler serving a host that starts as inst.
+func instanceHandlerFrom(t *testing.T, inst map[string]interface{}) func(http.ResponseWriter, *http.Request) {
 	var mu sync.Mutex
-	inst := freshInstanceBody()
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
@@ -98,6 +107,17 @@ func instanceHandler(t *testing.T) func(http.ResponseWriter, *http.Request) {
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			var body map[string]map[string]interface{}
 			json.NewDecoder(r.Body).Decode(&body)
+			if value, present := body["instance"]["host_group_id"]; present {
+				mu.Unlock()
+				t.Errorf("provider sent host_group_id (%#v) on %s; the API refuses the key with 422", value, r.Method)
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				json.NewEncoder(w).Encode(map[string]string{
+					"code": "deprecated_parameter",
+					"error": "host_group_id is no longer writable: a host belongs to many services now. " +
+						"Write membership with `service_ids`, or use POST /instances/bulk_assign_service.",
+				})
+				return
+			}
 			for key, value := range body["instance"] {
 				if slices.Contains(instanceSecretKeys, key) {
 					if value == nil || value == "" {
@@ -313,6 +333,17 @@ func TestInstancePlan_DashboardClearedSecretPlansResend(t *testing.T) {
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			var body map[string]map[string]interface{}
 			json.NewDecoder(r.Body).Decode(&body)
+			if value, present := body["instance"]["host_group_id"]; present {
+				mu.Unlock()
+				t.Errorf("provider sent host_group_id (%#v) on %s; the API refuses the key with 422", value, r.Method)
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				json.NewEncoder(w).Encode(map[string]string{
+					"code": "deprecated_parameter",
+					"error": "host_group_id is no longer writable: a host belongs to many services now. " +
+						"Write membership with `service_ids`, or use POST /instances/bulk_assign_service.",
+				})
+				return
+			}
 			for key, value := range body["instance"] {
 				if slices.Contains(instanceSecretKeys, key) {
 					if value == nil || value == "" {
@@ -521,6 +552,17 @@ func TestInstancePlan_ServerDroppedSettingFailsTheApply(t *testing.T) {
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			var body map[string]map[string]interface{}
 			json.NewDecoder(r.Body).Decode(&body)
+			if value, present := body["instance"]["host_group_id"]; present {
+				mu.Unlock()
+				t.Errorf("provider sent host_group_id (%#v) on %s; the API refuses the key with 422", value, r.Method)
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				json.NewEncoder(w).Encode(map[string]string{
+					"code": "deprecated_parameter",
+					"error": "host_group_id is no longer writable: a host belongs to many services now. " +
+						"Write membership with `service_ids`, or use POST /instances/bulk_assign_service.",
+				})
+				return
+			}
 			for key, value := range body["instance"] {
 				if key == "zfs_enabled" {
 					continue // Windows host: the API drops the Linux-only key
@@ -552,19 +594,75 @@ resource "fivenines_instance" "test" {
 	})
 }
 
-// host_group_id is Optional-only: unlike the settings, removing it from the
-// configuration is a change — the PATCH carries an explicit null and the host
-// leaves its group. Optional+Computed here would make the membership sticky,
-// with no way to unassign through Terraform at all.
-func TestInstancePlan_RemovingHostGroupClearsIt(t *testing.T) {
-	planTest(t, instanceHandler(t))
+// host_group_id is read-only: the API refuses a write carrying it, so a
+// configuration that still sets it must fail at plan time with Terraform's
+// read-only error, before any request, rather than with a 422 at apply.
+func TestInstancePlan_ConfiguringHostGroupIDFailsAtPlan(t *testing.T) {
+	planTest(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("no request expected for a configuration refused at plan time, got %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
 
-	grouped := providerConfig + `
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + `
 resource "fivenines_instance" "test" {
   display_name  = "web-01"
   host_group_id = 7
+}`,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Invalid Configuration for Read-Only Attribute`),
+			},
+		},
+	})
+}
+
+// The legacy group id the API still reports is read into state and stays
+// stable: create, an update, and an unchanged config all plan clean, and the
+// handler 422s if any write carries the key. This is the end-to-end proof of
+// the fix: before it, every create and update sent "host_group_id": null.
+func TestInstancePlan_HostGroupIDIsReadNeverWritten(t *testing.T) {
+	inst := freshInstanceBody()
+	inst["host_group_id"] = 7 // the server derives it from the host's services
+	planTest(t, instanceHandlerFrom(t, inst))
+
+	cfg := func(description string) string {
+		return providerConfig + `
+resource "fivenines_instance" "test" {
+  display_name = "web-01"
+  description  = "` + description + `"
 }`
-	ungrouped := providerConfig + `
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg("primary"),
+				Check:  resource.TestCheckResourceAttr("fivenines_instance.test", "host_group_id", "7"),
+			},
+			{Config: cfg("primary"), PlanOnly: true},
+			{
+				Config: cfg("secondary"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_instance.test", "description", "secondary"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "host_group_id", "7"),
+				),
+			},
+			{Config: cfg("secondary"), PlanOnly: true},
+		},
+	})
+}
+
+// Once the API stops reporting host_group_id, the key is simply absent from
+// the body: the read maps that to null, and the resource still plans clean.
+func TestInstancePlan_HostGroupIDAbsentFromTheAPI(t *testing.T) {
+	inst := freshInstanceBody()
+	delete(inst, "host_group_id")
+	planTest(t, instanceHandlerFrom(t, inst))
+
+	cfg := providerConfig + `
 resource "fivenines_instance" "test" {
   display_name = "web-01"
 }`
@@ -572,14 +670,10 @@ resource "fivenines_instance" "test" {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: grouped,
-				Check:  resource.TestCheckResourceAttr("fivenines_instance.test", "host_group_id", "7"),
-			},
-			{
-				Config: ungrouped,
+				Config: cfg,
 				Check:  resource.TestCheckNoResourceAttr("fivenines_instance.test", "host_group_id"),
 			},
-			{Config: ungrouped, PlanOnly: true},
+			{Config: cfg, PlanOnly: true},
 		},
 	})
 }

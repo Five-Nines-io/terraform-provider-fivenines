@@ -231,14 +231,11 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 		// carries its own row (and why that loop refuses an unclassified embed).
 		input: InstanceSettingsInput{},
 		policy: map[string]string{
-			// Optional-only: the provider owns the group membership end to end,
-			// and dropping it from the configuration has to remove the host from
-			// its group, which only an explicit null can do.
-			"host_group_id": clears,
-
-			// Everything below preserves on nil. The settings are
+			// Everything here preserves on nil. The settings are
 			// Optional+Computed with server-owned defaults, so omission is what
 			// keeps an unmanaged value (including dashboard choices) alone.
+			// host_group_id is absent on purpose: the API refuses a write that
+			// carries the key at all (see TestInstanceInputsNeverCarryHostGroupID).
 			"description": preserves, "cluster_name": preserves,
 			"smart_storage_health_enabled": preserves, "raid_storage_health_enabled": preserves,
 			"zfs_enabled": preserves, "ceph_enabled": preserves,

@@ -30,10 +30,12 @@ type PaginationMeta struct {
 // most of those columns carry a database default but no NOT NULL, so a host
 // predating a collector's migration really can report null for its toggle.
 type Instance struct {
-	ID                  string  `json:"id"` // UUID
-	DisplayName         string  `json:"display_name"`
-	Description         *string `json:"description"`
-	Hostname            *string `json:"hostname"`
+	ID          string  `json:"id"` // UUID
+	DisplayName string  `json:"display_name"`
+	Description *string `json:"description"`
+	Hostname    *string `json:"hostname"`
+	// Deprecated by the API and read-only: the legacy host group id, derived
+	// from the host's services. Absent or null once the API stops sending it.
 	HostGroupID         *int64  `json:"host_group_id"`
 	ClusterName         *string `json:"cluster_name"`
 	Enabled             bool    `json:"enabled"`
@@ -158,16 +160,19 @@ type Instance struct {
 // in the create and update inputs so its fields marshal flat.
 //
 // Every field is omitted when nil so an unset attribute leaves the stored
-// value alone, with one exception: host_group_id is Optional-only in the
-// schema, the provider owns it end to end, and a nil marshals as an explicit
-// null that removes the host from its group (the task.host_id convention).
+// value alone.
+//
+// There is deliberately no host_group_id field. Since the API made a host a
+// member of many services, POST and PATCH /instances refuse any body whose
+// instance object carries that KEY, null included, with 422
+// deprecated_parameter. Membership is written through service_ids; the legacy
+// group id is read-only, on Instance.
 //
 // The ten secret fields are write-only: the API never returns them and treats
 // a blank value as "keep the stored secret", so the provider never sends ""
 // — a nil omits the key entirely and a non-empty value rotates the secret.
 type InstanceSettingsInput struct {
 	Description *string `json:"description,omitempty"`
-	HostGroupID *int64  `json:"host_group_id"`
 	ClusterName *string `json:"cluster_name,omitempty"`
 
 	// Storage / virtualization

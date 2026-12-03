@@ -126,15 +126,25 @@ func TestMapInstanceToState(t *testing.T) {
 	}
 }
 
+// The API reports host_group_id for one more release and then drops it. A
+// null or absent value must clear what state held, not keep a stale group id.
+func TestMapInstanceToState_HostGroupIDGoneClearsState(t *testing.T) {
+	state := &instanceModel{HostGroupID: types.Int64Value(7)}
+	mapInstanceToState(&client.Instance{ID: "uuid-1", DisplayName: "web-1"}, state)
+	if !state.HostGroupID.IsNull() {
+		t.Errorf("expected a missing host_group_id to map to null, got %v", state.HostGroupID)
+	}
+}
+
 // The provider's half of the blank-means-keep contract: a secret the plan
 // holds no value for is OMITTED from the request body — never sent as "" (the
 // server would keep the stored value while state claims empty) and never as
-// null. host_group_id is the deliberate exception: Optional-only, so a null
-// plan value marshals as an explicit null that removes the host from its
-// group.
+// null. host_group_id is never sent at all, even with a value in the plan
+// (prior state carries one): the API refuses a write carrying the key with 422.
 func TestInstanceSettingsFromPlan_OmitsWhatItDoesNotManage(t *testing.T) {
 	plan := &instanceModel{
 		DisplayName:   types.StringValue("web-1"),
+		HostGroupID:   types.Int64Value(7),
 		RedisPassword: types.StringValue("s3cret"),
 		DockerEnabled: types.BoolValue(true),
 		// A fresh plan holds unknown for every unresolved Computed setting;
@@ -169,8 +179,8 @@ func TestInstanceSettingsFromPlan_OmitsWhatItDoesNotManage(t *testing.T) {
 			t.Errorf("expected unset %s to be omitted so the server keeps its value, got %s", key, got)
 		}
 	}
-	if got, present := body["host_group_id"]; !present || string(got) != "null" {
-		t.Errorf("host_group_id must be an explicit null when unset, got %s (present=%t)", got, present)
+	if got, present := body["host_group_id"]; present {
+		t.Errorf("host_group_id must never be sent (the API answers 422 deprecated_parameter), got %s", got)
 	}
 }
 
@@ -195,8 +205,7 @@ func instanceModelFieldsByTag(t *testing.T) map[string]int {
 }
 
 // One probe per field: set exactly one attribute on the plan, build the input,
-// and require the body to carry exactly that key (plus the ever-present
-// host_group_id null) with the probe's value. Sampling cannot see a crossed
+// and require the body to carry exactly that key with the probe's value. Sampling cannot see a crossed
 // copy — plan.RedisPort feeding memcached_port survives every check that does
 // not isolate the field — and across 79 hand-written copy lines, crossed and
 // missing lines are the realistic failure.
@@ -244,7 +253,6 @@ func TestInstanceSettingsFromPlan_EveryFieldReachesItsOwnKey(t *testing.T) {
 			t.Errorf("%s: expected %s on the wire, got %s", key, want, got)
 		}
 		delete(body, key)
-		delete(body, "host_group_id") // always present, null when unset
 		for stray := range body {
 			t.Errorf("%s: probe leaked into %q — a crossed copy in instanceSettingsFromPlan", key, stray)
 		}
@@ -437,15 +445,17 @@ func TestInstanceSchema_SecretsAreSensitiveAndRejectBlank(t *testing.T) {
 
 // Every settings attribute is Optional+Computed with NO provider-side default
 // — the server's defaults are not uniform, and a provider default would fight
-// them on every host. host_group_id is the deliberate Optional-only exception
-// that makes clearing possible.
+// them on every host. host_group_id is read-only: the API refuses a write
+// carrying it, so configuring it has to fail at plan time, not 422 at apply.
 func TestInstanceSchema_SettingsFollowTheServerNotProviderDefaults(t *testing.T) {
 	s := instanceSchemaForTest(t)
 
 	hg, ok := s.Attributes["host_group_id"].(rschema.Int64Attribute)
-	if !ok || !hg.Optional || hg.Computed {
-		t.Error("host_group_id must be Optional-only: as Optional+Computed a dropped reference would " +
-			"stick to the prior group instead of clearing the membership")
+	if !ok || hg.Optional || hg.Required || !hg.Computed {
+		t.Error("host_group_id must be Computed-only: the API refuses any write that carries it")
+	}
+	if ok && hg.DeprecationMessage == "" {
+		t.Error("host_group_id must carry a DeprecationMessage pointing at service membership")
 	}
 
 	secretSet := make(map[string]bool, len(instanceSecretAttrs))
@@ -460,7 +470,7 @@ func TestInstanceSchema_SettingsFollowTheServerNotProviderDefaults(t *testing.T)
 	for i := 0; i < inputType.NumField(); i++ {
 		key, _, _ := strings.Cut(inputType.Field(i).Tag.Get("json"), ",")
 		inputKeys[key] = true
-		if key == "host_group_id" || secretSet[key] {
+		if secretSet[key] {
 			continue
 		}
 		a, present := s.Attributes[key]

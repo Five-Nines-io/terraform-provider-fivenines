@@ -49,6 +49,13 @@ work is tracked in GitHub issues #5-#26.
   token in the CI organisation, `gh secret set FIVENINES_API_KEY -R
   Five-Nines-io/terraform-provider-fivenines`, dispatch a run and watch it go
   green, then revoke the old token.
+- GitHub disables a scheduled workflow after 60 days without repository
+  activity (state `disabled_inactivity`), and a disabled workflow runs nothing,
+  not even on dispatch: the one silence failing closed cannot catch. It
+  happened on 2026-11-04. Check with `gh api
+  repos/Five-Nines-io/terraform-provider-fivenines/actions/workflows --jq
+  '.workflows[] | {path,state}'` and re-enable with `gh workflow enable
+  acceptance.yml -R Five-Nines-io/terraform-provider-fivenines`.
 - It fails closed: a missing key is a red run, not a skip. A red run on `main`
   (scheduled, pushed or dispatched there) opens an issue labelled
   `acceptance-failure`, or comments on the open one, with the run link, the

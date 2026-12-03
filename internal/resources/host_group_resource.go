@@ -83,8 +83,13 @@ func (r *hostGroupResource) Metadata(_ context.Context, req resource.MetadataReq
 
 func (r *hostGroupResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages a FiveNines host group. A group deleted outside Terraform is treated as " +
-			"removed and recreated on the next apply.",
+		Description: "Deprecated: use `fivenines_service`. A host group is a service now, and the API's " +
+			"host group endpoints are removed in its next release. Manages a FiveNines host group. A group " +
+			"deleted outside Terraform is treated as removed and recreated on the next apply.",
+		DeprecationMessage: "fivenines_host_group is deprecated: a host group is a service now, and the API " +
+			"removes its host group endpoints in its next release. Move each one to fivenines_service with a " +
+			"moved block (Terraform 1.8 and later), which keeps the existing service; the fivenines_service " +
+			"documentation has the import recipe for older Terraform.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{
 				Description: "Unique identifier.",
@@ -101,14 +106,11 @@ func (r *hostGroupResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				},
 			},
 			"position": schema.Int64Attribute{
-				Description: "1-based position in the group list. Setting it slots the group in and renumbers " +
-					"the others, so repositioning one group shifts the position of every other group in the " +
-					"organization. Omit it to let new groups land on top, which is the right choice unless " +
-					"you intend to manage the whole ordering. A configured position is the position you are " +
-					"asking for: the API clamps anything beyond the number of existing groups without " +
-					"reporting an error, so a position past the end settles at the last slot and every " +
-					"later plan shows a diff that can never converge. Keep configured positions within the " +
-					"number of groups you manage.",
+				Description: "Deprecated, and orders nothing: groups (services) are listed by name everywhere " +
+					"in FiveNines since 2026-12-02. Leave it out. The API still stores it: setting it slots the " +
+					"group in at that 1-based position and renumbers the others in their stored order, and a " +
+					"position beyond the number of groups is clamped to the last slot without an error, so it " +
+					"plans a diff that never converges. `fivenines_service` does not have this attribute.",
 				Optional: true,
 				Computed: true,
 				Validators: []validator.Int64{
@@ -123,7 +125,7 @@ func (r *hostGroupResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				},
 			},
 			"updated_at": schema.StringAttribute{
-				Description: "Last update timestamp. Position changes do not bump it.",
+				Description: "Last update timestamp. Writing the deprecated position does not bump it.",
 				Computed:    true,
 			},
 		},

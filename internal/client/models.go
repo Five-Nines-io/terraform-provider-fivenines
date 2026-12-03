@@ -36,26 +36,28 @@ type Instance struct {
 	Hostname    *string `json:"hostname"`
 	// Deprecated by the API and read-only: the legacy host group id, derived
 	// from the host's services. Absent or null once the API stops sending it.
-	HostGroupID         *int64  `json:"host_group_id"`
-	ClusterName         *string `json:"cluster_name"`
-	Enabled             bool    `json:"enabled"`
-	MaintenanceMode     bool    `json:"maintenance_mode"`
-	OperatingSystemName *string `json:"operating_system_name"`
-	KernelVersion       *string `json:"kernel_version"`
-	CPUArchitecture     *string `json:"cpu_architecture"`
-	CPUModel            *string `json:"cpu_model"`
-	CPUCount            *int64  `json:"cpu_count"`
-	MemorySize          *int64  `json:"memory_size"`
-	IPv4                *string `json:"ipv4"`
-	IPv6                *string `json:"ipv6"`
-	Source              *string `json:"source"`
-	ClientVersion       *string `json:"client_version"`
-	Status              string  `json:"status"`
-	LastSyncAt          *string `json:"last_sync_at"`
-	FirstSyncAt         *string `json:"first_sync_at"`
-	LastRequestAt       *string `json:"last_request_at"`
-	CreatedAt           string  `json:"created_at"`
-	UpdatedAt           string  `json:"updated_at"`
+	HostGroupID *int64 `json:"host_group_id"`
+	// The services this host belongs to: the WHOLE set, as the API serves it.
+	ServiceIDs          []string `json:"service_ids"`
+	ClusterName         *string  `json:"cluster_name"`
+	Enabled             bool     `json:"enabled"`
+	MaintenanceMode     bool     `json:"maintenance_mode"`
+	OperatingSystemName *string  `json:"operating_system_name"`
+	KernelVersion       *string  `json:"kernel_version"`
+	CPUArchitecture     *string  `json:"cpu_architecture"`
+	CPUModel            *string  `json:"cpu_model"`
+	CPUCount            *int64   `json:"cpu_count"`
+	MemorySize          *int64   `json:"memory_size"`
+	IPv4                *string  `json:"ipv4"`
+	IPv6                *string  `json:"ipv6"`
+	Source              *string  `json:"source"`
+	ClientVersion       *string  `json:"client_version"`
+	Status              string   `json:"status"`
+	LastSyncAt          *string  `json:"last_sync_at"`
+	FirstSyncAt         *string  `json:"first_sync_at"`
+	LastRequestAt       *string  `json:"last_request_at"`
+	CreatedAt           string   `json:"created_at"`
+	UpdatedAt           string   `json:"updated_at"`
 
 	// Collector settings — the writable surface of InstanceInput, read back.
 
@@ -286,6 +288,12 @@ type CreateInstanceInput struct {
 	DisplayName     string `json:"display_name"`
 	Enabled         *bool  `json:"enabled,omitempty"`
 	MaintenanceMode *bool  `json:"maintenance_mode,omitempty"`
+	// ServiceIDs REPLACES the host's whole service membership; nil omits the
+	// key, which leaves it alone, and a pointer to an empty slice sends the `[]`
+	// that empties it. The provider sets it only when the configuration does,
+	// which is why it sits here and not in InstanceSettingsInput: it is built
+	// from the configuration, not from the plan.
+	ServiceIDs *[]string `json:"service_ids,omitempty"`
 	InstanceSettingsInput
 }
 
@@ -294,6 +302,8 @@ type UpdateInstanceInput struct {
 	DisplayName     *string `json:"display_name,omitempty"`
 	Enabled         *bool   `json:"enabled,omitempty"`
 	MaintenanceMode *bool   `json:"maintenance_mode,omitempty"`
+	// ServiceIDs: see CreateInstanceInput.
+	ServiceIDs *[]string `json:"service_ids,omitempty"`
 	InstanceSettingsInput
 }
 
@@ -1101,6 +1111,62 @@ type CreateHostGroupInput struct {
 type UpdateHostGroupInput struct {
 	Name     *string `json:"name,omitempty"`
 	Position *int64  `json:"position,omitempty"`
+}
+
+// ListServicesOptions holds the index filters accepted by GET /api/v1/services:
+// the same vocabulary as ListHostGroupsOptions, since the host group endpoint
+// is a facade over the same table. Zero-valued fields are not sent; the
+// endpoint rejects an unknown query parameter with a 400.
+type ListServicesOptions struct {
+	// Query is a case-insensitive substring match on the service name (the "q"
+	// param). A "%" in the term matches a literal percent sign.
+	Query string
+	// UpdatedSince returns only services updated at or after this ISO8601
+	// timestamp. Inclusive. A membership change and a rename move it; writing
+	// the deprecated position does not.
+	UpdatedSince string
+	// Order is the column to sort by: name (the default), created_at,
+	// updated_at, or the deprecated position. Direction is "asc" or "desc".
+	Order     string
+	Direction string
+}
+
+// Service is a named, many-to-many container of instances, uptime monitors,
+// tasks and network devices: what the API used to call a host group.
+//
+// The deprecated `position` is not decoded: it orders nothing since the
+// server's #2723, and the provider does not expose it on services.
+type Service struct {
+	ID          string  `json:"id"` // UUID
+	Name        string  `json:"name"`
+	Description *string `json:"description"`
+	// HostGroupID is the integer this service answers to on the deprecated
+	// /api/v1/host_groups facade, published for one release so a
+	// fivenines_host_group state can be joined to the service. Null, or absent,
+	// once the server drops it.
+	HostGroupID      *int64   `json:"host_group_id"`
+	HostIDs          []string `json:"host_ids"`
+	UptimeMonitorIDs []string `json:"uptime_monitor_ids"`
+	TaskIDs          []string `json:"task_ids"`
+	NetworkDeviceIDs []string `json:"network_device_ids"`
+	CreatedAt        string   `json:"created_at"`
+	UpdatedAt        string   `json:"updated_at"`
+}
+
+// ServiceInput is the request body for creating and updating a service.
+//
+// Each member list REPLACES that type's membership on the server (only the
+// members the token can reach), so they are pointers with omitempty: nil omits
+// the key and leaves the membership alone, and a pointer to an empty slice
+// sends the `[]` that empties it. Description has no omitempty: the provider
+// owns it, so a nil sends the null that clears it.
+type ServiceInput struct {
+	Name             string    `json:"name"`
+	Description      *string   `json:"description"`
+	HostIDs          *[]string `json:"host_ids,omitempty"`
+	UptimeMonitorIDs *[]string `json:"uptime_monitor_ids,omitempty"`
+	TaskIDs          *[]string `json:"task_ids,omitempty"`
+	NetworkDeviceIDs *[]string `json:"network_device_ids,omitempty"`
 }
 
 // MQTTBroker represents an MQTT broker watched by one of your agent hosts.

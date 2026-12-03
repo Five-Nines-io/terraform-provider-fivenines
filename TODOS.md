@@ -354,10 +354,10 @@
 - `order`/`direction` are optional, so default ordering is whatever the API
   returns. A server-side reordering shifts every index, causing spurious diffs in
   anything indexing positionally and unstable keys in an index-keyed `for_each`
-- `fivenines_host_groups.host_groups` (#25) has the same shape, and its default
-  order is `position` — the one column the API renumbers when any sibling moves,
-  without touching `updated_at`. Indexing it positionally is the least stable of
-  the two
+- `fivenines_host_groups.host_groups` (#25) and `fivenines_services.services`
+  (#63) have the same shape. Since the server's #2723 (2026-12-02) their default
+  order is the name (case-insensitive, then id), no longer `position`, so a
+  rename now moves a row, and a create or delete shifts every index below it
 - `fivenines_tasks.tasks` (#8) shares the shape, defaulting to the API's
   `created_at desc`. That default is at least stable — unlike `position`, nothing
   renumbers `created_at` — so the exposure is the ordinary one: a task created or

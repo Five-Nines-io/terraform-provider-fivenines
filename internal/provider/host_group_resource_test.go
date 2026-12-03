@@ -41,9 +41,10 @@ resource "fivenines_host_group" "test" {
 // Full CRUD plus import. A group with no position takes whatever the API
 // assigns, which is what makes position Optional+Computed rather than Optional.
 //
-// Note the group is created empty and stays empty: the API deletes a group once
-// its LAST instance leaves, which is a transition an empty group never makes, so
-// nothing disappears underneath the test.
+// The group is created empty and stays empty. That is safe: a host group is a
+// service now, and the server never deletes an emptied service (the HostGroup-era
+// auto-delete on the last instance leaving has no equivalent), so nothing
+// disappears underneath the test.
 func TestAccHostGroup_lifecycle(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-group")
 	renamed := name + "-renamed"

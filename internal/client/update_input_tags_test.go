@@ -44,6 +44,9 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 			policy: map[string]string{
 				"display_name": preserves, "enabled": preserves,
 				"maintenance_mode": preserves,
+				// Optional+Computed and sent only when configured: omitting the
+				// key leaves the host's memberships alone, and `[]` empties them.
+				"service_ids": preserves,
 			},
 		},
 		{
@@ -220,6 +223,7 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 		input: CreateInstanceInput{},
 		policy: map[string]string{
 			"display_name": always, "enabled": preserves, "maintenance_mode": preserves,
+			"service_ids": preserves,
 		},
 	}, struct {
 		input  interface{}
@@ -337,6 +341,25 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 			"dns_expected_records": preserves, "custom_headers": preserves,
 			"custom_body": dropsZero, "content_type": dropsZero,
 			"recovery_count": preserves,
+		},
+	}, struct {
+		input  interface{}
+		policy map[string]string
+	}{
+		// One input for create and update.
+		input: ServiceInput{},
+		policy: map[string]string{
+			// Required attribute: the plan always holds one, and update sends it
+			// on every PATCH.
+			"name": always,
+			// Optional-only: removing it from the configuration clears it.
+			"description": clears,
+			// Optional+Computed and sent only when configured: each list
+			// replaces that member type, so omitting the key is what leaves a
+			// membership written from the other side (an instance's
+			// service_ids, the dashboard) alone. `[]` empties it.
+			"host_ids": preserves, "uptime_monitor_ids": preserves,
+			"task_ids": preserves, "network_device_ids": preserves,
 		},
 	}, struct {
 		input  interface{}

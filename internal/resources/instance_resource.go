@@ -7,11 +7,13 @@ import (
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -32,6 +34,7 @@ type instanceModel struct {
 	DisplayName     types.String `tfsdk:"display_name"`
 	Description     types.String `tfsdk:"description"`
 	HostGroupID     types.Int64  `tfsdk:"host_group_id"`
+	ServiceIDs      types.Set    `tfsdk:"service_ids"`
 	ClusterName     types.String `tfsdk:"cluster_name"`
 	Enabled         types.Bool   `tfsdk:"enabled"`
 	MaintenanceMode types.Bool   `tfsdk:"maintenance_mode"`
@@ -277,15 +280,38 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			// UseStateForUnknown: the value is derived from the host's services,
 			// so it can change on an apply that writes membership.
 			"host_group_id": schema.Int64Attribute{
-				Description: "Read-only: the legacy host group id the API reports for this " +
-					"instance, derived from the services it belongs to (the lowest, when it is in " +
-					"several). Membership is written through services now, not through this " +
-					"attribute; setting it is a plan-time error. Null once the API stops reporting it.",
+				Description: "Read-only and deprecated: the legacy host group id the API reports for " +
+					"this instance, derived from the services it belongs to (the lowest, when it is in " +
+					"several). Write membership with `service_ids`, or with `host_ids` on a " +
+					"`fivenines_service`; setting this attribute is a plan-time error. Null once the API " +
+					"stops reporting it.",
 				Computed: true,
 				DeprecationMessage: "host_group_id is read-only and deprecated: a host belongs to many " +
 					"services now and the API no longer accepts host_group_id on a write. Remove it " +
-					"from the configuration; manage service membership in the dashboard or with the " +
-					"API's service_ids.",
+					"from the configuration, and write membership with the service_ids attribute or " +
+					"with host_ids on a fivenines_service resource.",
+			},
+			// Optional+Computed and sent only when configured, like the
+			// member lists on fivenines_service: unset, the provider neither
+			// sends nor clears it, so membership written from the service side
+			// reads back without a diff.
+			"service_ids": schema.SetAttribute{
+				Description: "IDs (UUIDs) of the services (`fivenines_service`) this instance belongs " +
+					"to. This is the WHOLE set: setting it replaces the instance's memberships on every " +
+					"apply, and `[]` removes it from every service. Left unset, Terraform does not manage " +
+					"it: it reads back the services the instance is in and never sends it, and removing it " +
+					"from the configuration leaves the memberships as they are rather than emptying them. " +
+					"Only services the API key can reach are written: a service the key cannot reach that " +
+					"already holds the instance is kept. Write a host's membership from ONE side only: " +
+					"either here, or with `host_ids` on the `fivenines_service`, never both for the same " +
+					"pair, or the two resources undo each other's write on every apply.",
+				ElementType: types.StringType,
+				Optional:    true,
+				Computed:    true,
+				Validators:  []validator.Set{uuidSetElements()},
+				PlanModifiers: []planmodifier.Set{
+					setplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"cluster_name": settingString("Cluster this host reports under (e.g. `eu-west-1`)."),
 			"enabled": schema.BoolAttribute{
@@ -595,6 +621,11 @@ func (r *instanceResource) Create(ctx context.Context, req resource.CreateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	var configServiceIDs types.Set
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("service_ids"), &configServiceIDs)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	enabled := plan.Enabled.ValueBool()
 	maintenance := plan.MaintenanceMode.ValueBool()
@@ -604,6 +635,12 @@ func (r *instanceResource) Create(ctx context.Context, req resource.CreateReques
 		MaintenanceMode:       &maintenance,
 		InstanceSettingsInput: instanceSettingsFromPlan(&plan),
 	}
+	serviceIDs, diags := configuredIDs(ctx, configServiceIDs, plan.ServiceIDs)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	input.ServiceIDs = serviceIDs
 
 	tflog.Debug(ctx, "Creating instance", map[string]interface{}{"display_name": input.DisplayName})
 
@@ -613,8 +650,20 @@ func (r *instanceResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	mapInstanceToState(instance, &plan)
+	settleInstanceState(ctx, instance, &plan, configServiceIDs, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// settleInstanceState maps an apply's answer into the planned model, keeping
+// a known planned service_ids the API answered differently (see settleIDs).
+func settleInstanceState(ctx context.Context, instance *client.Instance, plan *instanceModel, configServiceIDs types.Set, diags *diag.Diagnostics) {
+	planned := plan.ServiceIDs
+	mapInstanceToState(instance, plan)
+	settled, dropped, kept := settleIDs(ctx, planned, instance.ServiceIDs)
+	plan.ServiceIDs = settled
+	if !configServiceIDs.IsNull() && (len(dropped) > 0 || len(kept) > 0) {
+		diags.Append(membershipWarning("service_ids", dropped, kept))
+	}
 }
 
 func (r *instanceResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -650,6 +699,11 @@ func (r *instanceResource) Update(ctx context.Context, req resource.UpdateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	var configServiceIDs types.Set
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("service_ids"), &configServiceIDs)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	input := client.UpdateInstanceInput{
 		DisplayName:           stringPtr(plan.DisplayName),
@@ -657,6 +711,15 @@ func (r *instanceResource) Update(ctx context.Context, req resource.UpdateReques
 		MaintenanceMode:       boolPtr(plan.MaintenanceMode),
 		InstanceSettingsInput: instanceSettingsFromPlan(&plan),
 	}
+	// Sent only when configured: for an unset service_ids the plan holds the
+	// prior state, and sending it back would rewrite membership the service
+	// side (or the dashboard) owns.
+	serviceIDs, diags := configuredIDs(ctx, configServiceIDs, plan.ServiceIDs)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	input.ServiceIDs = serviceIDs
 
 	var instance *client.Instance
 	for attempt := 0; attempt < 3; attempt++ {
@@ -677,7 +740,7 @@ func (r *instanceResource) Update(ctx context.Context, req resource.UpdateReques
 		break
 	}
 
-	mapInstanceToState(instance, &plan)
+	settleInstanceState(ctx, instance, &plan, configServiceIDs, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -720,6 +783,7 @@ func mapInstanceToState(i *client.Instance, state *instanceModel) {
 	state.DisplayName = types.StringValue(i.DisplayName)
 	state.Description = optionalString(i.Description)
 	state.HostGroupID = optionalInt64(i.HostGroupID)
+	state.ServiceIDs = idSetValue(i.ServiceIDs)
 	state.ClusterName = optionalString(i.ClusterName)
 	state.Enabled = types.BoolValue(i.Enabled)
 	state.MaintenanceMode = types.BoolValue(i.MaintenanceMode)

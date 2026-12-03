@@ -42,7 +42,7 @@ func TestRead_RemovesResourceDeletedOutOfBand(t *testing.T) {
 			name:   "instance",
 			schema: instanceSchemaForTest,
 			seed: func(t *testing.T, ctx context.Context, s tfsdk.State) tfsdk.State {
-				m := instanceModel{ID: types.StringValue("host-uuid")}
+				m := instanceModel{ID: types.StringValue("host-uuid"), ServiceIDs: types.SetNull(types.StringType)}
 				if d := s.Set(ctx, &m); d.HasError() {
 					t.Fatalf("seeding state: %v", d.Errors())
 				}
@@ -218,7 +218,7 @@ func TestRead_KeepsResourceOnServerError(t *testing.T) {
 	s := instanceSchemaForTest(t)
 	objType := s.Type().TerraformType(ctx).(tftypes.Object)
 	state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, nil)}
-	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid")}); d.HasError() {
+	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid"), ServiceIDs: types.SetNull(types.StringType)}); d.HasError() {
 		t.Fatalf("seeding state: %v", d.Errors())
 	}
 
@@ -278,7 +278,7 @@ func TestDelete_ToleratesResourceAlreadyGone(t *testing.T) {
 	s := instanceSchemaForTest(t)
 	objType := s.Type().TerraformType(ctx).(tftypes.Object)
 	state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, nil)}
-	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid")}); d.HasError() {
+	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid"), ServiceIDs: types.SetNull(types.StringType)}); d.HasError() {
 		t.Fatalf("seeding state: %v", d.Errors())
 	}
 
@@ -307,7 +307,7 @@ func TestDelete_SurfacesRealErrors(t *testing.T) {
 	s := instanceSchemaForTest(t)
 	objType := s.Type().TerraformType(ctx).(tftypes.Object)
 	state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, nil)}
-	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid")}); d.HasError() {
+	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid"), ServiceIDs: types.SetNull(types.StringType)}); d.HasError() {
 		t.Fatalf("seeding state: %v", d.Errors())
 	}
 

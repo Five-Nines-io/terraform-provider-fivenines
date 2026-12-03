@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
@@ -175,3 +176,19 @@ func TestHostGroupsDataSource_Read_Error(t *testing.T) {
 		t.Fatal("expected an error diagnostic for a 500")
 	}
 }
+
+// A host group is a service now: the data source points at its successor.
+func TestHostGroupsDataSource_IsDeprecated(t *testing.T) {
+	resp := &datasource.SchemaResponse{}
+	NewHostGroupsDataSource().Schema(context.Background(), datasource.SchemaRequest{}, resp)
+	if !strings.Contains(resp.Schema.DeprecationMessage, "fivenines_services") {
+		t.Errorf("fivenines_host_groups must be deprecated in favour of fivenines_services, got %q",
+			resp.Schema.DeprecationMessage)
+	}
+}
+
+// The services data sources must be wired for Configure, or Read panics.
+var (
+	_ datasource.DataSourceWithConfigure = &servicesDataSource{}
+	_ datasource.DataSourceWithConfigure = &serviceDataSource{}
+)

@@ -43,9 +43,13 @@ func (d *hostGroupsDataSource) Metadata(_ context.Context, req datasource.Metada
 
 func (d *hostGroupsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Lists the host groups in the organization, so a group id can be looked " +
-			"up by name instead of hardcoded. All filters are optional and are combined; omitting " +
-			"them returns every group, in the dashboard's display order.",
+		Description: "Deprecated: use `fivenines_services`. A host group is a service now, and the API's " +
+			"host group endpoints are removed in its next release. Lists the host groups in the " +
+			"organization, so a group id can be looked up by name instead of hardcoded. All filters are " +
+			"optional and are combined; omitting them returns every group, by name.",
+		DeprecationMessage: "fivenines_host_groups is deprecated: a host group is a service now, and the API " +
+			"removes its host group endpoints in its next release. Use the fivenines_services data source " +
+			"(or fivenines_service to read one by name).",
 		Attributes: map[string]schema.Attribute{
 			"query": schema.StringAttribute{
 				Description: "Case-insensitive substring match on the group name (the API's `q` filter). " +
@@ -58,15 +62,16 @@ func (d *hostGroupsDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 				Optional: true,
 			},
 			"order": schema.StringAttribute{
-				Description: "Column to sort by. Defaults to `position`, the display order rather than " +
-					"`created_at`; sorting by `position` breaks ties on `name`.",
+				Description: "Column to sort by. Defaults to `name` (case-insensitive, ties broken by id), " +
+					"the order the dashboard lists groups in. `position` is deprecated: it still sorts by the " +
+					"stored column (ties on `name`), which no longer orders anything in FiveNines.",
 				Optional: true,
 				Validators: []validator.String{
 					stringvalidator.OneOf("position", "name", "created_at", "updated_at"),
 				},
 			},
 			"direction": schema.StringAttribute{
-				Description: `Sort direction: "asc" or "desc". Defaults to "asc", the top of the dashboard list.`,
+				Description: `Sort direction: "asc" or "desc". Defaults to "asc".`,
 				Optional:    true,
 				Validators: []validator.String{
 					stringvalidator.OneOf("asc", "desc"),
@@ -78,23 +83,25 @@ func (d *hostGroupsDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"id": schema.Int64Attribute{
-							Description: "Host group ID, the value `fivenines_instance.host_group_id` reports.",
-							Computed:    true,
+							Description: "Host group ID, the value `fivenines_instance.host_group_id` and " +
+								"`fivenines_service.host_group_id` report.",
+							Computed: true,
 						},
 						"name": schema.StringAttribute{
 							Description: "Host group name. Unique within the organization, case-insensitively.",
 							Computed:    true,
 						},
 						"position": schema.Int64Attribute{
-							Description: "1-based display order. Groups never explicitly ordered keep the default 0.",
-							Computed:    true,
+							Description: "Deprecated, and orders nothing: groups are listed by name. The stored " +
+								"value, the 1-based slot a write set, or 0 for a group never given one.",
+							Computed: true,
 						},
 						"created_at": schema.StringAttribute{
 							Description: "Creation timestamp.",
 							Computed:    true,
 						},
 						"updated_at": schema.StringAttribute{
-							Description: "Last update timestamp. A reposition does not move it.",
+							Description: "Last update timestamp. Writing the deprecated position does not move it.",
 							Computed:    true,
 						},
 					},

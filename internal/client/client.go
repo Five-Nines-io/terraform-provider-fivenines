@@ -2030,6 +2030,138 @@ func (c *Client) DeleteHostGroup(ctx context.Context, id int64) error {
 	return nil
 }
 
+// --- Services ---
+
+// serviceFilters renders the index filters as query parameters, skipping the
+// unset ones. The endpoint 400s on an unknown parameter.
+func serviceFilters(opts *ListServicesOptions) url.Values {
+	query := url.Values{}
+	if opts == nil {
+		return query
+	}
+	for key, value := range map[string]string{
+		"q":             opts.Query,
+		"updated_since": opts.UpdatedSince,
+		"order":         opts.Order,
+		"direction":     opts.Direction,
+	} {
+		if value != "" {
+			query.Set(key, value)
+		}
+	}
+	return query
+}
+
+func (c *Client) ListServices(ctx context.Context, opts *ListServicesOptions) ([]Service, error) {
+	query := serviceFilters(opts)
+	query.Set("per_page", "100")
+
+	var all []Service
+	page := 1
+	for {
+		query.Set("page", strconv.Itoa(page))
+		resp, err := c.doRequest(ctx, "GET", "/api/v1/services?"+query.Encode(), nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, parseError(resp)
+		}
+		var result struct {
+			Services []Service      `json:"services"`
+			Meta     PaginationMeta `json:"meta"`
+		}
+		if err := decodeResponse(resp, &result); err != nil {
+			return nil, fmt.Errorf("decoding response: %w", err)
+		}
+		all = append(all, result.Services...)
+		more, err := morePages(len(result.Services), result.Meta, page)
+		if err != nil {
+			return nil, err
+		}
+		if !more {
+			break
+		}
+		page++
+	}
+	return all, nil
+}
+
+func (c *Client) GetService(ctx context.Context, id string) (*Service, string, error) {
+	resp, err := c.doRequest(ctx, "GET", "/api/v1/services/"+url.PathEscape(id), nil, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", parseError(resp)
+	}
+	etag := sanitizeETag(resp.Header.Get("ETag"))
+	var result struct {
+		Service Service `json:"service"`
+	}
+	if err := decodeResponse(resp, &result); err != nil {
+		return nil, "", fmt.Errorf("decoding response: %w", err)
+	}
+	return &result.Service, etag, nil
+}
+
+func (c *Client) CreateService(ctx context.Context, input ServiceInput) (*Service, error) {
+	body := map[string]interface{}{"service": input}
+	resp, err := c.doRequest(ctx, "POST", "/api/v1/services", body, nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return nil, parseError(resp)
+	}
+	var result struct {
+		Service Service `json:"service"`
+	}
+	if err := decodeResponse(resp, &result); err != nil {
+		return nil, fmt.Errorf("decoding response: %w", err)
+	}
+	return &result.Service, nil
+}
+
+// UpdateService PATCHes a service. etag, when set, is sent as If-Match: the
+// API compares it under the service's row lock and answers 412 when another
+// writer got there first.
+func (c *Client) UpdateService(ctx context.Context, id, etag string, input ServiceInput) (*Service, error) {
+	headers := map[string]string{}
+	if etag != "" {
+		headers["If-Match"] = etag
+	}
+	body := map[string]interface{}{"service": input}
+	resp, err := c.doRequest(ctx, "PATCH", "/api/v1/services/"+url.PathEscape(id), body, headers)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, parseError(resp)
+	}
+	var result struct {
+		Service Service `json:"service"`
+	}
+	if err := decodeResponse(resp, &result); err != nil {
+		return nil, fmt.Errorf("decoding response: %w", err)
+	}
+	return &result.Service, nil
+}
+
+// DeleteService removes a service. Its members are removed from it, never
+// deleted.
+func (c *Client) DeleteService(ctx context.Context, id string) error {
+	resp, err := c.doRequest(ctx, "DELETE", "/api/v1/services/"+url.PathEscape(id), nil, nil)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusNoContent {
+		return parseError(resp)
+	}
+	resp.Body.Close()
+	return nil
+}
+
 // --- MQTT Brokers ---
 
 func (c *Client) ListMQTTBrokers(ctx context.Context) ([]MQTTBroker, error) {

@@ -14,7 +14,8 @@ Manage your [FiveNines](https://fivenines.io) monitoring infrastructure as code.
 | `fivenines_status_page` | Public status pages with items |
 | `fivenines_status_page_maintenance_window` | Scheduled maintenance announcements on a status page |
 | `fivenines_integration` | Notification channels (webhook, PagerDuty, Pushover) |
-| `fivenines_host_group` | Named groups of hosts |
+| `fivenines_service` | Services: named, many-to-many containers of instances, uptime monitors, tasks and network devices |
+| `fivenines_host_group` | Deprecated: use `fivenines_service` (see [Upgrading](#upgrading-host-groups-are-now-services)) |
 | `fivenines_mqtt_broker` | MQTT brokers watched by one of your agent hosts |
 | `fivenines_mqtt_topic_monitor` | Per-topic freshness & payload checks on a broker |
 | `fivenines_api_token` | API tokens for this provider, so key rotation is code |
@@ -42,7 +43,9 @@ Manage your [FiveNines](https://fivenines.io) monitoring infrastructure as code.
 | `fivenines_uptime_monitor_status` | Lightweight current status of a single uptime monitor |
 | `fivenines_instance_capability_status` | What one agent can actually collect, as opposed to what is switched on |
 | `fivenines_dashboard_templates` | The dashboard gallery, with an availability verdict per template |
-| `fivenines_host_groups` | Host groups, filterable by name, for looking up a group ID |
+| `fivenines_services` | Services and their members, filterable by name and update time |
+| `fivenines_service` | One service, by ID or by name |
+| `fivenines_host_groups` | Deprecated: use `fivenines_services` |
 | `fivenines_status_page_subscribers` | A status page's email subscribers (PII: needs the `status_pages: update` permission) |
 | `fivenines_organization` | Organization identity, effective plan and seat accounting |
 | `fivenines_organization_members` | Member roster with per-person two-factor state |
@@ -227,10 +230,10 @@ resource "fivenines_network_device" "switch" {
   snmp_community = var.snmp_community
 }
 
-# Group hosts by environment
-resource "fivenines_host_group" "production" {
-  name     = "Production"
-  position = 1
+# Group what serves one product into a service
+resource "fivenines_service" "api" {
+  name               = "Public API"
+  uptime_monitor_ids = [fivenines_uptime_monitor.api.id]
 }
 
 # Watch an MQTT broker from an agent host inside the network
@@ -468,6 +471,56 @@ What ends up there:
 | `fivenines_integration.webhook_signing_secret`, `webhook_verification_token` | Returned once, by the create call, and never readable again. State is the **only** copy: lose it and the signing key has to be rotated by replacing the channel. |
 | `fivenines_api_token.token` | Returned once, by the create call. The server keeps only a SHA-256 digest, so state is the **only** copy — and unlike the rows above, it is a key to the API itself. Anyone who can read the state file can act as that token, up to its scopes. An imported token has no value here at all. |
 
+## Upgrading
+
+### Upgrading: host groups are now services
+
+The API's host group is a **service** now: the same container, under a name
+that also holds uptime monitors, tasks and network devices, and a host can be
+in several. `fivenines_host_group` and `fivenines_host_groups` are deprecated in
+favour of `fivenines_service` and `fivenines_services`, and the API removes its
+host group endpoints in its next release, so migrate before then.
+
+On Terraform 1.8 and later, a `moved` block adopts the existing service with no
+destroy and no create:
+
+```hcl
+moved {
+  from = fivenines_host_group.production
+  to   = fivenines_service.production
+}
+
+resource "fivenines_service" "production" {
+  name = "Production" # drop `position`: it is deprecated and orders nothing
+}
+```
+
+On older Terraform, import the service and forget the host group without
+deleting it; the [`fivenines_service` page](docs/resources/service.md#migrating-from-fivenines_host_group)
+has the recipe. Never just delete a `fivenines_host_group` block: Terraform
+would destroy the group, which is the service.
+
+Membership is written from either side: `host_ids` (and `uptime_monitor_ids`,
+`task_ids`, `network_device_ids`) on the service, or `service_ids` on the
+instance. Pick one side per membership. A list left unset is not managed, and
+removing one from the configuration leaves the membership as it is.
+
+### Upgrading: `fivenines_instance.host_group_id` is read-only (v0.27.1)
+
+The API refuses `host_group_id` on an instance write, so from v0.27.1 the
+attribute is read-only and deprecated, and a configuration that sets it fails
+the plan. Delete the line, and write membership with `service_ids` (or with
+`host_ids` on the `fivenines_service`).
+
+### Upgrading: status page custom domains
+
+`custom_domain_enabled` no longer defaults to `false`, so an apply no longer
+turns a custom domain off. Left unset, it keeps the stored value, and turns on
+when a domain is first configured. One case does not fix itself: a status page
+created by v0.27.0 or earlier, whose stored `custom_domain_enabled` stayed off,
+keeps it off and its domain is not served. Set `custom_domain_enabled = true` on
+that page to serve the domain.
+
 ### Upgrading: unset attributes are now null, not `""`
 
 Attributes the FiveNines agent populates used to read back as `""` before the
@@ -568,7 +621,7 @@ terraform import fivenines_workflow.alert <workflow-id>
 terraform import fivenines_network_device.switch <device-uuid>
 terraform import fivenines_status_page.public <status-page-id>
 terraform import fivenines_status_page_maintenance_window.db_upgrade <status-page-id>:<window-id>
-terraform import fivenines_host_group.production <host-group-id>
+terraform import fivenines_service.api <service-uuid>
 terraform import fivenines_mqtt_broker.factory <broker-uuid>
 
 # Topic monitors live under their broker, so both UUIDs are part of the ID

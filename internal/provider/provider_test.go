@@ -23,8 +23,11 @@ import (
 //
 //	TF_ACC=1 FIVENINES_API_KEY=fn_... go test ./internal/provider/ -v -timeout 120m
 //
-// Without TF_ACC every test below skips. Point them at a dedicated staging
-// organisation: each one creates and destroys real monitoring resources.
+// Without TF_ACC every test below skips. Point them at the dedicated
+// acceptance organisation only (CLAUDE.md, "Acceptance suite"): each one
+// creates and destroys real monitoring resources. Name everything a test
+// creates with acctest.RandomWithPrefix("tf-acc-..."), the only names
+// cmd/tf-acc-sweep will delete; acceptance_naming_test.go enforces it.
 
 var testAccProtoV6ProviderFactories = map[string]func() (tfprotov6.ProviderServer, error){
 	"fivenines": providerserver.NewProtocol6WithError(provider.New()),

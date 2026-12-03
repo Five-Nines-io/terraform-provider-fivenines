@@ -10,10 +10,11 @@ work is tracked in GitHub issues #5-#26.
 - `make build` / `make test` / `make fmt` — standard targets.
 - `make testacc` runs the acceptance suite (`internal/provider/*_resource_test.go`)
   against a live organisation, creating and destroying real resources. It needs
-  `TF_ACC=1`, a staging `FIVENINES_API_KEY` and the `terraform` CLI on `PATH`;
-  without `TF_ACC` those tests skip, so `make test` stays offline.
+  `TF_ACC=1`, the acceptance organisation's `FIVENINES_API_KEY` and the
+  `terraform` CLI on `PATH`; without `TF_ACC` those tests skip, so `make test`
+  stays offline. See "Acceptance suite" below for where it runs.
 - `internal/provider/*_plan_test.go` is a third tier and is *not* gated on the
-  staging org, despite living in the same package. `planTest` in
+  acceptance org, despite living in the same package. `planTest` in
   `plan_test_harness_test.go` points real Terraform at an `httptest` server and
   sets `TF_ACC` itself, so those cases run under plain `make test` wherever the
   `terraform` binary is, and skip only when it is missing. They are the only
@@ -32,6 +33,42 @@ work is tracked in GitHub issues #5-#26.
   directly.
 - CI regenerates docs and fails on any diff, so commit `docs/` alongside schema
   or `examples/` changes.
+
+## Acceptance suite
+
+- `.github/workflows/acceptance.yml` runs it every day at 04:00 UTC, on every
+  push to `main` and on `workflow_dispatch`, against **production**
+  (`vars.FIVENINES_BASE_URL` stays unset), in a dedicated organisation created
+  for CI with nothing else in it. Its plan has to allow everything the suite
+  creates (status pages, network devices, MQTT, integrations, workflows). The
+  sweeper prints the organisation's name, slug and id at the top of each sweep
+  step, so a run's log always says which organisation it touched.
+- The key is the repository secret `FIVENINES_API_KEY`: an API token of that
+  organisation with **write** scope. Never point it, `make testacc` or
+  `make sweep` at any other organisation. To rotate: create a new write-scoped
+  token in the CI organisation, `gh secret set FIVENINES_API_KEY -R
+  Five-Nines-io/terraform-provider-fivenines`, dispatch a run and watch it go
+  green, then revoke the old token.
+- It fails closed: a missing key is a red run, not a skip. A red run on `main`
+  (scheduled, pushed or dispatched there) opens an issue labelled
+  `acceptance-failure`, or comments on the open one, with the run link, the
+  commit and the failing tests; the next green run on `main` closes it. The
+  `go test -v` output is the run's `acceptance-log` artifact.
+- `cmd/tf-acc-sweep` (`make sweep`, `SWEEP_FLAGS=-dry-run` to only list) runs
+  before and after the suite. It deletes every resource whose name starts with
+  `tf-acc-` and that is over an hour old, across the types the suite creates,
+  and nothing else; both guards are constants in `internal/sweep`, not flags.
+  So every acceptance test names what it creates with
+  `acctest.RandomWithPrefix("tf-acc-...")`, and a new resource type in the suite
+  is added to `kinds` in `internal/sweep/sweep.go`.
+  `internal/provider/acceptance_naming_test.go` fails offline when either is
+  missed.
+- A lane runs the suite on its own branch before READY: push the branch, then
+  `gh workflow run acceptance.yml -R Five-Nines-io/terraform-provider-fivenines
+  --ref <branch>` and `gh run watch`. Branch runs report no issue (their author
+  is watching), and the `acceptance` concurrency group queues them behind any
+  other run, since all runs share the one organisation. A failure an open issue
+  already owns is commented on that issue, not fixed in the lane.
 
 ## Releases and versioning
 

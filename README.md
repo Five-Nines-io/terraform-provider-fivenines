@@ -644,13 +644,17 @@ TF_ACC=1 FIVENINES_API_KEY=fn_... make testacc
 ```
 
 They need the `terraform` CLI on `PATH`, and they skip entirely without
-`TF_ACC` — `make test` stays offline and fast. **Point them at a dedicated
-staging organisation**: every test creates and destroys real instances,
-monitors, tasks, devices, status pages and workflows. Resource names are
-randomised with a `tf-acc-` prefix so parallel runs do not collide.
+`TF_ACC`, so `make test` stays offline and fast. **Point them at a dedicated
+organisation with nothing else in it**: every test creates and destroys real
+instances, monitors, tasks, devices, status pages and workflows. Resource names
+are randomised with a `tf-acc-` prefix so parallel runs do not collide, and
+`make sweep` deletes any `tf-acc-` resource over an hour old that a crashed run
+left behind.
 
-CI runs them nightly and on pushes to `main` (never on pull requests — a fork
-must not see the key) via `.github/workflows/acceptance.yml`.
+CI runs them every day against production, and on pushes to `main` (never on
+pull requests: a fork must not see the key), via
+`.github/workflows/acceptance.yml`. A missing key fails the run, and a red run
+on `main` opens an `acceptance-failure` issue.
 
 ## Publishing
 
@@ -669,7 +673,7 @@ This triggers GoReleaser to build cross-platform binaries, sign checksums with G
 |--------|-------------|
 | `GPG_PRIVATE_KEY` | ASCII-armored GPG private key for signing releases |
 | `GPG_PASSPHRASE` | Passphrase for the GPG key |
-| `FIVENINES_API_KEY` | API key for the staging organisation the acceptance tests run against. Until it is set, the acceptance workflow reports that it skipped instead of failing. |
+| `FIVENINES_API_KEY` | Write-scoped API token of the dedicated organisation the acceptance tests run against. Without it the acceptance workflow fails. |
 
 An optional `FIVENINES_BASE_URL` repository *variable* points the acceptance
 tests at a non-production API.

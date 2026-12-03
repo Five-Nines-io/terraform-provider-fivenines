@@ -56,9 +56,17 @@
 - The suite landed in #29: `internal/provider/*_test.go` drives full CRUD plus
   import for all six resources, and `.github/workflows/acceptance.yml` runs it
   nightly and on pushes to `main` (never on PRs — a fork must not see the key)
-- **Residual, and the only thing left here: a dedicated staging org and its key as
-  the `FIVENINES_API_KEY` GitHub secret.** Until it exists the workflow reports that
-  it skipped rather than failing, so nothing is red — and nothing is covered
+- ~~Residual: an organisation and its key as the `FIVENINES_API_KEY` secret~~:
+  done in #74. The suite runs daily against a dedicated production organisation,
+  fails closed on a missing key, reports a red run on `main` as an
+  `acceptance-failure` issue, and `cmd/tf-acc-sweep` removes crashed runs'
+  leftovers. CLAUDE.md, "Acceptance suite", has the operating notes
+- Residual: `TestAccIntegration_webhookNameDefaultsToURL` creates a webhook whose
+  name IS its URL (`https://example.com/hooks/tf-acc-unnamed-...`), so it does not
+  start with `tf-acc-` and the sweeper will not delete it if that test crashes
+  between create and destroy. Integrations do not count against a plan limit,
+  so a leak is clutter, not a blocked run; delete it by hand from the CI
+  organisation if one appears
 
 ### Uptime monitor update costs a round trip it cannot use
 - `Update` re-GETs the monitor purely to harvest an ETag, discarding the body,
@@ -521,7 +529,7 @@
   extracted the harness the three had copied byte-for-byte into
   `internal/provider/plan_test_harness_test.go`. The remaining resources have no
   equivalent — their plan-time behaviour is only covered by the TF_ACC suite,
-  which does not run in CI and needs a staging org that does not exist yet
+  which needs a live organisation (it runs daily in CI since #74, but not on PRs)
 - #8 added `internal/provider/task_plan_test.go`, which pins the in-place
   `schedule_type` switch to `plancheck.ResourceActionUpdate` — a `RequiresReplace`
   reintroduced on that attribute would keep every unit test green while silently

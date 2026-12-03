@@ -208,7 +208,7 @@ func serviceEntry(s client.Service) serviceEntryModel {
 	return serviceEntryModel{
 		ID:               types.StringValue(s.ID),
 		Name:             types.StringValue(s.Name),
-		Description:      optionalString(s.Description),
+		Description:      optionalNonEmptyString(s.Description),
 		HostIDs:          serviceIDSet(s.HostIDs),
 		UptimeMonitorIDs: serviceIDSet(s.UptimeMonitorIDs),
 		TaskIDs:          serviceIDSet(s.TaskIDs),

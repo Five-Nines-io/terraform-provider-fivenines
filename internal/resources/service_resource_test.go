@@ -3,6 +3,7 @@ package resources
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,8 +12,10 @@ import (
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -287,7 +290,7 @@ func TestServiceMoveState(t *testing.T) {
 	t.Run("no service with that host_group_id fails with the import recipe", func(t *testing.T) {
 		req, resp := moveRequest(t, "fivenines_host_group", 8)
 		viaProvider.moveFromHostGroup(ctx, req, resp)
-		if !hasErrorContaining(resp.Diagnostics, "removed { from = fivenines_host_group") {
+		if !hasErrorContaining(resp.Diagnostics, "a `removed` block from fivenines_host_group") {
 			t.Errorf("expected the import recipe, got %v", resp.Diagnostics)
 		}
 	})
@@ -297,6 +300,22 @@ func TestServiceMoveState(t *testing.T) {
 		(&serviceResource{providerClient: func() *client.Client { return nil }}).moveFromHostGroup(ctx, req, resp)
 		if !hasErrorContaining(resp.Diagnostics, "not configured") {
 			t.Errorf("expected a not-configured error, got %v", resp.Diagnostics)
+		}
+	})
+
+	// Value: protects=a moved block whose source state the framework could not
+	// decode with the host group schema; fails_when=the nil SourceState guard
+	// is removed and GetAttribute dereferences nil, crashing the provider
+	// mid-plan instead of printing the import recipe; why_new=every other case
+	// builds a decodable source state; seam=none; no_claim=does not show when
+	// Terraform sends an undecodable source state.
+	t.Run("an undecodable source state fails with the import recipe", func(t *testing.T) {
+		req, resp := moveRequest(t, "fivenines_host_group", 7)
+		req.SourceState = nil
+		viaProvider.moveFromHostGroup(ctx, req, resp)
+		if !hasErrorContaining(resp.Diagnostics, "could not be read") ||
+			!hasErrorContaining(resp.Diagnostics, "a `removed` block from fivenines_host_group") {
+			t.Errorf("expected the unreadable-state error with the import recipe, got %v", resp.Diagnostics)
 		}
 	})
 
@@ -317,4 +336,246 @@ func hasErrorContaining(diags diag.Diagnostics, s string) bool {
 		}
 	}
 	return false
+}
+
+// updateService runs Update against handler with a plan whose four member sets
+// are known (host_ids configured to testHostA, the rest to []).
+func updateService(t *testing.T, handler http.HandlerFunc) *resource.UpdateResponse {
+	t.Helper()
+	ctx := context.Background()
+	s := serviceSchema(t)
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	r := &serviceResource{client: client.NewClient(srv.URL, "k")}
+
+	plan := serviceModelWith(func(m *serviceModel) {
+		m.ID = types.StringValue(testServiceID)
+		m.HostIDs = idSet(testHostA)
+		m.UptimeMonitorIDs, m.TaskIDs, m.NetworkDeviceIDs = idSet(), idSet(), idSet()
+		m.HostGroupID = types.Int64Value(7)
+		m.CreatedAt = types.StringValue("2026-01-01T00:00:00Z")
+	})
+	state := plan
+	state.UpdatedAt = types.StringValue("2026-01-01T00:00:00Z")
+	cfg := configOf(plan)
+
+	set := func(m *serviceModel) tftypes.Value {
+		st := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
+		if d := st.Set(ctx, m); d.HasError() {
+			t.Fatalf("building request: %v", d)
+		}
+		return st.Raw
+	}
+	req := resource.UpdateRequest{
+		Plan:   tfsdk.Plan{Schema: s, Raw: set(&plan)},
+		State:  tfsdk.State{Schema: s, Raw: set(&state)},
+		Config: tfsdk.Config{Schema: s, Raw: set(&cfg)},
+	}
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}}
+	r.Update(ctx, req, resp)
+	return resp
+}
+
+// Value: protects=service Update's ETag retry loop and its 404/412 diagnostics;
+// fails_when=the loop stops retrying a 412, retries forever or a different
+// number of times, drops If-Match, or a 404 on the GET or the PATCH loses the
+// "no longer exists" explanation; why_new=the plan-test fake never answers 412
+// or 404 to an update, so no test reached these branches; seam=none;
+// no_claim=does not prove the server's If-Match comparison itself.
+func TestServiceUpdate_ETagRetriesAndVanishedService(t *testing.T) {
+	cases := []struct {
+		name string
+		// get and patch return the status for the n-th (1-based) GET or
+		// PATCH, or 0 for a normal 200 answer.
+		get, patch     func(n int) int
+		wantPatches    int
+		wantErrSummary string
+	}{
+		{
+			name:        "one 412 is retried with a fresh ETag",
+			get:         func(int) int { return 0 },
+			patch:       func(n int) int { return map[int]int{1: http.StatusPreconditionFailed}[n] },
+			wantPatches: 2,
+		},
+		{
+			name:           "three 412s give up with a concurrency diagnostic",
+			get:            func(int) int { return 0 },
+			patch:          func(int) int { return http.StatusPreconditionFailed },
+			wantPatches:    3,
+			wantErrSummary: "modified concurrently",
+		},
+		{
+			name:           "a 404 on the ETag GET says the service is gone",
+			get:            func(int) int { return http.StatusNotFound },
+			patch:          func(int) int { return 0 },
+			wantPatches:    0,
+			wantErrSummary: "no longer exists",
+		},
+		{
+			name:           "a 404 on the PATCH says the service is gone",
+			get:            func(int) int { return 0 },
+			patch:          func(int) int { return http.StatusNotFound },
+			wantPatches:    1,
+			wantErrSummary: "no longer exists",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Every GET serves a new ETag ("v1", "v2", ...), so a PATCH that
+			// reuses an earlier one is caught.
+			var gets, patches int
+			var staleIfMatch []string
+			resp := updateService(t, func(w http.ResponseWriter, r *http.Request) {
+				status := 0
+				etag := `"patched"`
+				switch r.Method {
+				case http.MethodGet:
+					gets++
+					status = tc.get(gets)
+					etag = fmt.Sprintf(`"v%d"`, gets)
+				case http.MethodPatch:
+					patches++
+					if h, want := r.Header.Get("If-Match"), fmt.Sprintf(`"v%d"`, gets); h != want {
+						staleIfMatch = append(staleIfMatch, fmt.Sprintf("PATCH %d sent If-Match %q, want %q", patches, h, want))
+					}
+					status = tc.patch(patches)
+				}
+				if status != 0 {
+					w.WriteHeader(status)
+					json.NewEncoder(w).Encode(map[string]string{"error": http.StatusText(status)})
+					return
+				}
+				w.Header().Set("ETag", etag)
+				json.NewEncoder(w).Encode(apiService(testHostA))
+			})
+
+			if patches != tc.wantPatches {
+				t.Errorf("expected %d PATCH attempts, got %d", tc.wantPatches, patches)
+			}
+			if patches > 0 && gets != patches {
+				t.Errorf("every PATCH must follow its own GET for a fresh ETag: %d GETs for %d PATCHes", gets, patches)
+			}
+			for _, msg := range staleIfMatch {
+				t.Error(msg)
+			}
+			if tc.wantErrSummary == "" {
+				if resp.Diagnostics.HasError() {
+					t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+				}
+				var got serviceModel
+				resp.State.Get(context.Background(), &got)
+				if got.ID.ValueString() != testServiceID || !got.HostIDs.Equal(idSet(testHostA)) {
+					t.Errorf("state after the retried update: %+v", got)
+				}
+				return
+			}
+			if !resp.Diagnostics.HasError() {
+				t.Fatalf("expected an error containing %q", tc.wantErrSummary)
+			}
+			if s := resp.Diagnostics.Errors()[0].Summary(); !strings.Contains(s, tc.wantErrSummary) {
+				t.Errorf("expected a %q diagnostic, got %q", tc.wantErrSummary, s)
+			}
+		})
+	}
+}
+
+// Value: protects=an update whose member set the API stores differently (it
+// drops an id outside the key's reach, or keeps a member the key cannot see);
+// fails_when=Update maps the API's set straight into state instead of settling
+// it against the known plan, so Terraform aborts the apply with "Provider
+// produced inconsistent result after apply"; why_new=every other update test
+// echoes the planned set, and the differing echo was only proven on Create;
+// seam=none; no_claim=does not prove which ids the server drops.
+func TestServiceUpdate_KeepsThePlannedSetWhenTheAPIStoresADifferentOne(t *testing.T) {
+	for name, echo := range map[string][]string{
+		"dropped": {},
+		"kept":    {testHostA, testHostB},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp := updateService(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("ETag", `"e"`)
+				json.NewEncoder(w).Encode(apiService(echo...))
+			})
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("unexpected error: %v", resp.Diagnostics)
+			}
+			if n := len(resp.Diagnostics.Warnings()); n != 1 {
+				t.Errorf("expected one membership warning, got %d: %v", n, resp.Diagnostics)
+			}
+			var got serviceModel
+			resp.State.Get(context.Background(), &got)
+			if !got.HostIDs.Equal(idSet(testHostA)) {
+				t.Errorf("state must keep the planned host_ids, got %s", got.HostIDs)
+			}
+		})
+	}
+}
+
+// Value: protects=a service whose description the dashboard saved as "" (its
+// form always submits the field); fails_when=mapServiceToState or the data
+// source keeps "" instead of null, so a configuration without a description
+// plans `"" -> null` after every dashboard edit, and a moved host group plans
+// a change; why_new=every other fixture answers description null; seam=none;
+// no_claim=does not prove which writes the server stores as "".
+func TestServiceDescription_EmptyReadsAsUnset(t *testing.T) {
+	empty := ""
+	var state serviceModel
+	mapServiceToState(&client.Service{ID: testServiceID, Name: "Checkout", Description: &empty}, &state)
+	if !state.Description.IsNull() {
+		t.Errorf("an empty description must read as null, got %s", state.Description)
+	}
+
+	// A configured "" would plan a known "" that the null read-back
+	// contradicts, so plan validation refuses it.
+	refused := false
+	for _, v := range serviceSchema(t).Attributes["description"].(rschema.StringAttribute).Validators {
+		vresp := &validator.StringResponse{}
+		v.ValidateString(context.Background(), validator.StringRequest{
+			Path: path.Root("description"), ConfigValue: types.StringValue(""),
+		}, vresp)
+		refused = refused || vresp.Diagnostics.HasError()
+	}
+	if !refused {
+		t.Error(`description = "" must be refused at plan time`)
+	}
+}
+
+// Value: protects=destroying a fivenines_service deleted out of band, and
+// surfacing a real delete failure; fails_when=the IsNotFound branch in Delete
+// is removed (the service is stranded in state) or widened to swallow every
+// error; why_new=the plan tests only destroy services the fake still holds;
+// seam=none; no_claim=does not prove members survive a delete server-side.
+func TestServiceDelete_ToleratesAlreadyDeletedAndSurfacesErrors(t *testing.T) {
+	ctx := context.Background()
+	s := serviceSchema(t)
+	for name, tc := range map[string]struct {
+		status  int
+		wantErr bool
+	}{
+		"404 is already deleted": {http.StatusNotFound, false},
+		"500 is an error":        {http.StatusInternalServerError, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				json.NewEncoder(w).Encode(map[string]string{"error": http.StatusText(tc.status)})
+			}))
+			t.Cleanup(srv.Close)
+
+			m := serviceModelWith(func(m *serviceModel) {
+				m.ID = types.StringValue(testServiceID)
+				m.HostIDs, m.UptimeMonitorIDs, m.TaskIDs, m.NetworkDeviceIDs = idSet(), idSet(), idSet(), idSet()
+				m.HostGroupID, m.CreatedAt, m.UpdatedAt = types.Int64Value(7), types.StringValue("x"), types.StringValue("x")
+			})
+			state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
+			if d := state.Set(ctx, &m); d.HasError() {
+				t.Fatalf("seeding state: %v", d)
+			}
+			resp := &resource.DeleteResponse{State: state}
+			(&serviceResource{client: client.NewClient(srv.URL, "k")}).Delete(ctx, resource.DeleteRequest{State: state}, resp)
+			if got := resp.Diagnostics.HasError(); got != tc.wantErr {
+				t.Errorf("HasError = %t, want %t: %v", got, tc.wantErr, resp.Diagnostics)
+			}
+		})
+	}
 }

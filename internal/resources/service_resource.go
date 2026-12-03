@@ -136,10 +136,11 @@ func (r *serviceResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				},
 			},
 			"description": schema.StringAttribute{
-				Description: "Free-form description. Up to 500 characters. Removing it clears the value.",
-				Optional:    true,
+				Description: "Free-form description. Up to 500 characters. Removing it clears the value. " +
+					"An empty description reads as unset, so leave it out rather than set it to \"\".",
+				Optional: true,
 				Validators: []validator.String{
-					stringvalidator.UTF8LengthAtMost(500),
+					stringvalidator.UTF8LengthBetween(1, 500),
 				},
 			},
 			"host_ids":           hostIDs,
@@ -183,9 +184,8 @@ func (r *serviceResource) Configure(_ context.Context, req resource.ConfigureReq
 	r.client = c
 }
 
-// serviceMemberAttrs pairs each member list attribute with the field of the
-// model and the input it maps to, so create, update and settle walk the same
-// four lists in one place.
+// serviceMemberAttr pairs a member list attribute with the field of the model,
+// the input and the API answer it maps to.
 type serviceMemberAttr struct {
 	name  string
 	model func(*serviceModel) *types.Set
@@ -193,6 +193,8 @@ type serviceMemberAttr struct {
 	api   func(*client.Service) []string
 }
 
+// serviceMemberAttrs lists the four member lists, so create, update and settle
+// walk them in one place.
 var serviceMemberAttrs = []serviceMemberAttr{
 	{"host_ids",
 		func(m *serviceModel) *types.Set { return &m.HostIDs },
@@ -319,7 +321,9 @@ func membershipWarning(attribute string, dropped, kept []string) diag.Diagnostic
 func mapServiceToState(s *client.Service, state *serviceModel) {
 	state.ID = types.StringValue(s.ID)
 	state.Name = types.StringValue(s.Name)
-	state.Description = optionalString(s.Description)
+	// The dashboard saves an empty description as "", the API as null: both
+	// are "none", and only null matches an unset configuration.
+	state.Description = optionalNonEmptyString(s.Description)
 	state.HostGroupID = optionalInt64(s.HostGroupID)
 	state.CreatedAt = types.StringValue(s.CreatedAt)
 	state.UpdatedAt = types.StringValue(s.UpdatedAt)
@@ -504,9 +508,11 @@ func (r *serviceResource) MoveState(ctx context.Context) []resource.StateMover {
 }
 
 // hostGroupMoveRecipe is the fallback every failed move points at.
-const hostGroupMoveRecipe = "Import the service instead: find its UUID with the `fivenines_service` data source " +
-	"(by name), add `import { to = fivenines_service.<name>  id = \"<uuid>\" }`, and replace the `moved` " +
-	"block with `removed { from = fivenines_host_group.<name>  lifecycle { destroy = false } }`."
+const hostGroupMoveRecipe = "Import the service instead: look its UUID up with the `fivenines_service` data " +
+	"source (by name) and import it with an `import` block, then replace the `moved` block with a `removed` " +
+	"block from fivenines_host_group.<name> whose lifecycle sets destroy = false, so Terraform forgets the host " +
+	"group without deleting it. The fivenines_service documentation shows the full configuration under " +
+	"\"Migrating from fivenines_host_group\"."
 
 func (r *serviceResource) moveFromHostGroup(ctx context.Context, req resource.MoveStateRequest, resp *resource.MoveStateResponse) {
 	// Any provider address whose type is fivenines: a mirror, a dev override

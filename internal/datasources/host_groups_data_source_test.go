@@ -192,3 +192,12 @@ var (
 	_ datasource.DataSourceWithConfigure = &servicesDataSource{}
 	_ datasource.DataSourceWithConfigure = &serviceDataSource{}
 )
+
+// The dashboard saves an empty description as "": the data sources report it
+// as null, the way they document "none".
+func TestServiceEntry_EmptyDescriptionIsNull(t *testing.T) {
+	empty := ""
+	if d := serviceEntry(client.Service{ID: "x", Name: "Checkout", Description: &empty}).Description; !d.IsNull() {
+		t.Errorf("an empty description must read as null, got %s", d)
+	}
+}

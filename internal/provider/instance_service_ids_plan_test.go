@@ -155,3 +155,86 @@ resource "fivenines_instance" "test" {
 		},
 	})
 }
+
+// Value: protects=an instance apply whose service_ids the API stores
+// differently (it drops a service outside the key's reach); fails_when=Create
+// or Update maps the API's set straight into state instead of settling it
+// against the known plan, so Terraform aborts with "Provider produced
+// inconsistent result after apply"; why_new=TestInstancePlan_ServiceIDs's fake
+// echoes every id, and the dropped-member case was only proven on
+// fivenines_service; the second step proves the same on Update; seam=none;
+// no_claim=does not assert the warning text.
+func TestInstancePlan_DroppedServiceIDCompletesTheApplyAndPlansADiff(t *testing.T) {
+	h := newRecordingInstanceHandler(t)
+	planTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
+			// Store service_ids the way the API does: minus the id the key
+			// cannot reach.
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]map[string]interface{}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Errorf("undecodable %s body: %v", r.Method, err)
+			}
+			if ids, ok := body["instance"]["service_ids"].([]interface{}); ok {
+				kept := []interface{}{}
+				for _, id := range ids {
+					if id != svcForeign {
+						kept = append(kept, id)
+					}
+				}
+				body["instance"]["service_ids"] = kept
+				raw, _ = json.Marshal(body)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		h.handle(w, r)
+	})
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + `
+resource "fivenines_instance" "test" {
+  display_name = "web-01"
+  service_ids  = ["` + svcHost1 + `", "` + svcForeign + `"]
+}`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_instance.test", "service_ids.#", "2"),
+					storedServiceIDs(h, svcHost1),
+				),
+				ExpectNonEmptyPlan: true,
+			},
+			{
+				Config: providerConfig + `
+resource "fivenines_instance" "test" {
+  display_name = "web-01"
+  service_ids  = ["` + svcHost1 + `", "` + svcHost2 + `", "` + svcForeign + `"]
+}`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_instance.test", "service_ids.#", "3"),
+					storedServiceIDs(h, svcHost1, svcHost2),
+				),
+				ExpectNonEmptyPlan: true,
+			},
+		},
+	})
+}
+
+// storedServiceIDs checks the service_ids the fake holds, in order.
+func storedServiceIDs(h *recordingInstanceHandler, want ...string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		got, _ := h.inst["service_ids"].([]interface{})
+		if len(got) != len(want) {
+			return fmt.Errorf("the fake must have stored %v, got %#v", want, h.inst["service_ids"])
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				return fmt.Errorf("the fake must have stored %v, got %#v", want, h.inst["service_ids"])
+			}
+		}
+		return nil
+	}
+}

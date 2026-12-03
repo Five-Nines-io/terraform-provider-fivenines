@@ -131,9 +131,10 @@ func TestRead_RemovesResourceDeletedOutOfBand(t *testing.T) {
 			schema: statusPageSchema,
 			seed: func(t *testing.T, ctx context.Context, s tfsdk.State) tfsdk.State {
 				m := statusPageModel{
-					ID:       types.Int64Value(4),
-					Sections: types.ListNull(types.StringType),
-					Items:    types.ListNull(types.ObjectType{AttrTypes: statusPageItemAttrTypes}),
+					ID:                       types.Int64Value(4),
+					CustomDomainVerification: types.ObjectNull(statusPageCustomDomainVerificationAttrTypes),
+					Sections:                 types.ListNull(types.StringType),
+					Items:                    types.ListNull(types.ObjectType{AttrTypes: statusPageItemAttrTypes}),
 				}
 				if d := s.Set(ctx, &m); d.HasError() {
 					t.Fatalf("seeding state: %v", d.Errors())

@@ -26,13 +26,17 @@ resource "fivenines_status_page" "public" {
 
 # Status page with custom domain, footer and branding
 resource "fivenines_status_page" "branded" {
-  name                      = "ACME Status"
-  description               = "ACME Corp service status"
-  public                    = true
-  uptime                    = true
-  theme_variant             = "dark"
-  custom_domain_enabled     = true
+  name          = "ACME Status"
+  description   = "ACME Corp service status"
+  public        = true
+  uptime        = true
+  theme_variant = "dark"
+
+  # A bare lowercase host name: no scheme, path, port or trailing dot.
+  # custom_domain_enabled turns on by itself when a domain is first set; it is
+  # spelled out here because the domain is served only while it is true.
   custom_domain             = "status.acme.com"
+  custom_domain_enabled     = true
   custom_footer_enabled     = true
   custom_footer             = "© 2026 ACME Corp. All rights reserved."
   incidents_history_enabled = true
@@ -73,6 +77,21 @@ resource "fivenines_status_page" "branded" {
 
 output "acme_logo_url" {
   value = fivenines_status_page.branded.logo_url
+}
+
+# The custom domain is served once a DNS TXT record proves you own it. Publish
+# both records (for example with your DNS provider's Terraform resources); the
+# domain is verified within the hour and custom_domain_status turns "live".
+# custom_domain_verification is null until the API reports the records.
+output "acme_dns_records" {
+  value = fivenines_status_page.branded.custom_domain_verification == null ? null : {
+    cname = fivenines_status_page.branded.custom_domain_verification.cname_record
+    txt   = fivenines_status_page.branded.custom_domain_verification.txt_record
+  }
+}
+
+output "acme_custom_domain_status" {
+  value = fivenines_status_page.branded.custom_domain_status
 }
 
 # Emptying a page: an explicit `[]` removes every item and section. Dropping the

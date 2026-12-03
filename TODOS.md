@@ -61,12 +61,6 @@
   fails closed on a missing key, reports a red run on `main` as an
   `acceptance-failure` issue, and `cmd/tf-acc-sweep` removes crashed runs'
   leftovers. CLAUDE.md, "Acceptance suite", has the operating notes
-- Residual: `TestAccIntegration_webhookNameDefaultsToURL` creates a webhook whose
-  name IS its URL (`https://example.com/hooks/tf-acc-unnamed-...`), so it does not
-  start with `tf-acc-` and the sweeper will not delete it if that test crashes
-  between create and destroy. Integrations do not count against a plan limit,
-  so a leak is clutter, not a blocked run; delete it by hand from the CI
-  organisation if one appears
 
 ### Uptime monitor update costs a round trip it cannot use
 - `Update` re-GETs the monitor purely to harvest an ETag, discarding the body,

@@ -11,6 +11,11 @@
 //   - the resource is at least MinAge old, so a sweep never races a run that is
 //     still using what it created.
 //
+// One exception widens the name guard, and only for webhooks: a webhook created
+// without a name is named after its URL, so the suite's unnamed webhook is
+// recognised by an example.com URL with a "tf-acc-..." path segment instead
+// (see webhookOwned). The age guard still applies.
+//
 // Anything else is left alone, including a resource whose created_at cannot be
 // parsed: the sweeper only deletes what it can prove is an old leftover.
 package sweep
@@ -20,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +46,10 @@ type Item struct {
 	ID        string
 	Name      string
 	CreatedAt string
+
+	// owned marks a resource as the suite's on evidence other than the name
+	// prefix. Only webhookOwned sets it.
+	owned bool
 }
 
 func (i Item) String() string {
@@ -147,7 +157,12 @@ var kinds = []kind{
 			integrations, err := c.ListIntegrations(ctx, client.IntegrationListOptions{})
 			items := make([]Item, 0, len(integrations))
 			for _, i := range integrations {
-				items = append(items, Item{ID: strconv.FormatInt(i.ID, 10), Name: i.Name, CreatedAt: i.CreatedAt})
+				items = append(items, Item{
+					ID:        strconv.FormatInt(i.ID, 10),
+					Name:      i.Name,
+					CreatedAt: i.CreatedAt,
+					owned:     webhookOwned(i.Type, i.Name),
+				})
 			}
 			return items, err
 		},
@@ -251,7 +266,7 @@ func Sweep(ctx context.Context, c *client.Client, now time.Time, dryRun bool) Re
 		}
 		for _, item := range items {
 			item.Type = k.resourceType
-			if !strings.HasPrefix(item.Name, Prefix) {
+			if !item.owned && !strings.HasPrefix(item.Name, Prefix) {
 				continue
 			}
 			created, err := time.Parse(time.RFC3339, item.CreatedAt)
@@ -273,6 +288,27 @@ func Sweep(ctx context.Context, c *client.Client, now time.Time, dryRun bool) Re
 		}
 	}
 	return res
+}
+
+// webhookOwned recognises the webhook TestAccIntegration_webhookNameDefaultsToURL
+// creates: no name, so the server names it after its URL,
+// https://example.com/hooks/tf-acc-unnamed-<random>. It has to be a webhook,
+// on example.com (a reserved domain no real channel points at), with a path
+// segment carrying the prefix.
+func webhookOwned(integrationType, name string) bool {
+	if integrationType != "WebhookIntegration" {
+		return false
+	}
+	u, err := url.Parse(name)
+	if err != nil || u.Scheme != "https" || u.Hostname() != "example.com" {
+		return false
+	}
+	for _, segment := range strings.Split(u.Path, "/") {
+		if strings.HasPrefix(segment, Prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // isNotFound reports a resource that is already gone: the sweep raced its own

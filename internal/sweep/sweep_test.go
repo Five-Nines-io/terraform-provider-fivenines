@@ -229,3 +229,36 @@ func TestSweep_coversEveryKind(t *testing.T) {
 		t.Errorf("deleted %d resources, want one per kind (%d): %v", len(res.Deleted), len(kinds), paths(res.Deleted))
 	}
 }
+
+// The suite's unnamed webhook is named after its URL; the sweeper recognises it
+// by that URL, and nothing looser.
+func TestSweep_unnamedWebhookIsRecognisedByItsURL(t *testing.T) {
+	f, c := newFake(t)
+	old := ago(2 * time.Hour)
+	f.indexes["integrations"] = []map[string]any{
+		{"id": 1, "type": "WebhookIntegration", "name": "https://example.com/hooks/tf-acc-unnamed-42", "created_at": old},
+		{"id": 2, "type": "WebhookIntegration", "name": "https://example.com/hooks/tf-acc-unnamed-43", "created_at": ago(time.Minute)},
+		// Same path, another host: a real customer endpoint.
+		{"id": 3, "type": "WebhookIntegration", "name": "https://hooks.acme.io/hooks/tf-acc-unnamed-44", "created_at": old},
+		// Not a webhook, even with a matching URL as its name.
+		{"id": 4, "type": "SlackIntegration", "name": "https://example.com/hooks/tf-acc-unnamed-45", "created_at": old},
+		// The prefix only inside a segment, not at its start.
+		{"id": 5, "type": "WebhookIntegration", "name": "https://example.com/hooks/x-tf-acc-46", "created_at": old},
+		// In the query, not the path.
+		{"id": 6, "type": "WebhookIntegration", "name": "https://example.com/hooks?n=tf-acc-47", "created_at": old},
+		{"id": 7, "type": "WebhookIntegration", "name": "http://example.com/hooks/tf-acc-48", "created_at": old},
+		{"id": 8, "type": "WebhookIntegration", "name": "ops pager", "created_at": old},
+	}
+
+	res := Sweep(context.Background(), c, now, false)
+
+	if len(res.Errors) != 0 {
+		t.Fatalf("unexpected errors: %v", res.Errors)
+	}
+	if strings.Join(f.deletes, ",") != "/api/v1/integrations/1" {
+		t.Errorf("DELETEs %v, want only integration 1", f.deletes)
+	}
+	if got := paths(res.TooYoung); strings.Join(got, ",") != "fivenines_integration/2" {
+		t.Errorf("too young %v", got)
+	}
+}

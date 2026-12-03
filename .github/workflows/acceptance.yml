@@ -131,6 +131,23 @@ jobs:
           path: acceptance.log
           retention-days: 14
 
+  # GitHub disables a scheduled workflow after 60 days without repository
+  # activity, and a disabled workflow runs nothing: that is how this nightly
+  # died on 2026-11-04. Re-enabling it through the API every day resets that
+  # counter without a commit (the approach liskin/gh-workflow-keepalive takes).
+  # Its own job, so it runs whatever the suite does.
+  keepalive:
+    if: github.repository == 'Five-Nines-io/terraform-provider-fivenines' && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh api --method PUT "repos/$GH_REPO/actions/workflows/acceptance.yml/enable"
+
   # A red run on main is an issue, not a red badge nobody looks at. Branch runs
   # (a lane checking its work) report nothing: their author is watching them.
   report:

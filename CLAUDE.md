@@ -52,7 +52,10 @@ work is tracked in GitHub issues #5-#26.
 - GitHub disables a scheduled workflow after 60 days without repository
   activity (state `disabled_inactivity`), and a disabled workflow runs nothing,
   not even on dispatch: the one silence failing closed cannot catch. It
-  happened on 2026-11-04. Check with `gh api
+  happened on 2026-11-04. The workflow's `keepalive` job re-enables it through
+  the API (`PUT .../actions/workflows/acceptance.yml/enable`, `actions: write`)
+  on every scheduled run, which resets the counter without a commit, the way
+  liskin/gh-workflow-keepalive does. If it is disabled anyway, check with `gh api
   repos/Five-Nines-io/terraform-provider-fivenines/actions/workflows --jq
   '.workflows[] | {path,state}'` and re-enable with `gh workflow enable
   acceptance.yml -R Five-Nines-io/terraform-provider-fivenines`.
@@ -65,6 +68,8 @@ work is tracked in GitHub issues #5-#26.
   before and after the suite. It deletes every resource whose name starts with
   `tf-acc-` and that is over an hour old, across the types the suite creates,
   and nothing else; both guards are constants in `internal/sweep`, not flags.
+  The one widening: a webhook named after its URL is the suite's when that URL
+  is on `example.com` with a `tf-acc-` path segment (the unnamed-webhook test).
   So every acceptance test names what it creates with
   `acctest.RandomWithPrefix("tf-acc-...")`, and a new resource type in the suite
   is added to `kinds` in `internal/sweep/sweep.go`.

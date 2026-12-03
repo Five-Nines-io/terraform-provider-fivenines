@@ -192,8 +192,31 @@ func (m customDomainEnabledModifier) PlanModifyBool(ctx context.Context, req pla
 		return
 	}
 
-	if planned, known := customDomainEnabledFor(domain, stateExists, stateDomain, req.StateValue); known {
-		resp.PlanValue = planned
+	planned, known := customDomainEnabledFor(domain, stateExists, stateDomain, req.StateValue)
+	if !known {
+		return
+	}
+	resp.PlanValue = planned
+
+	// A page that kept a stored `false` beside its domain is not served. The
+	// provider up to v0.27.0 created every page that way, and the server's
+	// migration only turned on the pages it found at its deploy, so say so
+	// instead of leaving custom_domain_status = "disabled" as the only hint.
+	// Turning it on here would override a domain switched off on purpose.
+	if !stateExists || planned.ValueBool() {
+		return
+	}
+	effective := domain
+	if domain.IsNull() {
+		effective = stateDomain
+	}
+	var status types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("custom_domain_status"), &status)...)
+	if isKnown(effective) && !railsBlank(effective.ValueString()) && isKnown(status) && status.ValueString() == "disabled" {
+		resp.Diagnostics.AddAttributeWarning(req.Path, "Custom Domain Not Served",
+			fmt.Sprintf("custom_domain is %q but custom_domain_enabled is false on the server, so the page is not "+
+				"served on it. Set custom_domain_enabled = true to serve it, or custom_domain_enabled = false to keep "+
+				"it off and silence this warning.", effective.ValueString()))
 	}
 }
 
@@ -310,6 +333,52 @@ func CustomDomainStateFollowsDomain() interface {
 	planmodifier.Object
 } {
 	return customDomainStateModifier{}
+}
+
+// customDomainOrKeptBlank maps the response's custom_domain, keeping a blank
+// value the plan or state holds where the server answers null. An organization
+// without white-label has its domain dropped to null on every save
+// (StatusPage#sanitize_white_label_features), so `custom_domain = ""`, the way
+// to clear a domain, would otherwise fail the apply with "Provider produced
+// inconsistent result" and then plan `null -> ""` on every run. Both mean "no
+// domain" to the server.
+func customDomainOrKeptBlank(p *string, current types.String) types.String {
+	if p == nil && isKnown(current) && railsBlank(current.ValueString()) {
+		return current
+	}
+	return optionalString(p)
+}
+
+// keptValuesTheServerMoved names the custom domain attributes whose planned
+// value mapStatusPageToPlan kept although the save's response disagrees with
+// it: the server can change them on a save that did not ask it to (dropping a
+// domain the plan lost white-label for, normalizing a legacy row, the hourly
+// check, a stale plan). Terraform requires the planned values in state, so the
+// apply reports the difference instead of hiding it until the next refresh.
+func keptValuesTheServerMoved(p *client.StatusPage, plan statusPageModel) []string {
+	var moved []string
+	if isKnown(plan.CustomDomainEnabled) && plan.CustomDomainEnabled.ValueBool() != p.CustomDomainEnabled {
+		moved = append(moved, "custom_domain_enabled")
+	}
+	if isKnown(plan.CustomDomainStatus) && !plan.CustomDomainStatus.Equal(optionalString(p.CustomDomainStatus)) {
+		moved = append(moved, "custom_domain_status")
+	}
+	if isKnown(plan.CustomDomainVerification) && !plan.CustomDomainVerification.Equal(customDomainVerificationObject(p.CustomDomainVerification)) {
+		moved = append(moved, "custom_domain_verification")
+	}
+	return moved
+}
+
+// warnKeptValuesTheServerMoved adds the warning for keptValuesTheServerMoved.
+func warnKeptValuesTheServerMoved(p *client.StatusPage, plan statusPageModel, diags *diag.Diagnostics) {
+	moved := keptValuesTheServerMoved(p, plan)
+	if len(moved) == 0 {
+		return
+	}
+	diags.AddWarning("Status Page Changed By The Server",
+		fmt.Sprintf("The server's response to this save disagrees with the plan for %s. Terraform keeps the planned "+
+			"values in state for this apply; the next plan or `terraform apply -refresh-only` reads the server's.",
+			strings.Join(moved, ", ")))
 }
 
 // --- read-only verification block ---

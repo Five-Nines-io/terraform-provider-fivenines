@@ -6,9 +6,12 @@ import (
 	"testing"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -290,5 +293,110 @@ func TestMapStatusPageToPlan_KeepsThePlannedToggle(t *testing.T) {
 	mapStatusPageToPlan(&client.StatusPage{ID: 1, Name: "Status", CustomDomainEnabled: true}, &plan)
 	if !plan.CustomDomainEnabled.ValueBool() {
 		t.Error("expected an unknown toggle to take the server's value")
+	}
+}
+
+// An organization without white-label has its domain saved as null whatever
+// the request said, so a planned or stored "" must survive a null answer.
+func TestCustomDomainOrKeptBlank(t *testing.T) {
+	domain := "status.acme.com"
+	cases := []struct {
+		name    string
+		p       *string
+		current types.String
+		want    types.String
+	}{
+		{"null answer keeps a blank", nil, types.StringValue(""), types.StringValue("")},
+		{"null answer keeps a whitespace blank", nil, types.StringValue(" "), types.StringValue(" ")},
+		{"null answer over a domain is null", nil, types.StringValue(domain), types.StringNull()},
+		{"null answer over null (import) is null", nil, types.StringNull(), types.StringNull()},
+		{"null answer over unknown is null", nil, types.StringUnknown(), types.StringNull()},
+		{"a domain answer wins over a blank", &domain, types.StringValue(""), types.StringValue(domain)},
+	}
+	for _, tc := range cases {
+		if got := customDomainOrKeptBlank(tc.p, tc.current); !got.Equal(tc.want) {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestKeptValuesTheServerMoved(t *testing.T) {
+	disabled, pending := "disabled", "pending"
+	planned := baseStatusPageModel()
+	planned.CustomDomainEnabled = types.BoolValue(true)
+	planned.CustomDomainStatus = types.StringValue(pending)
+
+	page := &client.StatusPage{CustomDomainEnabled: true, CustomDomainStatus: &pending}
+	if got := keptValuesTheServerMoved(page, planned); len(got) != 0 {
+		t.Errorf("agreeing response: got %v, want none", got)
+	}
+
+	// A lapsed white-label organization: the save dropped the domain.
+	page = &client.StatusPage{CustomDomainEnabled: false, CustomDomainStatus: &disabled}
+	got := keptValuesTheServerMoved(page, planned)
+	if strings.Join(got, ",") != "custom_domain_enabled,custom_domain_status" {
+		t.Errorf("lapsed organization: got %v", got)
+	}
+
+	// Unknown plan values take the server's answer, so they never warn.
+	planned.CustomDomainEnabled = types.BoolUnknown()
+	planned.CustomDomainStatus = types.StringUnknown()
+	planned.CustomDomainVerification = types.ObjectUnknown(statusPageCustomDomainVerificationAttrTypes)
+	if got := keptValuesTheServerMoved(page, planned); len(got) != 0 {
+		t.Errorf("unknown plan: got %v, want none", got)
+	}
+
+	var diags diag.Diagnostics
+	planned.CustomDomainEnabled = types.BoolValue(true)
+	warnKeptValuesTheServerMoved(page, planned, &diags)
+	if diags.WarningsCount() != 1 || diags.HasError() {
+		t.Errorf("want one warning, got %v", diags)
+	}
+}
+
+// A page with a domain and a stored false toggle is not served under the proof
+// rule. The modifier keeps the toggle but says so, unless the configuration
+// already decides it.
+func TestCustomDomainEnabledModifier_WarnsAboutAnUnservedDomain(t *testing.T) {
+	ctx := context.Background()
+	s := statusPageSchema(t)
+
+	run := func(configToggle types.Bool, stateEnabled bool, status types.String) planmodifier.BoolResponse {
+		t.Helper()
+		config := baseStatusPageModel()
+		config.CustomDomainEnabled = configToggle
+		state := baseStatusPageModel()
+		state.CustomDomain = types.StringValue("status.acme.com")
+		state.CustomDomainEnabled = types.BoolValue(stateEnabled)
+		state.CustomDomainStatus = status
+		req := planmodifier.BoolRequest{
+			Path:        path.Root("custom_domain_enabled"),
+			Config:      tfsdk.Config{Schema: s, Raw: statusPageRaw(t, s, config)},
+			State:       tfsdk.State{Schema: s, Raw: statusPageRaw(t, s, state)},
+			Plan:        tfsdk.Plan{Schema: s, Raw: statusPageRaw(t, s, state)},
+			ConfigValue: configToggle,
+			StateValue:  state.CustomDomainEnabled,
+			PlanValue:   types.BoolUnknown(),
+		}
+		resp := planmodifier.BoolResponse{PlanValue: req.PlanValue}
+		CustomDomainEnabledFollowsDomain().PlanModifyBool(ctx, req, &resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("modifier errored: %v", resp.Diagnostics)
+		}
+		return resp
+	}
+
+	resp := run(types.BoolNull(), false, types.StringValue("disabled"))
+	if resp.Diagnostics.WarningsCount() != 1 || !resp.PlanValue.Equal(types.BoolValue(false)) {
+		t.Errorf("stored false beside a domain: want the false kept with one warning, got %s and %v", resp.PlanValue, resp.Diagnostics)
+	}
+	for name, resp := range map[string]planmodifier.BoolResponse{
+		"configured false":           run(types.BoolValue(false), false, types.StringValue("disabled")),
+		"server on":                  run(types.BoolNull(), true, types.StringValue("pending")),
+		"API without the proof rule": run(types.BoolNull(), false, types.StringNull()),
+	} {
+		if resp.Diagnostics.WarningsCount() != 0 {
+			t.Errorf("%s: want no warning, got %v", name, resp.Diagnostics)
+		}
 	}
 }

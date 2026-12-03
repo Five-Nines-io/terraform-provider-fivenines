@@ -423,6 +423,7 @@ func (r *statusPageResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
+	warnKeptValuesTheServerMoved(page, plan, &resp.Diagnostics)
 	mapStatusPageToPlan(page, &plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
@@ -519,6 +520,7 @@ func (r *statusPageResource) Update(ctx context.Context, req resource.UpdateRequ
 		break
 	}
 
+	warnKeptValuesTheServerMoved(page, plan, &resp.Diagnostics)
 	mapStatusPageToPlan(page, &plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
@@ -686,7 +688,7 @@ func mapStatusPageToState(p *client.StatusPage, state *statusPageModel) {
 	state.Description = optionalString(p.Description)
 	state.Public = types.BoolValue(p.Public)
 	state.Uptime = types.BoolValue(p.Uptime)
-	state.CustomDomain = optionalString(p.CustomDomain)
+	state.CustomDomain = customDomainOrKeptBlank(p.CustomDomain, state.CustomDomain)
 	state.CustomDomainEnabled = types.BoolValue(p.CustomDomainEnabled)
 	state.CustomDomainStatus = optionalString(p.CustomDomainStatus)
 	state.CustomDomainVerification = customDomainVerificationObject(p.CustomDomainVerification)

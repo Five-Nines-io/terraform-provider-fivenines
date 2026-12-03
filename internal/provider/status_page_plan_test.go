@@ -31,6 +31,10 @@ import (
 type statusPageFake struct {
 	t     *testing.T
 	proof bool
+	// noWhiteLabel answers like an organization without the white-label
+	// feature: the controller refuses a request turning the domain on, and
+	// sanitize_white_label_features drops the domain on every save.
+	noWhiteLabel bool
 
 	mu          sync.Mutex
 	page        map[string]interface{}
@@ -92,8 +96,18 @@ func (f *statusPageFake) handler(w http.ResponseWriter, r *http.Request) {
 			f.beforePatch = nil
 		}
 
+		if f.noWhiteLabel && attrs["custom_domain_enabled"] == true {
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			json.NewEncoder(w).Encode(map[string]interface{}{"errors": []string{"Custom domains need a white-label plan"}})
+			return
+		}
 		next := maps.Clone(f.page)
 		maps.Copy(next, attrs)
+		if f.noWhiteLabel {
+			next["custom_domain"] = nil
+			next["custom_domain_enabled"] = false
+		}
 		// validates :custom_domain, presence: true, if: :custom_domain_enabled?
 		if domain, _ := next["custom_domain"].(string); next["custom_domain_enabled"] == true && domain == "" {
 			f.mu.Unlock()
@@ -640,6 +654,42 @@ resource "fivenines_status_page" "test" {
 					func(_ *terraform.State) error { return expectSent(fake, "custom_domain_enabled", nil) },
 					func(_ *terraform.State) error { return expectSent(fake, "custom_domain", nil) },
 				),
+			},
+			{Config: cfg("ACME Corp Status"), PlanOnly: true},
+		},
+	})
+}
+
+// `custom_domain = ""` on an organization without white-label: the server saves
+// the domain as null, which is the same "no domain". The planned "" is kept
+// instead of failing the apply with "Provider produced inconsistent result",
+// and the refreshed null does not plan `null -> ""` on every run.
+func TestStatusPagePlan_BlankDomainWithoutWhiteLabel(t *testing.T) {
+	fake := newStatusPageFake(t, true)
+	fake.noWhiteLabel = true
+	planTest(t, fake.handler)
+
+	cfg := func(name string) string {
+		return providerConfig + fmt.Sprintf(`
+resource "fivenines_status_page" "test" {
+  name          = %q
+  custom_domain = ""
+}`, name)
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg("ACME Status"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(statusPageAddr, "custom_domain", ""),
+					resource.TestCheckResourceAttr(statusPageAddr, "custom_domain_enabled", "false"),
+				),
+			},
+			{Config: cfg("ACME Status"), PlanOnly: true},
+			{
+				Config: cfg("ACME Corp Status"),
+				Check:  resource.TestCheckResourceAttr(statusPageAddr, "custom_domain", ""),
 			},
 			{Config: cfg("ACME Corp Status"), PlanOnly: true},
 		},

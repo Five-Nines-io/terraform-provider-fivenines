@@ -69,8 +69,10 @@ work is tracked in GitHub issues #5-#26.
 - It fails closed: a missing key is a red run, not a skip. A red run on `main`
   (scheduled, pushed or dispatched there) opens an issue labelled
   `acceptance-failure`, or comments on the open one, with the run link, the
-  commit and the failing tests; the next green run on `main` closes it. The
-  `go test -v` output is the run's `acceptance-log` artifact.
+  commit and the failing tests; the next green run on `main` closes it. A main
+  run whose suite was cancelled (past its timeout, or superseded while pending)
+  and a failed `keepalive` job are reported the same way. The `go test -v`
+  output is the run's `acceptance-log` artifact.
 - `cmd/tf-acc-sweep` (`make sweep`, `SWEEP_FLAGS=-dry-run` to only list) runs
   before and after the suite. It deletes every resource whose name starts with
   `tf-acc-` and that is over an hour old, across the types the suite creates,
@@ -85,9 +87,13 @@ work is tracked in GitHub issues #5-#26.
 - A lane runs the suite on its own branch before READY: push the branch, then
   `gh workflow run acceptance.yml -R Five-Nines-io/terraform-provider-fivenines
   --ref <branch>` and `gh run watch`. Branch runs report no issue (their author
-  is watching), and the `acceptance` concurrency group queues them behind any
-  other run, since all runs share the one organisation. A failure an open issue
-  already owns is commented on that issue, not fixed in the lane.
+  is watching). The `testacc` job's `acceptance` concurrency group runs one
+  suite at a time, since all runs share the one organisation, but GitHub keeps
+  only ONE pending run per group and a newer one cancels it: before dispatching,
+  check `gh run list -R Five-Nines-io/terraform-provider-fivenines --workflow
+  acceptance.yml --status pending` and wait if anything, a main run above all,
+  is already waiting. A failure an open issue already owns is commented on that
+  issue, not fixed in the lane.
 
 ## Releases and versioning
 

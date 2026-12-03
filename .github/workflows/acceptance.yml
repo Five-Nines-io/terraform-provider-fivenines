@@ -19,15 +19,18 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # One run at a time: the runs share a single organisation, and the sweeper's
-  # one-hour guard assumes no other run is mid-flight.
-  group: acceptance
-  cancel-in-progress: false
-
 jobs:
   testacc:
     runs-on: ubuntu-latest
+    # One suite at a time: the runs share a single organisation, and the
+    # sweeper's one-hour guard assumes no other run is mid-flight. GitHub keeps
+    # one run in progress and at most ONE pending per group: a newer pending run
+    # cancels the older one. The group sits on this job, not the workflow, so a
+    # cancelled main run still reaches `keepalive` and `report`, and `report`
+    # says it did not run.
+    concurrency:
+      group: acceptance
+      cancel-in-progress: false
     if: github.repository == 'Five-Nines-io/terraform-provider-fivenines'
     # go test's own -timeout (120m) fires first and names the stuck test; this
     # is the backstop for the sweeps around it.
@@ -123,7 +126,7 @@ jobs:
 
           failed_tests=""
           if [ -f acceptance.log ]; then
-            failed_tests=$(grep -oE -- '--- FAIL: [A-Za-z0-9_/]+' acceptance.log | awk '{print $3}' | sort -u || true)
+            failed_tests=$(grep -oE -- '--- FAIL: [^ ]+' acceptance.log | awk '{print $3}' | sort -u || true)
           fi
           {
             echo "failed_tests<<EOF_FAILED_TESTS"
@@ -165,13 +168,16 @@ jobs:
 
   # A red run on main is an issue, not a red badge nobody looks at. Branch runs
   # (a lane checking its work) report nothing: their author is watching them.
+  # A main run that did not finish (cancelled while pending behind another run,
+  # or past its timeout) and a failed keepalive count as red too: both are ways
+  # for the nightly to go quiet.
   report:
-    needs: testacc
+    needs: [testacc, keepalive]
     if: >-
       ${{ always()
       && github.repository == 'Five-Nines-io/terraform-provider-fivenines'
       && github.ref == 'refs/heads/main'
-      && (needs.testacc.result == 'success' || needs.testacc.result == 'failure') }}
+      && needs.testacc.result != 'skipped' }}
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -179,6 +185,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RESULT: ${{ needs.testacc.result }}
+      KEEPALIVE: ${{ needs.keepalive.result }}
       FAILED_STEPS: ${{ needs.testacc.outputs.failed_steps }}
       FAILED_TESTS: ${{ needs.testacc.outputs.failed_tests }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
@@ -193,7 +200,7 @@ jobs:
         run: |
           open_issue=$(gh issue list --label "$LABEL" --state open --limit 1 --json number --jq '.[0].number // empty')
 
-          if [ "$RESULT" = success ]; then
+          if [ "$RESULT" = success ] && [ "$KEEPALIVE" != failure ]; then
             if [ -n "$open_issue" ]; then
               gh issue comment "$open_issue" --body "Green again: [run]($RUN_URL) ($EVENT) at $SHA. Closing."
               gh issue close "$open_issue"
@@ -201,13 +208,20 @@ jobs:
             exit 0
           fi
 
+          case "$RESULT" in
+            success) headline="The acceptance suite passed, but the keepalive job failed: unless it is fixed, GitHub disables this workflow after 60 days without repository activity (see CLAUDE.md, 'Acceptance suite')." ;;
+            cancelled) headline="The acceptance suite did not finish against production: the job was cancelled (superseded while pending behind another run in the \`acceptance\` concurrency group, past its timeout, or cancelled by hand)." ;;
+            *) headline="The acceptance suite failed against production." ;;
+          esac
+          [ "$KEEPALIVE" = failure ] && FAILED_STEPS="${FAILED_STEPS:+$FAILED_STEPS, }keepalive"
+
           if [ -n "$FAILED_TESTS" ]; then
             tests=$(printf '%s\n' "$FAILED_TESTS" | sed '/^$/d; s/^/- `/; s/$/`/')
           else
-            tests="No test reported \`--- FAIL\`: the run failed outside a test (missing key, sweep, build, panic or timeout). Read the run log."
+            tests="No test reported \`--- FAIL\`: the run failed outside a test (missing key, organisation check, sweep, build, panic, timeout or cancellation). Read the run log."
           fi
           body=$(cat <<EOF
-          The acceptance suite failed against production.
+          $headline
 
           - Run: $RUN_URL
           - Trigger: $EVENT

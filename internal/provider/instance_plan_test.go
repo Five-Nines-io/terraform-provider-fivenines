@@ -85,12 +85,31 @@ func freshInstanceBody() map[string]interface{} {
 // The provider's side of the blank-means-keep contract is to OMIT a secret it
 // is not managing — sending "" or null instead is a bug this handler fails.
 //
-// Like the server's refuse_retired_membership_params!, it answers 422
-// deprecated_parameter to any write whose instance object carries the
-// host_group_id KEY, whatever its value, so every instance plan test also
-// proves the provider never sends it.
+// It also refuses host_group_id the way the server does (refuseHostGroupID).
 func instanceHandler(t *testing.T) func(http.ResponseWriter, *http.Request) {
 	return instanceHandlerFrom(t, freshInstanceBody())
+}
+
+// refuseHostGroupID mirrors the server's refuse_retired_membership_params!:
+// a write whose instance object carries the host_group_id KEY, whatever its
+// value, is answered 422 deprecated_parameter and fails the test. Every
+// instance plan handler that accepts writes calls it, so every instance plan
+// test also proves the provider never sends the key. It reports whether the
+// request was refused; the caller still holds its lock and must release it.
+func refuseHostGroupID(t *testing.T, w http.ResponseWriter, r *http.Request, body map[string]map[string]interface{}) bool {
+	t.Helper()
+	value, present := body["instance"]["host_group_id"]
+	if !present {
+		return false
+	}
+	t.Errorf("provider sent host_group_id (%#v) on %s; the API refuses the key with 422", value, r.Method)
+	w.WriteHeader(http.StatusUnprocessableEntity)
+	json.NewEncoder(w).Encode(map[string]string{
+		"code": "deprecated_parameter",
+		"error": "host_group_id is no longer writable: a host belongs to many services now. " +
+			"Write membership with `service_ids`, or use POST /instances/bulk_assign_service.",
+	})
+	return true
 }
 
 // instanceHandlerFrom is instanceHandler serving a host that starts as inst.
@@ -107,15 +126,8 @@ func instanceHandlerFrom(t *testing.T, inst map[string]interface{}) func(http.Re
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			var body map[string]map[string]interface{}
 			json.NewDecoder(r.Body).Decode(&body)
-			if value, present := body["instance"]["host_group_id"]; present {
+			if refuseHostGroupID(t, w, r, body) {
 				mu.Unlock()
-				t.Errorf("provider sent host_group_id (%#v) on %s; the API refuses the key with 422", value, r.Method)
-				w.WriteHeader(http.StatusUnprocessableEntity)
-				json.NewEncoder(w).Encode(map[string]string{
-					"code": "deprecated_parameter",
-					"error": "host_group_id is no longer writable: a host belongs to many services now. " +
-						"Write membership with `service_ids`, or use POST /instances/bulk_assign_service.",
-				})
 				return
 			}
 			for key, value := range body["instance"] {
@@ -333,15 +345,8 @@ func TestInstancePlan_DashboardClearedSecretPlansResend(t *testing.T) {
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			var body map[string]map[string]interface{}
 			json.NewDecoder(r.Body).Decode(&body)
-			if value, present := body["instance"]["host_group_id"]; present {
+			if refuseHostGroupID(t, w, r, body) {
 				mu.Unlock()
-				t.Errorf("provider sent host_group_id (%#v) on %s; the API refuses the key with 422", value, r.Method)
-				w.WriteHeader(http.StatusUnprocessableEntity)
-				json.NewEncoder(w).Encode(map[string]string{
-					"code": "deprecated_parameter",
-					"error": "host_group_id is no longer writable: a host belongs to many services now. " +
-						"Write membership with `service_ids`, or use POST /instances/bulk_assign_service.",
-				})
 				return
 			}
 			for key, value := range body["instance"] {
@@ -449,6 +454,10 @@ func TestInstancePlan_UnrelatedUpdateOmitsUnmanagedSettings(t *testing.T) {
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			var body map[string]map[string]interface{}
 			json.NewDecoder(r.Body).Decode(&body)
+			if refuseHostGroupID(t, w, r, body) {
+				mu.Unlock()
+				return
+			}
 			if r.Method == http.MethodPatch {
 				patchBodies = append(patchBodies, body["instance"])
 			}
@@ -552,15 +561,8 @@ func TestInstancePlan_ServerDroppedSettingFailsTheApply(t *testing.T) {
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			var body map[string]map[string]interface{}
 			json.NewDecoder(r.Body).Decode(&body)
-			if value, present := body["instance"]["host_group_id"]; present {
+			if refuseHostGroupID(t, w, r, body) {
 				mu.Unlock()
-				t.Errorf("provider sent host_group_id (%#v) on %s; the API refuses the key with 422", value, r.Method)
-				w.WriteHeader(http.StatusUnprocessableEntity)
-				json.NewEncoder(w).Encode(map[string]string{
-					"code": "deprecated_parameter",
-					"error": "host_group_id is no longer writable: a host belongs to many services now. " +
-						"Write membership with `service_ids`, or use POST /instances/bulk_assign_service.",
-				})
 				return
 			}
 			for key, value := range body["instance"] {

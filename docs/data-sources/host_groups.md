@@ -3,12 +3,12 @@
 page_title: "fivenines_host_groups Data Source - terraform-provider-fivenines"
 subcategory: ""
 description: |-
-  Lists the host groups in the organization, so a host_group_id can be looked up by name instead of hardcoded. All filters are optional and are combined; omitting them returns every group, in the dashboard's display order.
+  Lists the host groups in the organization, so a group id can be looked up by name instead of hardcoded. All filters are optional and are combined; omitting them returns every group, in the dashboard's display order.
 ---
 
 # fivenines_host_groups (Data Source)
 
-Lists the host groups in the organization, so a `host_group_id` can be looked up by name instead of hardcoded. All filters are optional and are combined; omitting them returns every group, in the dashboard's display order.
+Lists the host groups in the organization, so a group id can be looked up by name instead of hardcoded. All filters are optional and are combined; omitting them returns every group, in the dashboard's display order.
 
 ## Example Usage
 
@@ -21,7 +21,7 @@ data "fivenines_host_groups" "production" {
   query = "prod"
 }
 
-# Wire a group id into a resource without hardcoding the integer
+# Look a group id up by name instead of hardcoding the integer
 output "production_group_id" {
   value = one([
     for g in data.fivenines_host_groups.production.host_groups :

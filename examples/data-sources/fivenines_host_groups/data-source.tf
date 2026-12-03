@@ -6,7 +6,7 @@ data "fivenines_host_groups" "production" {
   query = "prod"
 }
 
-# Wire a group id into a resource without hardcoding the integer
+# Look a group id up by name instead of hardcoding the integer
 output "production_group_id" {
   value = one([
     for g in data.fivenines_host_groups.production.host_groups :

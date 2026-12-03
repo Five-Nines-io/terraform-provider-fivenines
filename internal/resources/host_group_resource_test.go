@@ -324,8 +324,8 @@ func TestHostGroupCreate_KeepsPlannedPositionWhenAPIClamps(t *testing.T) {
 
 // --- Read ---
 
-// The API deletes a group the moment its last instance leaves it, so a 404 on
-// read is an expected lifecycle event, not a failure. Read has to drop it from
+// A group deleted outside Terraform answers 404 on read: an expected lifecycle
+// event, not a failure. Read has to drop it from
 // state so the next apply recreates it.
 func TestHostGroupRead_RemovesVanishedGroup(t *testing.T) {
 	ctx := context.Background()

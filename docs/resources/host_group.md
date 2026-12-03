@@ -3,12 +3,12 @@
 page_title: "fivenines_host_group Resource - terraform-provider-fivenines"
 subcategory: ""
 description: |-
-  Manages a FiveNines host group. Note that the API deletes a group automatically once its last instance leaves it; Terraform treats the vanished group as removed and recreates it on the next apply.
+  Manages a FiveNines host group. A group deleted outside Terraform is treated as removed and recreated on the next apply.
 ---
 
 # fivenines_host_group (Resource)
 
-Manages a FiveNines host group. Note that the API deletes a group automatically once its last instance leaves it; Terraform treats the vanished group as removed and recreates it on the next apply.
+Manages a FiveNines host group. A group deleted outside Terraform is treated as removed and recreated on the next apply.
 
 ## Example Usage
 

@@ -77,6 +77,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	for _, item := range res.Unparseable {
 		fmt.Fprintf(stdout, "kept (created_at unreadable) %s\n", item)
 	}
+	for _, rt := range res.Unavailable {
+		fmt.Fprintf(stdout, "skipped %s: not available to this organisation (403)\n", rt)
+	}
 	for _, err := range res.Errors {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 	}

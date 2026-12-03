@@ -176,6 +176,8 @@ func TestSweep_unparseableCreatedAtIsKept(t *testing.T) {
 func TestSweep_errorsDoNotStopTheSweep(t *testing.T) {
 	f, c := newFake(t)
 	f.listStatus["integrations"] = http.StatusInternalServerError
+	// A plan without the feature: not an error, nothing to sweep.
+	f.listStatus["status_pages"] = http.StatusForbidden
 	f.indexes["mqtt_brokers"] = []map[string]any{
 		{"id": "b-1", "name": "tf-acc-mqtt-1", "created_at": ago(2 * time.Hour)},
 		{"id": "b-2", "name": "tf-acc-mqtt-2", "created_at": ago(2 * time.Hour)},
@@ -198,6 +200,9 @@ func TestSweep_errorsDoNotStopTheSweep(t *testing.T) {
 	}
 	if !strings.Contains(res.Errors[1].Error(), "b-1") {
 		t.Errorf("second error = %v", res.Errors[1])
+	}
+	if strings.Join(res.Unavailable, ",") != "fivenines_status_page" {
+		t.Errorf("unavailable = %v", res.Unavailable)
 	}
 	want := []string{"fivenines_mqtt_broker/b-2", "fivenines_mqtt_broker/b-3", "fivenines_network_device/d-1"}
 	if got := paths(res.Deleted); strings.Join(got, ",") != strings.Join(want, ",") {

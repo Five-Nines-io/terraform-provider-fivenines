@@ -65,6 +65,9 @@ type Result struct {
 	// Unparseable holds tf-acc- resources left alone because their created_at
 	// is not a timestamp the sweeper can compare.
 	Unparseable []Item
+	// Unavailable holds the types the organisation cannot hold at all: their
+	// index answered 403 (MQTT on a plan without it). Nothing to sweep there.
+	Unavailable []string
 	// Errors holds every list or delete failure. One failure does not stop the
 	// sweep: the rest of the leftovers are still worth removing.
 	Errors []error
@@ -260,6 +263,10 @@ func Sweep(ctx context.Context, c *client.Client, now time.Time, dryRun bool) Re
 	var res Result
 	for _, k := range kinds {
 		items, err := k.list(ctx, c)
+		if isForbidden(err) {
+			res.Unavailable = append(res.Unavailable, k.resourceType)
+			continue
+		}
 		if err != nil {
 			res.Errors = append(res.Errors, fmt.Errorf("listing %s: %w", k.resourceType, err))
 			continue
@@ -309,6 +316,14 @@ func webhookOwned(integrationType, name string) bool {
 		}
 	}
 	return false
+}
+
+// isForbidden reports an index the organisation's plan does not include. The
+// suite cannot have created anything there either, since the create answers
+// the same 403; the failing tests are what report the missing entitlement.
+func isForbidden(err error) bool {
+	var apiErr *client.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden
 }
 
 // isNotFound reports a resource that is already gone: the sweep raced its own

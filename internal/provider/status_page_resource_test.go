@@ -124,7 +124,7 @@ resource "fivenines_status_page" "test" {
 
 // The page composition fields added in #12: sections, per-item labels and the
 // uptime bar settings. `logo` is deliberately absent — it needs a white-label
-// plan, so an acceptance run on a standard staging org would 422.
+// plan, so an acceptance run on a standard plan would 422.
 func TestAccStatusPage_composition(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-page")
 

@@ -1,8 +1,14 @@
 name: Acceptance Tests
 
-# Acceptance tests create and destroy real resources in a dedicated staging
-# organisation, so they never run on pull requests: a fork PR must not reach
-# the API key. They run nightly, on pushes to main, and on demand.
+# The acceptance suite creates and destroys real resources in a dedicated
+# PRODUCTION organisation (nothing else lives in it), so it never runs on pull
+# requests: a fork PR must not reach the API key. It runs every day, on pushes
+# to main, and on demand (a lane runs it on its own branch with
+# `gh workflow run acceptance.yml --ref <branch>`).
+#
+# It fails closed: a missing FIVENINES_API_KEY is a red run, never a green skip.
+# A red run on main (scheduled, pushed or dispatched) opens or comments on the
+# issue labelled `acceptance-failure`; the next green run on main closes it.
 on:
   push:
     branches: [main]
@@ -13,15 +19,33 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # One run at a time: the tests share a single staging organisation.
-  group: acceptance
-  cancel-in-progress: false
-
 jobs:
   testacc:
     runs-on: ubuntu-latest
+    # One suite at a time: the runs share a single organisation, and the
+    # sweeper's one-hour guard assumes no other run is mid-flight. GitHub keeps
+    # one run in progress and at most ONE pending per group: a newer pending run
+    # cancels the older one. The group sits on this job, not the workflow, so a
+    # cancelled main run still reaches `keepalive` and `report`, and `report`
+    # says it did not run.
+    concurrency:
+      group: acceptance
+      cancel-in-progress: false
     if: github.repository == 'Five-Nines-io/terraform-provider-fivenines'
+    # go test's own -timeout (120m) fires first and names the stuck test; this
+    # is the backstop for the sweeps around it.
+    timeout-minutes: 150
+    outputs:
+      failed_steps: ${{ steps.summary.outputs.failed_steps }}
+      failed_tests: ${{ steps.summary.outputs.failed_tests }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The dedicated acceptance organisation (slug s2mdakqn). tf-acc-sweep
+      # refuses a key of any other organisation, and nothing below runs until
+      # it has confirmed this one.
+      FIVENINES_ACC_ORG_ID: "1902"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -33,24 +57,187 @@ jobs:
           terraform_version: "1.9.*"
           terraform_wrapper: false
 
-      # The suite needs a staging organisation's key. Until FIVENINES_API_KEY
-      # is configured, say so plainly instead of failing on every schedule.
-      - name: Check for the staging API key
+      - name: Require the acceptance API key
         id: key
         env:
           FIVENINES_API_KEY: ${{ secrets.FIVENINES_API_KEY }}
         run: |
           if [ -z "$FIVENINES_API_KEY" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "FIVENINES_API_KEY is not configured — acceptance tests skipped." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
+            msg="FIVENINES_API_KEY is not configured. Store a write-scoped API token of the dedicated acceptance organisation as the repository secret FIVENINES_API_KEY (Settings > Secrets and variables > Actions). See CLAUDE.md, 'Acceptance suite'."
+            echo "::error title=Acceptance suite cannot run::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
-      - name: Run acceptance tests
-        if: steps.key.outputs.configured == 'true'
+      - name: Confirm the acceptance organisation
+        id: org
         env:
           TF_ACC: "1"
           FIVENINES_API_KEY: ${{ secrets.FIVENINES_API_KEY }}
           FIVENINES_BASE_URL: ${{ vars.FIVENINES_BASE_URL }}
-        run: go test ./internal/provider/ ./internal/client/ -v -timeout 120m
+        run: go run ./cmd/tf-acc-sweep -check-org
+
+      # Leftovers of a crashed earlier run: every tf-acc- resource older than
+      # an hour. A failure here does not stop the suite (it may still pass),
+      # but it does turn the run red.
+      - name: Sweep leftovers (before)
+        id: sweep_before
+        env:
+          TF_ACC: "1"
+          FIVENINES_API_KEY: ${{ secrets.FIVENINES_API_KEY }}
+          FIVENINES_BASE_URL: ${{ vars.FIVENINES_BASE_URL }}
+        run: go run ./cmd/tf-acc-sweep | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run acceptance tests
+        id: test
+        if: ${{ !cancelled() && steps.org.outcome == 'success' }}
+        env:
+          TF_ACC: "1"
+          FIVENINES_API_KEY: ${{ secrets.FIVENINES_API_KEY }}
+          FIVENINES_BASE_URL: ${{ vars.FIVENINES_BASE_URL }}
+        run: go test ./internal/provider/ ./internal/client/ -v -timeout 120m 2>&1 | tee acceptance.log
+
+      - name: Sweep leftovers (after)
+        id: sweep_after
+        if: ${{ always() && steps.org.outcome == 'success' }}
+        env:
+          TF_ACC: "1"
+          FIVENINES_API_KEY: ${{ secrets.FIVENINES_API_KEY }}
+          FIVENINES_BASE_URL: ${{ vars.FIVENINES_BASE_URL }}
+        run: go run ./cmd/tf-acc-sweep | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarise
+        id: summary
+        if: always()
+        env:
+          KEY: ${{ steps.key.outcome }}
+          ORG: ${{ steps.org.outcome }}
+          SWEEP_BEFORE: ${{ steps.sweep_before.outcome }}
+          TEST: ${{ steps.test.outcome }}
+          SWEEP_AFTER: ${{ steps.sweep_after.outcome }}
+        run: |
+          failed_steps=""
+          [ "$KEY" = failure ] && failed_steps+="API key check, "
+          [ "$ORG" = failure ] && failed_steps+="organisation check, "
+          [ "$SWEEP_BEFORE" = failure ] && failed_steps+="sweep before, "
+          [ "$TEST" = failure ] && failed_steps+="acceptance tests, "
+          [ "$SWEEP_AFTER" = failure ] && failed_steps+="sweep after, "
+          echo "failed_steps=${failed_steps%, }" >> "$GITHUB_OUTPUT"
+
+          failed_tests=""
+          if [ -f acceptance.log ]; then
+            failed_tests=$(grep -oE -- '--- FAIL: [^ ]+' acceptance.log | awk '{print $3}' | sort -u || true)
+          fi
+          {
+            echo "failed_tests<<EOF_FAILED_TESTS"
+            echo "$failed_tests"
+            echo "EOF_FAILED_TESTS"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ -n "$failed_tests" ]; then
+            {
+              echo "### Failing tests"
+              echo "$failed_tests" | sed 's/^/- /'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the test log
+        if: ${{ always() && hashFiles('acceptance.log') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-log
+          path: acceptance.log
+          retention-days: 14
+
+  # GitHub disables a scheduled workflow after 60 days without repository
+  # activity, and a disabled workflow runs nothing: that is how this nightly
+  # died on 2026-11-04. Re-enabling it through the API every day resets that
+  # counter without a commit (the approach liskin/gh-workflow-keepalive takes).
+  # Its own job, so it runs whatever the suite does.
+  keepalive:
+    if: github.repository == 'Five-Nines-io/terraform-provider-fivenines' && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh api --method PUT "repos/$GH_REPO/actions/workflows/acceptance.yml/enable"
+
+  # A red run on main is an issue, not a red badge nobody looks at. Branch runs
+  # (a lane checking its work) report nothing: their author is watching them.
+  # A main run that did not finish (cancelled while pending behind another run,
+  # or past its timeout) and a failed keepalive count as red too: both are ways
+  # for the nightly to go quiet.
+  report:
+    needs: [testacc, keepalive]
+    if: >-
+      ${{ always()
+      && github.repository == 'Five-Nines-io/terraform-provider-fivenines'
+      && github.ref == 'refs/heads/main'
+      && needs.testacc.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ needs.testacc.result }}
+      KEEPALIVE: ${{ needs.keepalive.result }}
+      FAILED_STEPS: ${{ needs.testacc.outputs.failed_steps }}
+      FAILED_TESTS: ${{ needs.testacc.outputs.failed_tests }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+      SHA: ${{ github.sha }}
+      EVENT: ${{ github.event_name }}
+      LABEL: acceptance-failure
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Open, update or close the acceptance-failure issue
+        run: |
+          open_issue=$(gh issue list --label "$LABEL" --state open --limit 1 --json number --jq '.[0].number // empty')
+
+          if [ "$RESULT" = success ] && [ "$KEEPALIVE" != failure ]; then
+            if [ -n "$open_issue" ]; then
+              gh issue comment "$open_issue" --body "Green again: [run]($RUN_URL) ($EVENT) at $SHA. Closing."
+              gh issue close "$open_issue"
+            fi
+            exit 0
+          fi
+
+          case "$RESULT" in
+            success) headline="The acceptance suite passed, but the keepalive job failed: unless it is fixed, GitHub disables this workflow after 60 days without repository activity (see CLAUDE.md, 'Acceptance suite')." ;;
+            cancelled) headline="The acceptance suite did not finish against production: the job was cancelled (superseded while pending behind another run in the \`acceptance\` concurrency group, past its timeout, or cancelled by hand)." ;;
+            *) headline="The acceptance suite failed against production." ;;
+          esac
+          [ "$KEEPALIVE" = failure ] && FAILED_STEPS="${FAILED_STEPS:+$FAILED_STEPS, }keepalive"
+
+          if [ -n "$FAILED_TESTS" ]; then
+            tests=$(printf '%s\n' "$FAILED_TESTS" | sed '/^$/d; s/^/- `/; s/$/`/')
+          else
+            tests="No test reported \`--- FAIL\`: the run failed outside a test (missing key, organisation check, sweep, build, panic, timeout or cancellation). Read the run log."
+          fi
+          body=$(cat <<EOF
+          $headline
+
+          - Run: $RUN_URL
+          - Trigger: $EVENT
+          - Commit: $SHA
+          - Failed steps: ${FAILED_STEPS:-unknown}
+
+          Failing tests:
+          $tests
+
+          The full \`go test -v\` output is the run's \`acceptance-log\` artifact. When an open issue already owns a failing test, post the test's output on that issue rather than fixing it here.
+          EOF
+          )
+
+          if [ -n "$open_issue" ]; then
+            gh issue comment "$open_issue" --body "$body"
+          else
+            gh label create "$LABEL" --color B60205 --description "The nightly acceptance run against production failed" 2>/dev/null || true
+            gh issue create --title "Acceptance suite failing against production" --label "$LABEL" --body "$body"
+          fi

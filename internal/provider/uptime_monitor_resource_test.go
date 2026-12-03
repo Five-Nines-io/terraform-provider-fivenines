@@ -53,6 +53,17 @@ func TestAccUptimeMonitor_httpsLifecycle(t *testing.T) {
 				ResourceName:      "fivenines_uptime_monitor.test",
 				ImportState:       true,
 				ImportStateVerify: true,
+				// The monitor starts checking as soon as it exists, so by the
+				// import its first check may have landed: these move on their
+				// own and are not what the import is proving.
+				ImportStateVerifyIgnore: []string{
+					"status",
+					"last_check_at",
+					"next_check_at",
+					"last_error",
+					"ssl_expires_at",
+					"updated_at",
+				},
 			},
 			{
 				Config: testAccUptimeMonitorHTTPSConfig(name+"-renamed", "https://example.com/status", 600),

@@ -4,26 +4,39 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strconv"
 	"testing"
 
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
+// DELETE /api/v1/workflows/{id} archives the workflow rather than removing the
+// row (WorkflowsController#destroy calls archive!), and GET keeps answering 200
+// for it. An archived workflow is a destroyed one.
 func testAccCheckWorkflowDestroyed() resource.TestCheckFunc {
 	return checkDestroyed("fivenines_workflow", func(ctx context.Context, id string) error {
 		numericID, err := strconv.ParseInt(id, 10, 64)
 		if err != nil {
 			return err
 		}
-		_, _, err = testAccClient().GetWorkflow(ctx, numericID)
+		w, _, err := testAccClient().GetWorkflow(ctx, numericID)
+		if err == nil && w.Status == "archived" {
+			return &client.APIError{StatusCode: http.StatusNotFound, Message: "archived"}
+		}
 		return err
 	})
 }
+
+// The smallest graph the server publishes: GraphValidator refuses one with no
+// node, or with no trigger. A lone host_status trigger needs no data and, with
+// no step after it, pages nobody.
+const testAccWorkflowGraph = `{"nodes":[{"id":"t","type":"host_status","data":{}}],"edges":[]}`
 
 func testAccWorkflowConfig(name, description string, interval int) string {
 	return fmt.Sprintf(providerConfig+`
@@ -94,8 +107,8 @@ resource "fivenines_workflow" "test" {
 `, name, graph)
 	}
 
-	compact := `{"nodes":[],"edges":[]}`
-	reformatted := "{\n  \"edges\": [],\n  \"nodes\": []\n}"
+	compact := testAccWorkflowGraph
+	reformatted := "{\n  \"edges\": [],\n  \"nodes\": [\n    {\"data\": {}, \"id\": \"t\", \"type\": \"host_status\"}\n  ]\n}"
 	var publishedBefore string
 
 	resource.Test(t, resource.TestCase{
@@ -161,7 +174,7 @@ func expectAttrUnchanged(resourceName, attr string, want *string) resource.TestC
 // compares raw strings, so the graph is excluded there and checked properly here.
 func TestAccWorkflow_importRecoversThePublishedGraph(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-workflow")
-	graph := `{"nodes":[],"edges":[]}`
+	graph := testAccWorkflowGraph
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },

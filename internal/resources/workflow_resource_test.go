@@ -460,8 +460,14 @@ func TestWorkflowCreate_ActivatesWithoutAConfiguredGraph(t *testing.T) {
 		case strings.HasPrefix(req.URL.Path, "/api/v1/workflows/42/versions/"):
 			json.NewEncoder(w).Encode(versionJSON(map[string]interface{}{"nodes": []interface{}{}}, nil))
 		default:
+			// A version that came from elsewhere (a template, the UI) on a draft:
+			// it reads draft until the activate call lands.
+			status := "draft"
+			if activated {
+				status = "active"
+			}
 			json.NewEncoder(w).Encode(workflowJSON(map[string]interface{}{
-				"status": "active", "published_version_id": 10,
+				"status": status, "published_version_id": 10,
 			}))
 		}
 	})

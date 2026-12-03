@@ -81,7 +81,8 @@ func TestAccIntegration_webhookLifecycle(t *testing.T) {
 }
 
 // The name the server falls back to when the configuration omits one is the
-// channel's own identifier — the URL. That only works because `name` is
+// channel's own identifier, the URL, cut to 40 characters the Rails way
+// (`url.truncate(40)` in IntegrationsController: 37 characters and "..."). That only works because `name` is
 // Optional+Computed; as Optional-only the apply would fail with an
 // inconsistent-result error the moment the server filled it in.
 func TestAccIntegration_webhookNameDefaultsToURL(t *testing.T) {
@@ -99,7 +100,7 @@ resource "fivenines_integration" "test" {
   url  = %[1]q
 }
 `, url),
-				Check: resource.TestCheckResourceAttr("fivenines_integration.test", "name", url),
+				Check: resource.TestCheckResourceAttr("fivenines_integration.test", "name", railsTruncate(url, 40)),
 			},
 		},
 	})
@@ -167,4 +168,13 @@ resource "fivenines_integration" "test" {
 			})
 		})
 	}
+}
+
+// railsTruncate is ActiveSupport's String#truncate with its default "..."
+// omission: a string over n characters keeps n-3 of them and ends in "...".
+func railsTruncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-3] + "..."
 }

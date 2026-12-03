@@ -243,6 +243,8 @@ func TestSweep_unnamedWebhookIsRecognisedByItsURL(t *testing.T) {
 	f.indexes["integrations"] = []map[string]any{
 		{"id": 1, "type": "WebhookIntegration", "name": "https://example.com/hooks/tf-acc-unnamed-42", "created_at": old},
 		{"id": 2, "type": "WebhookIntegration", "name": "https://example.com/hooks/tf-acc-unnamed-43", "created_at": ago(time.Minute)},
+		// What the server really stores: the URL cut to 40 characters.
+		{"id": 9, "type": "WebhookIntegration", "name": "https://example.com/hooks/tf-acc-unna...", "created_at": old},
 		// Same path, another host: a real customer endpoint.
 		{"id": 3, "type": "WebhookIntegration", "name": "https://hooks.acme.io/hooks/tf-acc-unnamed-44", "created_at": old},
 		// Not a webhook, even with a matching URL as its name.
@@ -260,8 +262,8 @@ func TestSweep_unnamedWebhookIsRecognisedByItsURL(t *testing.T) {
 	if len(res.Errors) != 0 {
 		t.Fatalf("unexpected errors: %v", res.Errors)
 	}
-	if strings.Join(f.deletes, ",") != "/api/v1/integrations/1" {
-		t.Errorf("DELETEs %v, want only integration 1", f.deletes)
+	if strings.Join(f.deletes, ",") != "/api/v1/integrations/1,/api/v1/integrations/9" {
+		t.Errorf("DELETEs %v, want integrations 1 and 9", f.deletes)
 	}
 	if got := paths(res.TooYoung); strings.Join(got, ",") != "fivenines_integration/2" {
 		t.Errorf("too young %v", got)

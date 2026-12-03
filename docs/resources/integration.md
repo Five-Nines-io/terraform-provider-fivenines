@@ -136,7 +136,7 @@ locals {
 ### Optional
 
 - `app_token` (String, Sensitive) pushover only. API token of your own Pushover application (https://pushover.net/apps/build). Write-only: never returned by the API.
-- `name` (String) Display name. Required for pagerduty and pushover; optional for webhook, which falls back to the URL.
+- `name` (String) Display name. Required for pagerduty and pushover; optional for webhook, which falls back to the URL (cut to 40 characters, ending in "..." when longer).
 - `routing_key` (String, Sensitive) pagerduty only. Events API v2 integration key. Write-only: never returned by the API.
 - `secret` (String, Sensitive) webhook only. HMAC-SHA256 key used to sign every delivery. One is generated for you if omitted; either way the effective key is exported as webhook_signing_secret. Write-only: never returned by the API.
 - `url` (String) webhook only. HTTP(S) endpoint to deliver to. Must be publicly reachable — private and internal addresses are rejected — and HTTPS is required in production. Write-only: never returned by the API.

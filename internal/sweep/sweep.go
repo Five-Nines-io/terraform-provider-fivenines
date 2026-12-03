@@ -299,7 +299,8 @@ func Sweep(ctx context.Context, c *client.Client, now time.Time, dryRun bool) Re
 
 // webhookOwned recognises the webhook TestAccIntegration_webhookNameDefaultsToURL
 // creates: no name, so the server names it after its URL,
-// https://example.com/hooks/tf-acc-unnamed-<random>. It has to be a webhook,
+// https://example.com/hooks/tf-acc-unnamed-<random>, which the server cuts to
+// 40 characters ("https://example.com/hooks/tf-acc-unna..."). It has to be a webhook,
 // on example.com (a reserved domain no real channel points at), with a path
 // segment carrying the prefix.
 func webhookOwned(integrationType, name string) bool {

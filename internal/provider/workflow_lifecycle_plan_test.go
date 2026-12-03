@@ -3,6 +3,8 @@ package provider_test
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +24,8 @@ type workflowLifecycleFake struct {
 	graph     map[string]any
 	nextVer   int64
 	actions   []string
+	// failing names an action ("publish" or "pause") the server refuses.
+	failing string
 }
 
 func (f *workflowLifecycleFake) workflow() map[string]any {
@@ -38,6 +42,10 @@ func (f *workflowLifecycleFake) serve(w http.ResponseWriter, r *http.Request) {
 
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/workflows")
 	w.Header().Set("Content-Type", "application/json")
+	if f.failing != "" && r.Method == http.MethodPost && path == "/42/"+f.failing {
+		http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
+		return
+	}
 	switch {
 	case r.Method == http.MethodPost && path == "":
 		f.status = "draft"
@@ -75,6 +83,7 @@ func (f *workflowLifecycleFake) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPatch && path == "/42", r.Method == http.MethodGet && path == "/42":
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
 	case r.Method == http.MethodDelete && path == "/42":
+		f.actions = append(f.actions, "delete")
 		f.status = "archived"
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
 	default:
@@ -85,12 +94,7 @@ func (f *workflowLifecycleFake) serve(w http.ResponseWriter, r *http.Request) {
 func (f *workflowLifecycleFake) took(action string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, a := range f.actions {
-		if a == action {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(f.actions, action)
 }
 
 const lifecycleGraph = `{"nodes":[{"id":"t","type":"host_status","data":{}}],"edges":[]}`
@@ -188,5 +192,29 @@ func TestWorkflowPlan_PublishOnCreateWithActiveTrue(t *testing.T) {
 	})
 	if fake.took("pause") || fake.took("activate") {
 		t.Errorf("actions %v: the publish alone should have activated it", fake.actions)
+	}
+}
+
+// A create that fails after the workflow exists still records it, tainted, so
+// Terraform does not lose track of a workflow the publish may have left
+// running. The proof is the test's closing destroy: it archives the workflow,
+// which it could not do for a workflow missing from state.
+func TestWorkflowPlan_FailedCreateKeepsTheWorkflowInState(t *testing.T) {
+	for _, failing := range []string{"publish", "pause"} {
+		t.Run(failing, func(t *testing.T) {
+			fake := &workflowLifecycleFake{failing: failing}
+			planTest(t, fake.serve)
+
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{{
+					Config:      workflowLifecycleConfig(lifecycleGraph, ""),
+					ExpectError: regexp.MustCompile(`(?i)error (publishing workflow version|pausing workflow)`),
+				}},
+			})
+			if !fake.took("delete") {
+				t.Errorf("actions %v: the failed create left the workflow out of state, so nothing archived it", fake.actions)
+			}
+		})
 	}
 }

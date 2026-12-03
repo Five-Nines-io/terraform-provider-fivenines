@@ -208,11 +208,14 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 
 		// The template names the workflow and picks its own interval, so the
 		// configured values have to be patched over them.
-		workflow, err = r.client.UpdateWorkflow(ctx, workflow.ID, workflowUpdateInput(plan))
+		patched, err := r.client.UpdateWorkflow(ctx, workflow.ID, workflowUpdateInput(plan))
 		if err != nil {
-			resp.Diagnostics.AddError("Error applying configuration to templated workflow", err.Error())
+			var d diag.Diagnostics
+			d.AddError("Error applying configuration to templated workflow", err.Error())
+			keepCreatedWorkflow(ctx, workflow, &plan, resp, d)
 			return
 		}
+		workflow = patched
 	} else {
 		input := client.CreateWorkflowInput{
 			Name:            plan.Name.ValueString(),
@@ -232,7 +235,9 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 	// If execution_graph_json is provided, create a version and publish it.
 	if !plan.ExecutionGraphJSON.IsNull() && !plan.ExecutionGraphJSON.IsUnknown() {
 		if err := r.publishGraph(ctx, workflow.ID, plan.ExecutionGraphJSON, plan.CanvasDataJSON); err != nil {
-			resp.Diagnostics.AddError("Error publishing workflow version", err.Error())
+			var d diag.Diagnostics
+			d.AddError("Error publishing workflow version", err.Error())
+			keepCreatedWorkflow(ctx, workflow, &plan, resp, d)
 			return
 		}
 	}
@@ -240,18 +245,41 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 	// Activation does not care how the graph got there. Nesting it inside the
 	// block above meant `active = true` on a workflow whose version came from a
 	// template, or from the UI, silently did nothing.
-	workflow, d := r.reconcileActive(ctx, workflow.ID, plan.Active.ValueBool())
-	resp.Diagnostics.Append(d...)
-	if resp.Diagnostics.HasError() {
+	reconciled, d := r.reconcileActive(ctx, workflow.ID, plan.Active.ValueBool())
+	if d.HasError() {
+		keepCreatedWorkflow(ctx, workflow, &plan, resp, d)
 		return
 	}
+	resp.Diagnostics.Append(d...)
+	workflow = reconciled
 
 	mapWorkflowToState(workflow, &plan)
 	if err := r.resolveUnknownGraph(ctx, workflow, &plan); err != nil {
-		resp.Diagnostics.AddError("Error reading published workflow version", err.Error())
+		var d diag.Diagnostics
+		d.AddError("Error reading published workflow version", err.Error())
+		keepCreatedWorkflow(ctx, workflow, &plan, resp, d)
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// keepCreatedWorkflow reports a create that failed after the workflow itself was
+// created, and still records the workflow in state. Without state Terraform
+// would lose track of it: the workflow, possibly published and running, would
+// stay on the server and the next apply would create a second one. A resource
+// whose Create errors with state set is tainted, so the next apply archives this
+// workflow and creates a replacement; it does not retry the failed step.
+func keepCreatedWorkflow(ctx context.Context, w *client.Workflow, plan *workflowModel, resp *resource.CreateResponse, failure diag.Diagnostics) {
+	resp.Diagnostics.Append(failure...)
+	mapWorkflowToState(w, plan)
+	// The graph is read back from the published version only on success; state
+	// must not hold an unknown value.
+	if plan.ExecutionGraphJSON.IsUnknown() {
+		plan.ExecutionGraphJSON = jsontypes.NewNormalizedNull()
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+	resp.Diagnostics.AddWarning("Workflow created but not fully configured",
+		fmt.Sprintf("Workflow %d exists on the server and is recorded as tainted: the next apply archives it and creates a replacement.", w.ID))
 }
 
 func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -318,8 +346,9 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 
 	// The workflow endpoints do not document ETag/If-Match, so there is no
 	// optimistic locking to send and no 412 to retry.
-	workflow, err := r.client.UpdateWorkflow(ctx, id, workflowUpdateInput(plan))
-	if err != nil {
+	// The PATCH answer is not used: a publish below can move the status on, so
+	// reconcileActive reads the workflow afresh.
+	if _, err := r.client.UpdateWorkflow(ctx, id, workflowUpdateInput(plan)); err != nil {
 		resp.Diagnostics.AddError("Error updating workflow", err.Error())
 		return
 	}
@@ -345,7 +374,7 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		}
 	}
 
-	workflow, d = r.reconcileActive(ctx, id, plan.Active.ValueBool())
+	workflow, d := r.reconcileActive(ctx, id, plan.Active.ValueBool())
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return

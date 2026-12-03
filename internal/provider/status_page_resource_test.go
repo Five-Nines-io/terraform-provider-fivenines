@@ -48,6 +48,11 @@ func TestAccStatusPage_lifecycle(t *testing.T) {
 					resource.TestCheckResourceAttr("fivenines_status_page.test", "theme_variant", "system"),
 					resource.TestCheckResourceAttrSet("fivenines_status_page.test", "slug"),
 					resource.TestCheckNoResourceAttr("fivenines_status_page.test", "items"),
+					// No domain configured: the toggle resolves to the server's
+					// default (#56), and the page's badges follow the page.
+					resource.TestCheckResourceAttr("fivenines_status_page.test", "custom_domain_enabled", "false"),
+					resource.TestCheckResourceAttr("fivenines_status_page.test", "badge_visibility", "follow_page"),
+					resource.TestCheckNoResourceAttr("fivenines_status_page.test", "custom_domain_verification.txt_record.value"),
 				),
 			},
 			{

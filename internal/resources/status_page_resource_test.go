@@ -564,6 +564,9 @@ func baseStatusPageModel() statusPageModel {
 		Uptime:                      types.BoolNull(),
 		CustomDomain:                types.StringNull(),
 		CustomDomainEnabled:         types.BoolNull(),
+		CustomDomainStatus:          types.StringNull(),
+		CustomDomainVerification:    types.ObjectNull(statusPageCustomDomainVerificationAttrTypes),
+		BadgeVisibility:             types.StringNull(),
 		CustomFooter:                types.StringNull(),
 		CustomFooterEnabled:         types.BoolNull(),
 		IncidentsHistoryEnabled:     types.BoolNull(),
@@ -779,9 +782,14 @@ func TestDescriptionsArePresent(t *testing.T) {
 	ctx := context.Background()
 
 	descriptions := map[string][2]string{
-		"UniqueStrings":       {UniqueStrings().Description(ctx), UniqueStrings().MarkdownDescription(ctx)},
-		"Base64PNG":           {Base64PNG(maxLogoBytes).Description(ctx), Base64PNG(maxLogoBytes).MarkdownDescription(ctx)},
-		"PreserveForSameItem": {PreserveForSameItem().Description(ctx), PreserveForSameItem().MarkdownDescription(ctx)},
+		"UniqueStrings":         {UniqueStrings().Description(ctx), UniqueStrings().MarkdownDescription(ctx)},
+		"Base64PNG":             {Base64PNG(maxLogoBytes).Description(ctx), Base64PNG(maxLogoBytes).MarkdownDescription(ctx)},
+		"PreserveForSameItem":   {PreserveForSameItem().Description(ctx), PreserveForSameItem().MarkdownDescription(ctx)},
+		"CanonicalCustomDomain": {CanonicalCustomDomain().Description(ctx), CanonicalCustomDomain().MarkdownDescription(ctx)},
+		"CustomDomainEnabledFollowsDomain": {CustomDomainEnabledFollowsDomain().Description(ctx),
+			CustomDomainEnabledFollowsDomain().MarkdownDescription(ctx)},
+		"CustomDomainStateFollowsDomain": {CustomDomainStateFollowsDomain().Description(ctx),
+			CustomDomainStateFollowsDomain().MarkdownDescription(ctx)},
 	}
 
 	for name, pair := range descriptions {

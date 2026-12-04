@@ -1999,6 +1999,76 @@ func TestClient_CreateIntegration_Pagerduty(t *testing.T) {
 	}
 }
 
+// Mattermost sends the channel's name and its incoming webhook URL, and nothing
+// else: no secret, no routing key. The channel comes back verified, since the
+// server created it only after Mattermost accepted the connect message.
+func TestClient_CreateIntegration_Mattermost(t *testing.T) {
+	const hookURL = "https://chat.example.com/hooks/abcdefghij0123456789klmnop"
+	var gotBody map[string]map[string]interface{}
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/integrations" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		json.NewDecoder(r.Body).Decode(&gotBody)
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"integration": map[string]interface{}{
+				"id": 9, "type": "MattermostIntegration", "name": "#ops-alerts",
+				"provider": "Mattermost", "enabled": true, "verified": true,
+			},
+		})
+	})
+
+	result, err := c.CreateIntegration(context.Background(), CreateIntegrationInput{
+		Type: "mattermost",
+		Name: "#ops-alerts",
+		URL:  hookURL,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := map[string]interface{}{"type": "mattermost", "name": "#ops-alerts", "url": hookURL}
+	if len(gotBody["integration"]) != len(want) {
+		t.Errorf("expected exactly %v, got %v", want, gotBody["integration"])
+	}
+	for k, v := range want {
+		if gotBody["integration"][k] != v {
+			t.Errorf("%s: expected %v, got %v", k, v, gotBody["integration"][k])
+		}
+	}
+	if result.Webhook != nil {
+		t.Error("expected no webhook block for mattermost")
+	}
+	if result.Integration == nil || result.Integration.Type != "MattermostIntegration" || !result.Integration.Verified {
+		t.Errorf("expected a verified MattermostIntegration, got %+v", result.Integration)
+	}
+}
+
+// A Mattermost server that does not answer is a 502, and the client must not
+// retry it: each attempt would post another connect message to the channel.
+func TestClient_CreateIntegration_Mattermost502IsNotRetried(t *testing.T) {
+	calls := 0
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusBadGateway)
+		json.NewEncoder(w).Encode(map[string]interface{}{"error": "Could not reach chat.example.com: connection refused."})
+	})
+
+	_, err := c.CreateIntegration(context.Background(), CreateIntegrationInput{
+		Type: "mattermost", Name: "Ops", URL: "https://chat.example.com/hooks/abcdefghij0123456789klmnop",
+	})
+	apiErr, ok := err.(*APIError)
+	if !ok {
+		t.Fatalf("expected *APIError, got %T", err)
+	}
+	if apiErr.StatusCode != http.StatusBadGateway || !strings.Contains(apiErr.Error(), "Could not reach chat.example.com") {
+		t.Errorf("expected the 502 and the server's words, got %v", apiErr)
+	}
+	if calls != 1 {
+		t.Errorf("expected exactly one POST, got %d", calls)
+	}
+}
+
 func TestClient_CreateIntegration_Email202(t *testing.T) {
 	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)

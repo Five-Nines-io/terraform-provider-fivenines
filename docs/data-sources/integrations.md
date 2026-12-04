@@ -41,7 +41,7 @@ output "deliverable_slack_channels" {
 - `enabled` (Boolean) Only channels with this enabled flag. Pair it with `verified` on the rows: a workflow notification node refuses to deliver to an unverified channel even when it is enabled.
 - `order` (String) Sort column: `created_at`, `updated_at`, `name` or `type`. Defaults to `created_at`. Channels whose `name` column was never set sort together at one end.
 - `q` (String) Case-insensitive substring match on the channel's `name` column. A channel that was never given a name is not matched — the name returned for one is the channel's own identifier, which is not searchable.
-- `type` (String) Only channels of this type. This is the backing class name the `type` field returns, not the short key used to create one: send `SlackIntegration`, not `slack`. One of `SlackIntegration`, `TelegramIntegration`, `DiscordIntegration`, `TeamsIntegration`, `EmailIntegration`, `WebhookIntegration`, `PushoverIntegration`, `PagerdutyIntegration`.
+- `type` (String) Only channels of this type. This is the backing class name the `type` field returns, not the short key used to create one: send `SlackIntegration`, not `slack`. One of `SlackIntegration`, `TelegramIntegration`, `DiscordIntegration`, `TeamsIntegration`, `EmailIntegration`, `WebhookIntegration`, `PushoverIntegration`, `PagerdutyIntegration`, `MattermostIntegration`.
 - `updated_since` (String) Only channels whose `updated_at` is at or after this ISO 8601 timestamp (inclusive).
 
 ### Read-Only

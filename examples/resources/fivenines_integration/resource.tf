@@ -28,6 +28,7 @@ output "webhook_verification_token" {
 # workflow notification nodes refuse to deliver to an unverified webhook.
 resource "fivenines_integration" "verified_webhook" {
   type           = "webhook"
+  name           = "Verified hook"
   url            = "https://example.com/hooks/fivenines-verified"
   verify_webhook = true
 }
@@ -48,13 +49,23 @@ resource "fivenines_integration" "pushover" {
   app_token = var.pushover_app_token
 }
 
+# Mattermost: the channel's incoming webhook URL (Integrations > Incoming
+# Webhooks in Mattermost) and a name, since the URL does not say which channel
+# it posts to. Applying this posts a short "connected" message to the channel,
+# and only a URL Mattermost accepts creates it. The URL is the credential, so
+# keep it in a sensitive variable.
+resource "fivenines_integration" "mattermost" {
+  type = "mattermost"
+  name = "#ops-alerts"
+  url  = var.mattermost_webhook_url
+}
+
 # Slack, Discord, Teams, Telegram and email cannot be created over the API.
-# Connect them from Settings > Integrations, then look them up by name.
-data "fivenines_integrations" "all" {}
+# Connect them from Settings > Integrations, then look them up by type.
+data "fivenines_integrations" "slack" {
+  type = "SlackIntegration"
+}
 
 locals {
-  slack_id = one([
-    for i in data.fivenines_integrations.all.integrations :
-    i.id if i.provider == "slack"
-  ])
+  slack_id = one(data.fivenines_integrations.slack.integrations[*].id)
 }

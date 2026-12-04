@@ -206,6 +206,10 @@
   format check re-creates the original bug
 - Fix: a value-free `NotBlank()` in the `NoControlCharacters` style, applied to
   every Sensitive attribute in the provider
+- The class is wider than Sensitive attributes: #66 fixed a diagnostic on the
+  non-sensitive `fivenines_integration.name` that quoted the value, which leaked a
+  webhook URL when the name was built from a sensitive variable. A diagnostic
+  should name the problem, not the value, whichever attribute it guards
 - Found by: /ship security specialist, 2026-09-04
 
 ### ~~`custom_body = ""` can never converge~~

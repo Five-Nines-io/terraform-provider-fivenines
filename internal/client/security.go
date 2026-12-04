@@ -55,6 +55,11 @@ type Vulnerability struct {
 	RequiresSubscription bool    `json:"requires_subscription"`
 	Vendor               *string `json:"vendor"`
 	VendorNote           *string `json:"vendor_note"`
+	// VendorReleaseEOL is true when the vendor has retired the release
+	// entirely, so FixState and VendorNote are its FINAL word: a not_affected
+	// there is accurate about a release that will never be fixed, not a live
+	// all-clear.
+	VendorReleaseEOL *bool `json:"vendor_release_eol"`
 	// DetectedAt is when the scan that WROTE this row ran, not when the CVE was
 	// published and not a durable "first seen".
 	DetectedAt *string `json:"detected_at"`
@@ -169,6 +174,17 @@ type DockerImage struct {
 	// RunningHostCount is the blast radius: instances currently running a
 	// container off this image. Only the org-wide shapes carry it.
 	RunningHostCount *int64 `json:"running_host_count"`
+	// RunningHosts names those instances. Only the single-image findings
+	// endpoint carries it, and it is CAPPED: RunningHostsTruncated says when it
+	// is a sample, and RunningHostCount stays the true total. Nil elsewhere.
+	RunningHosts          []DockerImageHost `json:"running_hosts"`
+	RunningHostsTruncated *bool             `json:"running_hosts_truncated"`
+}
+
+// DockerImageHost is one instance running a container off an image.
+type DockerImageHost struct {
+	ID   string `json:"id"` // UUID
+	Name string `json:"name"`
 }
 
 // DockerImagePosture counts images per scan state across the WHOLE

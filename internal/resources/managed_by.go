@@ -33,27 +33,48 @@ func managedByAttribute() schema.StringAttribute {
 	}
 }
 
-// managedByNotKept is the error for a write that sent managed_by = "terraform"
-// and read back anything else, where `got` is the mark the server answered
-// after the write. Without it the plan's "terraform" meets the server's null
-// and Terraform aborts with an opaque "Provider produced inconsistent result
-// after apply", on every apply, since each refresh plans the marking again.
-// Two causes reach it: an API that predates the field (Rails `permit` drops an
-// unknown key without a word), or another client clearing the mark between the
-// write and the read. `subject` names the alert ("Workflow 42").
+// managedByNotKept is the error for an update that sent managed_by =
+// "terraform" and read back anything else, where `got` is the mark the server
+// answered after the write. Without it the plan's "terraform" meets the
+// server's null and Terraform aborts with an opaque "Provider produced
+// inconsistent result after apply", on every apply, since each refresh plans
+// the marking again. Two causes reach it: an API that predates the field (Rails
+// `permit` drops an unknown key without a word), or another client clearing
+// the mark between the write and the read. `subject` names the alert
+// ("Workflow 42"). A create warns instead (managedByNotKeptOnCreate).
 func managedByNotKept(subject string, got *string) diag.Diagnostics {
 	var diags diag.Diagnostics
+	if detail, kept := managedByReadBack(subject, got); !kept {
+		diags.AddAttributeError(path.Root("managed_by"), "Managed-by mark not kept",
+			detail+" Apply again once the API keeps it.")
+	}
+	return diags
+}
+
+// managedByNotKeptOnCreate is the create-side counterpart, a warning: an error
+// on create taints the resource, and a taint over a label would archive and
+// recreate a working alert at every apply against an API that drops the field.
+// The caller records the planned mark instead, so the next refresh reads the
+// server's answer and the marking update reports managedByNotKept in place.
+func managedByNotKeptOnCreate(subject string, got *string) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if detail, kept := managedByReadBack(subject, got); !kept {
+		diags.AddAttributeWarning(path.Root("managed_by"), "Managed-by mark not kept",
+			detail+" The alert is kept as created; the next plan shows the marking update again.")
+	}
+	return diags
+}
+
+func managedByReadBack(subject string, got *string) (string, bool) {
 	if got != nil && *got == client.ManagedByTerraform {
-		return diags
+		return "", true
 	}
 	readBack := "null"
 	if got != nil {
 		readBack = fmt.Sprintf("%q", *got)
 	}
-	diags.AddAttributeError(path.Root("managed_by"), "Managed-by mark not kept",
-		fmt.Sprintf("%s was written with managed_by = %q, but the API read it back as %s. "+
-			"Either the API predates the managed_by field (FiveNines server #1607, 2026-11-12: "+
-			"check FIVENINES_BASE_URL), or another API client cleared the mark during this apply. "+
-			"Apply again once the API keeps it.", subject, client.ManagedByTerraform, readBack))
-	return diags
+	return fmt.Sprintf("%s was written with managed_by = %q, but the API read it back as %s. "+
+		"Either the API predates the managed_by field (FiveNines server #1607, 2026-11-12: "+
+		"check FIVENINES_BASE_URL), or another API client cleared the mark during this apply.",
+		subject, client.ManagedByTerraform, readBack), false
 }

@@ -2,6 +2,8 @@ package provider_test
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -106,6 +108,40 @@ func TestWorkflowPlan_AnUnmarkedWorkflowIsMarkedOnce(t *testing.T) {
 			PlanOnly: true,
 		}},
 	})
+}
+
+// An API that drops managed_by (older than the field) must neither taint a
+// working workflow nor end in core's opaque "inconsistent result after apply":
+// the create warns and keeps the workflow, the refresh reads the null, and the
+// marking update fails with the provider's error naming the cause, in place.
+func TestWorkflowPlan_AMarkTheAPIDropsIsAClearErrorNotAReplacement(t *testing.T) {
+	fake := &workflowLifecycleFake{dropsManagedBy: true}
+	planTest(t, fake.serve)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{{
+			Config: workflowLifecycleConfig(lifecycleGraph, ""),
+			Check:  resource.TestCheckResourceAttr(workflowAddr, "managed_by", "terraform"),
+			// The refresh reads the server's null and plans the marking again.
+			ExpectNonEmptyPlan: true,
+		}, {
+			Config:      workflowLifecycleConfig(lifecycleGraph, ""),
+			ExpectError: regexp.MustCompile(`Managed-by mark not kept`),
+		}, {
+			// Still the one workflow: the error replaced nothing.
+			Config:             workflowLifecycleConfig(lifecycleGraph, ""),
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: true,
+		}},
+	})
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	// The closing destroy archives the one workflow; any earlier delete, or a
+	// second create, is a replacement.
+	if fake.creates != 1 || slices.Index(fake.actions, "delete") != len(fake.actions)-1 {
+		t.Errorf("creates %d, actions %v: the dropped mark replaced the workflow", fake.creates, fake.actions)
+	}
 }
 
 // DELETE archives a workflow and GET keeps answering 200 for it, so a workflow

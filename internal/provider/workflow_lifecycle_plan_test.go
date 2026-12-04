@@ -34,6 +34,10 @@ type workflowLifecycleFake struct {
 	updatedAt string
 	// writes holds the `workflow` object of every POST and PATCH.
 	writes []map[string]any
+	// dropsManagedBy models an API older than the field: Rails `permit`
+	// drops the key without a word, so the mark is never stored.
+	dropsManagedBy bool
+	creates        int
 }
 
 // write applies a POST or PATCH body the way the server's workflow_params
@@ -44,7 +48,7 @@ func (f *workflowLifecycleFake) write(r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	f.writes = append(f.writes, body.Workflow)
-	if v, sent := body.Workflow["managed_by"]; sent && v != f.managedBy {
+	if v, sent := body.Workflow["managed_by"]; sent && !f.dropsManagedBy && v != f.managedBy {
 		f.managedBy = v
 		f.updatedAt = "2026-02-01T00:00:00Z"
 	}
@@ -79,6 +83,7 @@ func (f *workflowLifecycleFake) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "":
 		f.status = "draft"
 		f.managedBy = nil
+		f.creates++
 		f.write(r)
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})

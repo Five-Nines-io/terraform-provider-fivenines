@@ -267,9 +267,9 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		keepCreatedWorkflow(ctx, workflow, &plan, resp, d)
 		return
 	}
-	if d := managedByNotKept(fmt.Sprintf("Workflow %d", workflow.ID), workflow.ManagedBy); d.HasError() {
-		keepCreatedWorkflow(ctx, workflow, &plan, resp, d)
-		return
+	if d := managedByNotKeptOnCreate(fmt.Sprintf("Workflow %d", workflow.ID), workflow.ManagedBy); d.WarningsCount() > 0 {
+		resp.Diagnostics.Append(d...)
+		plan.ManagedBy = types.StringValue(client.ManagedByTerraform)
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }

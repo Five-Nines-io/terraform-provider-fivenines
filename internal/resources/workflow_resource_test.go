@@ -1668,9 +1668,11 @@ func TestWorkflowUpdate_ReportsAMarkTheServerDidNotKeep(t *testing.T) {
 	}
 }
 
-// On create the same error keeps the workflow in state, tainted, as every
-// other failure after the workflow exists does (keepCreatedWorkflow).
-func TestWorkflowCreate_ReportsAMarkTheServerDidNotKeep(t *testing.T) {
+// On create the same cause is a warning, not an error: an error taints, and a
+// taint over a label would archive and recreate a working workflow at every
+// apply against such an API. State records the planned mark; the next refresh
+// reads the server's null and the marking update reports the error in place.
+func TestWorkflowCreate_WarnsOnAMarkTheServerDidNotKeep(t *testing.T) {
 	ctx := context.Background()
 	s := workflowSchema(t)
 	objType := s.Type().TerraformType(ctx)
@@ -1694,12 +1696,15 @@ func TestWorkflowCreate_ReportsAMarkTheServerDidNotKeep(t *testing.T) {
 		Config: tfsdk.Config{Schema: s, Raw: plan},
 	}, resp)
 
-	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Summary(), "Managed-by mark not kept") {
-		t.Fatalf("expected the managed-by error, got %v", resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("a label must not fail (and taint) the create: %v", resp.Diagnostics.Errors())
+	}
+	if len(resp.Diagnostics.Warnings()) != 1 || resp.Diagnostics.Warnings()[0].Summary() != "Managed-by mark not kept" {
+		t.Fatalf("expected the managed-by warning, got %v", resp.Diagnostics)
 	}
 	var got workflowModel
 	resp.State.Get(ctx, &got)
-	if got.ID.ValueInt64() != 42 {
-		t.Error("the created workflow must stay in state (tainted), or Terraform loses track of it")
+	if got.ID.ValueInt64() != 42 || got.ManagedBy.ValueString() != "terraform" {
+		t.Errorf("state must record the workflow with the planned mark, got id %s managed_by %s", got.ID, got.ManagedBy)
 	}
 }

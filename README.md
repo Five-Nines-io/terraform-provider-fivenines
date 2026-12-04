@@ -520,7 +520,7 @@ the plan. Delete the line, and write membership with `service_ids` (or with
 `custom_domain_enabled` no longer defaults to `false`, so an apply no longer
 turns a custom domain off. Left unset, it keeps the stored value, and turns on
 when a domain is first configured. One case does not fix itself: a status page
-created by v0.27.0 or earlier, whose stored `custom_domain_enabled` stayed off,
+created by v0.27.1 or earlier, whose stored `custom_domain_enabled` stayed off,
 keeps it off and its domain is not served. Set `custom_domain_enabled = true` on
 that page to serve the domain.
 

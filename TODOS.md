@@ -340,7 +340,7 @@
 
 ### `q` is spelled two ways in the published schema
 - `query` in `fivenines_uptime_monitors`, `fivenines_host_groups`,
-  `fivenines_ceph_clusters`, `fivenines_proxmox_clusters`,
+  `fivenines_services`, `fivenines_ceph_clusters`, `fivenines_proxmox_clusters`,
   `fivenines_status_page_subscribers` and `fivenines_tasks`; bare `q` in
   `fivenines_incidents`, `fivenines_integrations`,
   `fivenines_organization_docker_images` and `fivenines_vulnerabilities`

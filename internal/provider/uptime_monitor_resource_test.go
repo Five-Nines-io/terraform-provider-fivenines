@@ -437,7 +437,7 @@ resource "fivenines_uptime_monitor" "test" {
 	dns := func(name, ip string) string {
 		return fmt.Sprintf(providerConfig+`
 resource "fivenines_uptime_monitor" "test" {
-  name            = %[1]q
+  name                 = %[1]q
   protocol             = "dns"
   hostname             = "example.com"
   dns_record_type      = "A"

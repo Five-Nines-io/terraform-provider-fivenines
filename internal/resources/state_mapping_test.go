@@ -672,7 +672,7 @@ func TestCSVOrKeep(t *testing.T) {
 
 // A write-only credential follows the API's only readable signal about it:
 // kept exactly while `_set` reports it stored, cleared when it does not —
-// that null is what turns a dashboard-cleared (or server-refused) secret
+// that null is what turns a secret the server no longer holds (or refused)
 // into a visible diff instead of a permanent silent "No changes".
 func TestStoredSecret(t *testing.T) {
 	if got := storedSecret(types.StringValue("s3cret"), true); got.ValueString() != "s3cret" {

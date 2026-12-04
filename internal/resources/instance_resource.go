@@ -3,6 +3,7 @@ package resources
 import (
 	"context"
 	"regexp"
+	"strings"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
@@ -232,12 +233,24 @@ func settingPort(description string) schema.Int64Attribute {
 // instanceSecret is one of the eleven write-only credentials. The API never
 // returns the value — the paired `<name>_set` attribute reports whether one is
 // stored — so the configured value stays in state as written.
-func instanceSecret(description string) schema.StringAttribute {
+//
+// A settings write never clears a stored one: HostSettingsParams.scrub! (the
+// API and the dashboard form) and the setup wizard's own loop
+// (lib/wizard/agent.rb) both drop a blank or null value for every key of
+// Host::BLANK_MEANS_KEEP_SECRET_PARAM_KEYS, and no collector toggle's reset
+// touches a credential. The exception is MongoDB's "Enable MongoDB on the
+// other members" copy (the mongodb_password note), and a vLLM or SGLang value
+// that the server's strip leaves blank (inferenceAuthStripNote), which notBlankValidator
+// (unicode.IsSpace) does not refuse yet. `notes` adds what is true of one
+// credential only.
+func instanceSecret(description string, notes ...string) schema.StringAttribute {
 	return schema.StringAttribute{
 		Description: description + " Write-only: the API never returns it; the paired `_set` attribute " +
 			"reports whether one is stored. Setting it rotates the stored value; dropping it from the " +
 			"configuration leaves that value alone rather than wiping a credential Terraform cannot " +
-			"read back. Clear one from the dashboard.",
+			"read back. A stored value can be replaced but not cleared: the API and the dashboard both " +
+			"read an empty or null value as \"keep the stored one\". Turning the collector off stops " +
+			"sending it to the agent, but the server keeps it stored." + strings.Join(notes, ""),
 		Optional:  true,
 		Sensitive: true,
 		Validators: []validator.String{
@@ -252,6 +265,16 @@ func instanceSecret(description string) schema.StringAttribute {
 		},
 	}
 }
+
+// inferenceAuthStripNote is the vLLM and SGLang exception to "replaced but not
+// cleared": the server strips these two values (Host `normalizes ... strip`)
+// after the blank scrub has let them through, and Ruby's strip also removes
+// NUL, which `blank?` does not count as blank.
+const inferenceAuthStripNote = " The one exception: the server strips leading and trailing NUL characters " +
+	"and ASCII whitespace from this value after its blank check, so a value that strip leaves blank " +
+	"(`\"\\u0000\"`, for one) reads as none afterwards, clearing the credential. This provider does not " +
+	"refuse such a value yet: the apply then fails with an inconsistent result, and a failed create " +
+	"leaves the instance tainted, so the next apply replaces it. Never set one."
 
 func secretPresence(description string) schema.BoolAttribute {
 	return schema.BoolAttribute{Description: description, Computed: true}
@@ -461,7 +484,13 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"mongodb_username": settingStringClearable("MongoDB user (it needs the `clusterMonitor` role on " +
 				"`admin`; `read` on `local` adds the oplog window). A username without a stored password is " +
 				"refused by the API, except under `MONGODB-X509`."),
-			"mongodb_password":       instanceSecret("MongoDB password."),
+			"mongodb_password": instanceSecret("MongoDB password.",
+				" The one exception is the dashboard's \"Enable MongoDB on the other members\" action, on a "+
+					"replica set's page: it copies the source member's MongoDB settings, password included, "+
+					"onto instances whose MongoDB monitoring is off, replacing the stored password, or "+
+					"clearing it when that member stores none. Terraform does not see a replacement, and a "+
+					"clearing shows as a diff: either way, the next apply that updates the instance sends "+
+					"the configured password again."),
 			"mongodb_auth_source":    mongodbAuthSource(),
 			"mongodb_auth_mechanism": mongodbAuthMechanism(),
 			"mongodb_tls":            settingBool("Whether the agent connects to MongoDB over TLS. Required by `MONGODB-X509`."),
@@ -505,12 +534,12 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"vllm_enabled":             settingBool("Whether vLLM monitoring is enabled."),
 			"vllm_metrics_url":         settingStringTrimmed("Full metrics URL, not a base — vLLM moves the path with `--root-path`."),
 			"vllm_auth_header_name":    settingStringTrimmed("Name of the auth header sent to vLLM."),
-			"vllm_auth_header_value":   instanceSecret("Value of the auth header sent to vLLM."),
+			"vllm_auth_header_value":   instanceSecret("Value of the auth header sent to vLLM.", inferenceAuthStripNote),
 			"vllm_verify_ssl":          settingBool("Whether to verify vLLM's TLS certificate."),
 			"sglang_enabled":           settingBool("Whether SGLang monitoring is enabled."),
 			"sglang_metrics_url":       settingStringTrimmed("Full metrics URL of the SGLang server."),
 			"sglang_auth_header_name":  settingStringTrimmed("Name of the auth header sent to SGLang."),
-			"sglang_auth_header_value": instanceSecret("Value of the auth header sent to SGLang."),
+			"sglang_auth_header_value": instanceSecret("Value of the auth header sent to SGLang.", inferenceAuthStripNote),
 			"sglang_verify_ssl":        settingBool("Whether to verify SGLang's TLS certificate."),
 
 			// VPN / host-level collectors

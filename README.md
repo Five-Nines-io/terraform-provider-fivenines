@@ -785,10 +785,17 @@ An instance imports its whole monitoring configuration, but not its eleven colle
 credentials: `redis_password`, `postgresql_password`, `mysql_password`,
 `mongodb_password`, `rabbitmq_password`, `haproxy_password`, `proxmox_token_secret`,
 `tsdb_auth_header_value`, `tsdb_basic_auth_password`, `vllm_auth_header_value` and
-`sglang_auth_header_value` are write-only on exactly those terms, each paired with a
-`<name>_set` boolean reporting whether the server holds one. Collector settings you
-do not put in the configuration keep their server-side values, so adopting an
-instance does not flatten choices made in the dashboard.
+`sglang_auth_header_value` are write-only and preserve on omission too, each paired
+with a `<name>_set` boolean reporting whether the server holds one. Unlike the MQTT
+credentials, sending null does not clear one: the API reads an empty or null value as
+"keep the stored one", as the dashboard does, so a stored collector credential can be
+replaced but not cleared (the exceptions are the dashboard's "Enable MongoDB on the
+other members", described under `mongodb_password`, and a `vllm_auth_header_value` or
+`sglang_auth_header_value` that the server's strip leaves blank, such as `"\u0000"`,
+which fails the apply and must never be set: see each attribute). Turning a collector
+off stops sending its credential to the agent, but the server keeps it stored.
+Collector settings you do not put in the configuration keep their server-side values,
+so adopting an instance does not flatten choices made in the dashboard.
 
 ## Development
 

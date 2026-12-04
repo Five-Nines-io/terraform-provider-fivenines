@@ -23,7 +23,9 @@ resource "fivenines_instance" "db_server" {
 
   # Write-only: the API never returns a credential, so `postgresql_password_set`
   # is what reports that one is stored. Dropping this attribute later leaves the
-  # stored value alone — clear one from the dashboard.
+  # stored value alone, and neither Terraform nor the dashboard can clear it: set
+  # a new value to replace it. Turning postgresql_enabled off stops sending it to
+  # the agent, but the server keeps it stored.
   postgresql_password = var.postgresql_monitoring_password
 }
 

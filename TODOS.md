@@ -24,7 +24,7 @@
     secret is `,omitempty`, so omission preserves — see the three SNMP credentials);
     #7 adds the ten `_set` booleans, following `fivenines_mqtt_broker` (#18). Beyond
     that pairing, `storedSecret` clears a credential from state when its `_set` reads
-    false, so a secret cleared in the dashboard plans a re-send instead of reporting
+    false, so a secret the server no longer holds plans a re-send instead of reporting
     "No changes" forever — the reconciliation the `_set` contract exists for. The
     validators reject a blank (Rails `blank?` semantics, Unicode included), since
     blank-means-keep would otherwise record a credential the server discarded

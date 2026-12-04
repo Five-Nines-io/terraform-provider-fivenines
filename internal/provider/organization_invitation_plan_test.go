@@ -17,11 +17,13 @@ import (
 
 // expires_in_hours (server #2530) is the invitation link's lifetime. It is
 // Optional + Computed: unset, the server uses 168 and an existing
-// configuration plans nothing; set, a new value sends a new invitation, the
-// way a new address does. These cases run against a fake that keeps the
-// server's rules: POST is an upsert keyed on the address, 168 when the field is
-// absent, and the field is echoed on every read. Never against production: an
-// invitation emails a real address.
+// configuration plans nothing; set, a new value re-sends the pending invitation
+// IN PLACE, the way a new role does (not a replace: a replace would revoke the
+// live link first, then often hit the per-recipient send budget). These cases
+// run against a fake that keeps the server's rules: POST is an upsert keyed on
+// the address, 168 when the field is absent, a refused POST writes nothing, and
+// the field is echoed on every read. Never against production: an invitation
+// emails a real address.
 
 type invitationFake struct {
 	mu sync.Mutex
@@ -35,6 +37,10 @@ type invitationFake struct {
 	omitExpires bool
 	// accepted moves every invitation to the member roster.
 	accepted atomic.Bool
+	// refuse answers every POST with the send budget's 429 and writes nothing.
+	refuse atomic.Bool
+	// deletes counts revokes.
+	deletes atomic.Int32
 }
 
 func newInvitationFake() *invitationFake {
@@ -86,6 +92,11 @@ func (f *invitationFake) handle(w http.ResponseWriter, r *http.Request) {
 			"meta":    map[string]int{"current_page": 1, "total_pages": 1, "total_count": len(members), "per_page": 100},
 		})
 
+	case r.Method == http.MethodPost && f.refuse.Load():
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+		json.NewEncoder(w).Encode(map[string]string{"error": "Too many invitations to this address today."})
+
 	case r.Method == http.MethodPost:
 		var body struct {
 			Invitation map[string]interface{} `json:"invitation"`
@@ -115,6 +126,7 @@ func (f *invitationFake) handle(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]interface{}{"invitation": f.render(row)})
 
 	case r.Method == http.MethodDelete:
+		f.deletes.Add(1)
 		for email, row := range f.rows {
 			if strings.HasSuffix(r.URL.Path, fmt.Sprintf("/%d", row["id"])) {
 				delete(f.rows, email)
@@ -175,12 +187,12 @@ func TestOrganizationInvitationPlan_ExpiresInHoursDefaultsServerSide(t *testing.
 	})
 }
 
-// Set, the value is sent and kept; a new value sends a new invitation (a
-// replacement, as for a new address); and removing it from the configuration
-// afterwards plans nothing. A role change after that re-sends with the lifetime
-// the invitation already has, because the upsert would otherwise reset it to
+// Set, the value is sent and kept; a new value re-sends the same invitation in
+// place (same id, no revoke); and removing it from the configuration afterwards
+// plans nothing. A role change after that re-sends with the lifetime the
+// invitation already has (24), because the upsert would otherwise reset it to
 // 168.
-func TestOrganizationInvitationPlan_ExpiresInHoursIsSentAndReplaces(t *testing.T) {
+func TestOrganizationInvitationPlan_ExpiresInHoursIsSentAndUpdatesInPlace(t *testing.T) {
 	fake := newInvitationFake()
 	planTest(t, fake.handle)
 
@@ -204,10 +216,22 @@ func TestOrganizationInvitationPlan_ExpiresInHoursIsSentAndReplaces(t *testing.T
 				Config: invitationConfig("  expires_in_hours = 24\n"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(invitationAddr, plancheck.ResourceActionDestroyBeforeCreate),
+						plancheck.ExpectResourceAction(invitationAddr, plancheck.ResourceActionUpdate),
 					},
 				},
-				Check: resource.TestCheckResourceAttr(invitationAddr, "expires_in_hours", "24"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(invitationAddr, "expires_in_hours", "24"),
+					resource.TestCheckResourceAttr(invitationAddr, "id", "12"),
+					func(*terraform.State) error {
+						if got := fake.lastPost()["expires_in_hours"]; got != float64(24) {
+							return fmt.Errorf("expected expires_in_hours 24 on the re-send, got %v", got)
+						}
+						if n := fake.deletes.Load(); n != 0 {
+							return fmt.Errorf("a new lifetime must re-send in place, not revoke: got %d DELETE(s)", n)
+						}
+						return nil
+					},
+				),
 			},
 			// Unset now: the 24 the invitation was sent with stays, and no plan.
 			{Config: invitationConfig(""), PlanOnly: true},
@@ -296,6 +320,50 @@ func TestOrganizationInvitationPlan_ExpiresInHoursOnAcceptedInvitationIsRefused(
 				ExpectError: regexp.MustCompile(`(?s)already been accepted.*new\s+link\s+lifetime`),
 			},
 			{Config: invitationConfig(""), PlanOnly: true},
+		},
+	})
+}
+
+// The send budget refuses the re-send (429): the upsert writes nothing, so the
+// invitation already sent keeps its link and its lifetime, the apply fails, and
+// the state still records the invitation as it is. A replace would have revoked
+// the live link before the refused POST.
+func TestOrganizationInvitationPlan_RefusedResendKeepsTheInvitation(t *testing.T) {
+	fake := newInvitationFake()
+	planTest(t, fake.handle)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: invitationConfig("  expires_in_hours = 72\n")},
+			{
+				PreConfig:   func() { fake.refuse.Store(true) },
+				Config:      invitationConfig("  expires_in_hours = 24\n"),
+				ExpectError: regexp.MustCompile(`Error updating organization invitation`),
+			},
+			// The budget frees up: state and API still hold the 72-hour
+			// invitation, so going back to 72 plans nothing.
+			{
+				PreConfig: func() { fake.refuse.Store(false) },
+				Config:    invitationConfig("  expires_in_hours = 72\n"),
+				PlanOnly:  true,
+			},
+			{
+				Config: invitationConfig("  expires_in_hours = 72\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(invitationAddr, "id", "12"),
+					resource.TestCheckResourceAttr(invitationAddr, "expires_in_hours", "72"),
+					func(*terraform.State) error {
+						if n := fake.deletes.Load(); n != 0 {
+							return fmt.Errorf("a refused re-send must not revoke the invitation: got %d DELETE(s)", n)
+						}
+						if n := fake.postCount(); n != 1 {
+							return fmt.Errorf("expected only the original send to have landed, got %d POST(s)", n)
+						}
+						return nil
+					},
+				),
+			},
 		},
 	})
 }

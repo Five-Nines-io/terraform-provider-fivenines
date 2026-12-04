@@ -5,7 +5,7 @@ resource "fivenines_organization_invitation" "new_hire" {
 }
 
 # The link lasts 7 days unless expires_in_hours says otherwise (1 to 336 hours).
-# Changing it sends a new invitation.
+# Changing it re-sends this invitation in place, with a new link of that lifetime.
 resource "fivenines_organization_invitation" "new_admin" {
   email            = "lead@acme.com"
   role             = "admin"

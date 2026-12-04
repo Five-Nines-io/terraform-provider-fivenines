@@ -29,7 +29,7 @@ resource "fivenines_organization_invitation" "new_hire" {
 }
 
 # The link lasts 7 days unless expires_in_hours says otherwise (1 to 336 hours).
-# Changing it sends a new invitation.
+# Changing it re-sends this invitation in place, with a new link of that lifetime.
 resource "fivenines_organization_invitation" "new_admin" {
   email            = "lead@acme.com"
   role             = "admin"
@@ -74,7 +74,7 @@ resource "fivenines_organization_invitation" "batch" {
 
 ### Optional
 
-- `expires_in_hours` (Number) How long the invitation link lasts, in whole hours, from 1 to 336 (14 days). The API uses 168 (7 days) when this is unset, and that is what an invitation reads when it was sent without one. Changing it sends a new invitation, the way changing `email` does: the lifetime is fixed when the link is sent. Leaving it unset never plans a change, whatever the invitation was sent with.
+- `expires_in_hours` (Number) How long the invitation link lasts, in whole hours, from 1 to 336 (14 days). The API uses 168 (7 days) when this is unset, and that is what an invitation reads when it was sent without one. Changing it re-sends the pending invitation in place with a new link of that lifetime (a new email, and the old link stops working), the way changing `role` does; if the API refuses the re-send, the invitation already sent stays as it was. Leaving it unset never plans a change, whatever the invitation was sent with, and a role change keeps the lifetime the invitation has. An accepted invitation cannot take a new lifetime.
 - `role` (String) Role to grant on acceptance: `admin` or `member`. Ownership cannot be invited.
 
 ### Read-Only

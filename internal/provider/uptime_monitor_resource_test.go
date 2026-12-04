@@ -490,3 +490,38 @@ func checkRegionOrder(s *terraform.State, addr string, descending bool) error {
 	}
 	return nil
 }
+
+// #92 against the live provider: probe_region_ids = [] and a repeated region
+// are refused at plan time. Plan-only, so nothing is created; the plan tests
+// cover the create and the update against the fake.
+func TestAccUptimeMonitor_refusesEmptyAndRepeatedRegions(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-monitor")
+	config := func(regions string) string {
+		return fmt.Sprintf(providerConfig+`
+resource "fivenines_uptime_monitor" "test" {
+  name               = %[1]q
+  protocol           = "https"
+  url                = "https://example.com/health"
+  probe_region_ids   = %[2]s
+  confirmation_count = 1
+}
+`, name, regions)
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      config(`[]`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)Empty List.*Leave\s+probe_region_ids\s+out\s+to\s+check\s+from\s+every\s+active\s+region`),
+			},
+			{
+				Config:      config(`[1, 1]`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)Duplicate List Value.*probe_region_ids names 1 more than\s+once`),
+			},
+		},
+	})
+}

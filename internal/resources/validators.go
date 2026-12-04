@@ -346,6 +346,90 @@ func NoNullElements() validator.List {
 	return noNullElementsValidator{}
 }
 
+// notEmptyListValidator rejects a known list with no element, for an attribute
+// whose empty list the API reads as something else (so the apply would fail as
+// an inconsistent result). detail says what the empty list would do and what
+// to write instead. An unknown list is left alone: it is checked once known.
+type notEmptyListValidator struct {
+	detail string
+}
+
+func (v notEmptyListValidator) Description(_ context.Context) string {
+	return "must not be an empty list"
+}
+
+func (v notEmptyListValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v notEmptyListValidator) ValidateList(_ context.Context, req validator.ListRequest, resp *validator.ListResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() || len(req.ConfigValue.Elements()) > 0 {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Empty List", v.detail)
+}
+
+// repeatedIDDetail is why a repeated id is refused: the API stores each id
+// once, so the list it reads back is not the one planned.
+const repeatedIDDetail = "The API holds each id once, so the list would read back without the repeat " +
+	"and the apply would fail as an inconsistent result. Remove the repeated id."
+
+// noRepeatedIDsValidator is listvalidator.UniqueValues with a diagnostic that
+// names the attribute and says why. The library's names neither, and for a
+// list nested in an object attribute (a visualization's `targets.hosts`)
+// Terraform points the diagnostic at the whole resource block, so the
+// attribute would be named nowhere. One diagnostic per repeated value, at the
+// index of its first repeat. Unknown and null elements are skipped: an unknown
+// one is checked once known, a null one is another validator's.
+type noRepeatedIDsValidator struct{}
+
+func (v noRepeatedIDsValidator) Description(_ context.Context) string {
+	return "must not contain the same id twice"
+}
+
+func (v noRepeatedIDsValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v noRepeatedIDsValidator) ValidateList(_ context.Context, req validator.ListRequest, resp *validator.ListResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	elements := req.ConfigValue.Elements()
+	reported := make([]bool, len(elements))
+	for i, elem := range elements {
+		if reported[i] || elem.IsNull() || elem.IsUnknown() {
+			continue
+		}
+		first := true
+		for j := i + 1; j < len(elements); j++ {
+			if reported[j] || !elements[j].Equal(elem) {
+				continue
+			}
+			reported[j] = true
+			if first {
+				first = false
+				resp.Diagnostics.AddAttributeError(
+					req.Path.AtListIndex(j),
+					"Duplicate List Value",
+					fmt.Sprintf("%s names %s more than once. %s", req.Path, elem, repeatedIDDetail),
+				)
+			}
+		}
+	}
+}
+
+// NoRepeatedIDs returns a validator rejecting a list that names an id twice.
+func NoRepeatedIDs() validator.List {
+	return noRepeatedIDsValidator{}
+}
+
+// NotEmptyList returns a validator rejecting an empty list with detail as the
+// diagnostic's explanation.
+func NotEmptyList(detail string) validator.List {
+	return notEmptyListValidator{detail: detail}
+}
+
 // noNullValuesValidator is NoNullElements for a map's values.
 type noNullValuesValidator struct{}
 

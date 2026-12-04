@@ -831,10 +831,10 @@ type UpdateUptimeMonitorInput struct {
 	ExpectedStatusCodes []int   `json:"expected_status_codes,omitempty"`
 	RecoveryCount       *int    `json:"recovery_count,omitempty"`
 
-	// Explicitly clearable for the same reason as the protocol-scoped fields
-	// below: `probe_region_ids = []` is a legal config with no validator to
-	// shield it, and omitting the key would leave the server's old region set in
-	// place while the plan holds a known [].
+	// A pointer so that an empty list could travel: nil omits the key and
+	// keeps the stored regions. The provider never sends [] (the schema refuses
+	// `probe_region_ids = []`: the API reads it as every active region on a
+	// create and leaves a monitor no region checks on an update).
 	ProbeRegionIDs *[]int64 `json:"probe_region_ids,omitempty"`
 
 	// The IP versions (#57) and the instance links (#64) are sent only when

@@ -328,13 +328,17 @@ func (r *dashboardVisualizationResource) Schema(_ context.Context, _ resource.Sc
 	}
 }
 
+// targetListAttribute is one list of `targets`. Each id at most once: the API
+// keeps a target once (`Api::V1::PanelInput` resolves `ids.uniq`), so a repeated
+// id would read back as a shorter list and fail the apply as an inconsistent
+// result. The plan refuses it instead.
 func targetListAttribute(description string) schema.ListAttribute {
 	return schema.ListAttribute{
-		Description: description,
+		Description: description + " Each id at most once.",
 		Optional:    true,
 		Computed:    true,
 		ElementType: types.StringType,
-		Validators:  []validator.List{listvalidator.SizeAtMost(2000)},
+		Validators:  []validator.List{listvalidator.SizeAtMost(2000), NoRepeatedIDs()},
 	}
 }
 

@@ -3,6 +3,7 @@ package provider_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"testing"
 
@@ -405,5 +406,37 @@ resource "fivenines_dashboard_visualization" "latency" {
 				},
 			},
 		},
+	})
+}
+
+// #92 against the live provider: a target list naming an id twice is refused
+// at plan time, with the attribute named. Plan-only, so nothing is created.
+func TestAccDashboardVisualization_refusesRepeatedTarget(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-dash")
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{{
+			Config: fmt.Sprintf(providerConfig+`
+resource "fivenines_dashboard" "test" {
+  name = %[1]q
+}
+
+resource "fivenines_dashboard_visualization" "panel" {
+  dashboard_id = fivenines_dashboard.test.id
+  metric       = "uptime_response_time_ms"
+  chart_type   = "line"
+  targets = {
+    uptime_monitors = [
+      "aaaaaaaa-0000-4000-8000-000000000001",
+      "aaaaaaaa-0000-4000-8000-000000000001",
+    ]
+  }
+}
+`, name),
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`(?s)Duplicate List Value.*targets\.uptime_monitors names\s+"aaaaaaaa-0000-4000-8000-000000000001"\s+more\s+than\s+once`),
+		}},
 	})
 }

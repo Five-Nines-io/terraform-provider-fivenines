@@ -1554,8 +1554,8 @@ func TestClient_UpdateUptimeMonitor_ClearsProbeRegionIDs(t *testing.T) {
 		})
 	})
 
-	// `probe_region_ids = []` has no validator shielding it, so an omitted key
-	// would silently leave the server's old region set in place.
+	// The schema refuses `probe_region_ids = []`, but the client keeps telling
+	// an empty list (sent as []) from no list (the key omitted).
 	empty := []int64{}
 	if _, err := c.UpdateUptimeMonitor(context.Background(), "mon-uuid", "", UpdateUptimeMonitorInput{
 		ProbeRegionIDs: &empty,

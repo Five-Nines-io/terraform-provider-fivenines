@@ -349,11 +349,18 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 			},
 			"probe_region_ids": schema.ListAttribute{
-				Description: "Probe region IDs to check from. Defaults to all active regions. Any order: " +
-					"a list holding the same regions as the API's keeps the order it was written in.",
+				Description: "Probe region IDs to check from, each at most once. Left out on create, the " +
+					"monitor checks from every active region; because the value is computed, removing it " +
+					"later keeps the current regions. An empty list is rejected: the API reads [] on create " +
+					"as every active region, and on an update it would leave a monitor no region checks. " +
+					"Any order: a list holding the same regions as the API's keeps the order it was written in.",
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.Int64Type,
+				Validators: []validator.List{
+					NotEmptyList(probeRegionIDsEmptyDetail),
+					NoRepeatedIDs(),
+				},
 			},
 			"host_ids": schema.SetAttribute{
 				Description: "IDs of the instances (`fivenines_instance`) this monitor is linked to, for " +
@@ -715,6 +722,15 @@ func (r *uptimeMonitorResource) ModifyPlan(ctx context.Context, req resource.Mod
 	}
 	warnIPVersionsOnMoveOutOfDNS(config, state, &resp.Diagnostics)
 }
+
+// probeRegionIDsEmptyDetail explains the refusal of `probe_region_ids = []`.
+// The API's create reads an empty list as no list (assign_create_defaults:
+// every active region), so the apply failed as an inconsistent result; its
+// update stores it, and a monitor with no region is never checked.
+const probeRegionIDsEmptyDetail = "probe_region_ids = [] does not mean \"no region\": on a create the API " +
+	"reads an empty list as every active region, and on an update it would leave a monitor that no " +
+	"region ever checks. Leave probe_region_ids out to check from every active region, or name at " +
+	"least one region."
 
 // checkQuorumWithinRegions refuses a confirmation_count above the number of
 // probe regions, when both are known at plan time. The API refuses it with a
@@ -1109,8 +1125,7 @@ func (r *uptimeMonitorResource) Update(ctx context.Context, req resource.UpdateR
 		input.ExpectedStatusCodes = codes
 	}
 	if !plan.ProbeRegionIDs.IsNull() && !plan.ProbeRegionIDs.IsUnknown() {
-		// Non-nil even when empty, so `probe_region_ids = []` reaches the API
-		// instead of leaving the stored region set in place.
+		// Never empty here: the schema refuses `probe_region_ids = []`.
 		ids := make([]int64, 0, len(plan.ProbeRegionIDs.Elements()))
 		for _, elem := range plan.ProbeRegionIDs.Elements() {
 			if v, ok := elem.(types.Int64); ok {
@@ -1313,9 +1328,9 @@ func (r *uptimeMonitorResource) mapToState(ctx context.Context, m *client.Uptime
 		// the order the plan or the state held; a changed set takes the API's.
 		state.ProbeRegionIDs = keepListOrder(regionsList, state.ProbeRegionIDs)
 	case isEmptyList(state.ProbeRegionIDs):
-		// probe_region_ids became explicitly clearable alongside the other
-		// protocol-scoped attributes, so it needs the same pinned-empty rule they
-		// got: a config of [] must not read back as null.
+		// A state of [] written before the schema refused `probe_region_ids =
+		// []` (an update could clear the regions) stays [] while the API reads
+		// none, rather than turning null on a refresh.
 	default:
 		state.ProbeRegionIDs = types.ListNull(types.Int64Type)
 	}

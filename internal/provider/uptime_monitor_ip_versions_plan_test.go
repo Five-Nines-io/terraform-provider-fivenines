@@ -29,8 +29,8 @@ const monitorAddr = "fivenines_uptime_monitor.test"
 
 // uptimeFake is one uptime monitor, answering the way the API's controller
 // does for the fields under test: an absent key keeps the stored value, an
-// omitted threshold on create takes the server's default (every region, 3 to
-// recover), and the IP versions follow the recipe in docs/public-api.md.
+// omitted (or, for the regions, empty) list or threshold on create takes the
+// server's default (every region, 3 to recover), and the IP versions follow the recipe in docs/public-api.md.
 type uptimeFake struct {
 	t *testing.T
 
@@ -163,6 +163,11 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 			// database's order, here the regions' ids, never the one written.
 			regions := slices.Clone(v)
 			slices.SortFunc(regions, func(a, b interface{}) int { return jsonInt(a) - jsonInt(b) })
+			if r.Method == http.MethodPost && len(regions) == 0 {
+				// assign_create_defaults: an empty list on create is no list,
+				// every active region.
+				regions = []interface{}{1, 2, 3}
+			}
 			f.mon["probe_region_ids"] = regions
 		}
 		if v, ok := attrs["ip_families"]; ok {

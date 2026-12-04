@@ -81,7 +81,7 @@ func memberSetAttribute(kind, source string) schema.SetAttribute {
 		ElementType: types.StringType,
 		Optional:    true,
 		Computed:    true,
-		Validators:  []validator.Set{uuidSetElements()},
+		Validators:  []validator.Set{NoNullEntries("an id, such as " + source), uuidSetElements()},
 		PlanModifiers: []planmodifier.Set{
 			setplanmodifier.UseStateForUnknown(),
 		},

@@ -346,6 +346,85 @@ func NoNullElements() validator.List {
 	return noNullElementsValidator{}
 }
 
+// noNullEntriesValidator rejects a known null element in a list or a set whose
+// entries are ids, numbers or names, where nothing could make a null mean
+// anything. Left through, a null element is decoded on the way out as the
+// zero value (region id 0, status code 0, an empty section name), dropped (so
+// the API reads back a list the plan did not promise, and the apply fails as an
+// inconsistent result), or refused at apply by the framework with an error
+// asking the user to report a provider bug. A literal null is rare; a module
+// variable or a `for` expression that yields one is not.
+//
+// One diagnostic per attribute, at the first null, whatever the count: a
+// generated list can be long. The detail names the attribute itself because
+// for a list nested in an object attribute (a visualization's `targets.hosts`)
+// Terraform points the diagnostic at the whole resource block. An unknown list
+// or element (another resource's output) passes: it is checked once known,
+// when Terraform plans the resource again during the apply.
+type noNullEntriesValidator struct {
+	// entry names what each element holds, with its article: "a region id".
+	entry string
+}
+
+func (v noNullEntriesValidator) Description(_ context.Context) string {
+	return "must not contain a null element"
+}
+
+func (v noNullEntriesValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v noNullEntriesValidator) detail(where string, nulls int, attribute string) string {
+	more := ""
+	if nulls > 1 {
+		more = fmt.Sprintf(" (and %d more null entries)", nulls-1)
+	}
+	return fmt.Sprintf("%s is null%s. Each entry of %s must be %s: write it there, or leave the entry "+
+		"out. A module variable or a for expression that yields null is the usual source, and "+
+		"[for v in <list> : v if v != null] filters the nulls out.", where, more, attribute, v.entry)
+}
+
+func (v noNullEntriesValidator) ValidateList(_ context.Context, req validator.ListRequest, resp *validator.ListResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	first, nulls := -1, 0
+	for i, elem := range req.ConfigValue.Elements() {
+		if elem.IsNull() {
+			if first < 0 {
+				first = i
+			}
+			nulls++
+		}
+	}
+	if nulls == 0 {
+		return
+	}
+	at := req.Path.AtListIndex(first)
+	resp.Diagnostics.AddAttributeError(at, "Null Element", v.detail(at.String(), nulls, req.Path.String()))
+}
+
+func (v noNullEntriesValidator) ValidateSet(_ context.Context, req validator.SetRequest, resp *validator.SetResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	// A set holds at most one null: Terraform collapses equal elements.
+	for _, elem := range req.ConfigValue.Elements() {
+		if elem.IsNull() {
+			resp.Diagnostics.AddAttributeError(req.Path.AtSetValue(elem), "Null Element",
+				v.detail("An entry of "+req.Path.String(), 1, req.Path.String()))
+			return
+		}
+	}
+}
+
+// NoNullEntries returns a validator, for a list or a set, rejecting a null
+// element. entry names what each element must be, with its article ("a region
+// id", "a status code"): the diagnostic says to write one.
+func NoNullEntries(entry string) noNullEntriesValidator {
+	return noNullEntriesValidator{entry: entry}
+}
+
 // notEmptyListValidator rejects a known list with no element, for an attribute
 // whose empty list the API reads as something else (so the apply would fail as
 // an inconsistent result). detail says what the empty list would do and what
@@ -381,7 +460,7 @@ const repeatedIDDetail = "The API holds each id once, so the list would read bac
 // attribute would be named nowhere. One diagnostic per repeated value, at the
 // index of its first repeat, in one pass (a list from a generated value can be
 // long). Unknown and null elements are skipped: an unknown one is checked once
-// known, and a null one is no id (neither attribute refuses one today).
+// known, and a null one is NoNullEntries' to refuse.
 type noRepeatedIDsValidator struct{}
 
 func (v noRepeatedIDsValidator) Description(_ context.Context) string {

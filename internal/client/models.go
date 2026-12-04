@@ -1517,9 +1517,14 @@ type CreateAPITokenInput struct {
 // EnrollmentToken represents a bootstrap credential an agent presents to
 // /collect to self-enroll a host.
 type EnrollmentToken struct {
-	ID                   int64   `json:"id"`
-	Name                 string  `json:"name"`
-	Active               bool    `json:"active"`
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Active bool   `json:"active"`
+	// Default marks the organization's default token, the one the dashboard's
+	// Add instance hands out. The API never deletes it (DELETE answers 422,
+	// the same status as a used token) and a revoked former default keeps the
+	// flag. It is set when the token is created and never changes afterwards.
+	Default              bool    `json:"default"`
 	HostsRegisteredCount int64   `json:"hosts_registered_count"`
 	LastUsedAt           *string `json:"last_used_at"`
 	CreatedAt            string  `json:"created_at"`

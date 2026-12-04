@@ -2717,12 +2717,14 @@ func (c *Client) DeleteEnrollmentToken(ctx context.Context, id int64) error {
 }
 
 // IsTokenHasRegisteredHosts reports whether err is the enrollment token DELETE
-// refusing because the token has registered hosts.
+// refusing with 422, which the API answers for a token that has registered
+// hosts (or Odoo databases) AND for the organization's default token.
 //
 // The public API envelope drops the machine-readable `code` the controller
-// passes to render_error, so status is all there is to match on. It is enough
-// here: destroy answers 403, 404 or this one 422, and the other two are already
-// handled by the time this is asked.
+// passes to render_error, so status is all there is to match on, and status
+// cannot tell those refusals apart. A caller about to revoke on the strength
+// of this must first make sure the token is not the default one: revoking the
+// default stops every new agent install in the organization.
 func IsTokenHasRegisteredHosts(err error) bool {
 	apiErr, ok := err.(*APIError)
 	return ok && apiErr.StatusCode == http.StatusUnprocessableEntity

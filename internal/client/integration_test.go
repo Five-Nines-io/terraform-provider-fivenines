@@ -129,3 +129,39 @@ func itemInputs(items []StatusPageItem) []StatusPageItemInput {
 	}
 	return result
 }
+
+// Every organization has a default enrollment token (server #1879), and the
+// acceptance organisation was created after that shipped. This reads it as
+// production serializes it, and only reads: it lists tokens and never deletes
+// or revokes one, because revoking the default stops every new agent install
+// in the organization. The provider's refusal to destroy it is covered by the
+// plan tests against the fake.
+func TestIntegration_EnrollmentTokens_DefaultTokenIsFlagged(t *testing.T) {
+	skipIfNoAPIKey(t)
+	c := NewClient(testBaseURL, testAPIKey)
+
+	var activeDefaults []EnrollmentToken
+	err := c.walkEnrollmentTokens(context.Background(), func(page []EnrollmentToken) bool {
+		for _, tok := range page {
+			if tok.Default && tok.Active {
+				activeDefaults = append(activeDefaults, tok)
+			}
+		}
+		return true
+	})
+	if err != nil {
+		t.Fatalf("listing enrollment tokens: %v", err)
+	}
+	// "At most one" is the server's rule; exactly one is what an organization
+	// whose default was never revoked has, which is the acceptance one's case.
+	if len(activeDefaults) != 1 {
+		t.Fatalf("expected exactly one active default enrollment token, got %d: %+v", len(activeDefaults), activeDefaults)
+	}
+	got, err := c.GetEnrollmentToken(context.Background(), activeDefaults[0].ID)
+	if err != nil {
+		t.Fatalf("reading the default token back by id: %v", err)
+	}
+	if !got.Default {
+		t.Errorf("GetEnrollmentToken lost the default flag on token %d", got.ID)
+	}
+}

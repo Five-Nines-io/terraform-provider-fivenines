@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -21,6 +22,7 @@ import (
 var (
 	_ resource.Resource                = &enrollmentTokenResource{}
 	_ resource.ResourceWithImportState = &enrollmentTokenResource{}
+	_ resource.ResourceWithModifyPlan  = &enrollmentTokenResource{}
 )
 
 type enrollmentTokenResource struct {
@@ -32,6 +34,7 @@ type enrollmentTokenModel struct {
 	Name                 types.String `tfsdk:"name"`
 	Token                types.String `tfsdk:"token"`
 	InstallCommand       types.String `tfsdk:"install_command"`
+	Default              types.Bool   `tfsdk:"default"`
 	HostsRegisteredCount types.Int64  `tfsdk:"hosts_registered_count"`
 	LastUsedAt           types.String `tfsdk:"last_used_at"`
 	CreatedAt            types.String `tfsdk:"created_at"`
@@ -56,7 +59,13 @@ func (r *enrollmentTokenResource) Schema(_ context.Context, _ resource.SchemaReq
 			"never will.\n\n" +
 			"Revoking a token outside Terraform drops it from state and the next plan mints a replacement, the same " +
 			"rule `fivenines_api_token` follows: a revoked token enrolls nothing and cannot be reactivated, so " +
-			"recreating it is the only heal. Hosts it already enrolled keep reporting and stay attributed to it.",
+			"recreating it is the only heal. Hosts it already enrolled keep reporting and stay attributed to it.\n\n" +
+			"**The organization's default token can be imported but never destroyed by Terraform.** Every " +
+			"organization has one (`default = true`): the dashboard's Add instance command enrolls through it. The " +
+			"API never deletes it, and revoking it would stop every new agent install in the organization until " +
+			"somebody asks the dashboard for a new one, so a plan that would destroy or replace it fails instead. " +
+			"To stop managing an imported default token, use a `removed` block with `lifecycle { destroy = false }` " +
+			"(Terraform 1.7+) or `terraform state rm`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{
 				Description: "Unique identifier.",
@@ -94,9 +103,20 @@ func (r *enrollmentTokenResource) Schema(_ context.Context, _ resource.SchemaReq
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"default": schema.BoolAttribute{
+				Description: "Whether this is the organization's default token, the one the dashboard's Add instance " +
+					"hands out. Only an imported token can be the default: a token Terraform creates never is. " +
+					"Terraform refuses to destroy or replace the default token (see above).",
+				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					// Set when the token is created and never changed afterwards.
+					boolplanmodifier.UseStateForUnknown(),
+				},
+			},
 			"hosts_registered_count": schema.Int64Attribute{
 				Description: "Number of hosts that have enrolled through this token. Once this is above zero the API " +
-					"refuses to delete the token, so destroying the resource revokes it instead.",
+					"refuses to delete the token, so destroying the resource revokes it instead (never the default " +
+					"token, which Terraform does not destroy at all).",
 				Computed: true,
 			},
 			"last_used_at": schema.StringAttribute{
@@ -127,6 +147,67 @@ func (r *enrollmentTokenResource) Configure(_ context.Context, req resource.Conf
 		return
 	}
 	r.client = c
+}
+
+// ModifyPlan refuses, at PLAN time, any plan that would destroy the
+// organization's default token: a destroy, or a replacement forced by a new
+// name. Failing in the plan rather than in Delete is the point. A `terraform
+// destroy` stopped here has destroyed nothing yet, while one stopped in Delete
+// has already torn down whatever came before the token.
+//
+// It reads `default` from state, which a refresh fills in. A state that has
+// never been refreshed by a provider that knows the flag (written before it
+// existed, and planned with -refresh=false) reaches Delete instead, which
+// checks again.
+func (r *enrollmentTokenResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() {
+		return
+	}
+	var state enrollmentTokenModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() || !state.Default.ValueBool() {
+		return
+	}
+
+	if req.Plan.Raw.IsNull() {
+		resp.Diagnostics.AddError(defaultTokenRefusalSummary, defaultTokenRefusal(state.ID.ValueInt64(), "destroy"))
+		return
+	}
+
+	// name is the only argument, and it forces replacement: a different name
+	// here is a destroy of the default token followed by a create.
+	var plan enrollmentTokenModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if plan.Name.IsUnknown() || plan.Name.ValueString() != state.Name.ValueString() {
+		resp.Diagnostics.AddAttributeError(path.Root("name"), defaultTokenRefusalSummary,
+			defaultTokenRefusal(state.ID.ValueInt64(), "replace (a new `name` forces a new token)"))
+	}
+}
+
+const defaultTokenRefusalSummary = "The organization's default enrollment token cannot be destroyed by Terraform"
+
+// defaultTokenRefusal explains why the default token is never destroyed and
+// names the two ways to stop managing it without touching it.
+func defaultTokenRefusal(id int64, action string) string {
+	return fmt.Sprintf("Enrollment token %d is the organization's default token, and this plan would %s it.\n\n"+
+		"The API never deletes the default token, so destroying it could only revoke it. Revoking it stops every "+
+		"new agent install in the organization: the install command on the dashboard's Add instance page "+
+		"enrolls through this token, and FiveNines does not issue a new default unless somebody asks for one in "+
+		"the dashboard. Terraform will not do that as a side effect.\n\n"+
+		"To stop managing this token and leave it working, either:\n"+
+		"  - replace its resource block with a removed block (Terraform 1.7 or later):\n\n"+
+		"      removed {\n"+
+		"        from = fivenines_enrollment_token.<name>\n"+
+		"        lifecycle {\n"+
+		"          destroy = false\n"+
+		"        }\n"+
+		"      }\n\n"+
+		"  - or run: terraform state rm fivenines_enrollment_token.<name>\n\n"+
+		"To revoke it on purpose, do it in the dashboard, where a new default can be issued at the same time.",
+		id, action)
 }
 
 func (r *enrollmentTokenResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -216,6 +297,15 @@ func (r *enrollmentTokenResource) Delete(ctx context.Context, req resource.Delet
 	}
 
 	id := state.ID.ValueInt64()
+
+	// ModifyPlan already refuses this at plan time. This is the copy that holds
+	// when the plan could not see the flag, and it never reaches the API: the
+	// DELETE would be refused anyway, and the refusal below is a revoke.
+	if state.Default.ValueBool() {
+		resp.Diagnostics.AddError(defaultTokenRefusalSummary, defaultTokenRefusal(id, "destroy"))
+		return
+	}
+
 	tflog.Debug(ctx, "Deleting enrollment token", map[string]interface{}{"id": id})
 
 	err := r.client.DeleteEnrollmentToken(ctx, id)
@@ -233,6 +323,24 @@ func (r *enrollmentTokenResource) Delete(ctx context.Context, req resource.Delet
 	// The row stays behind, so say so rather than reporting a clean delete.
 	if !client.IsTokenHasRegisteredHosts(err) {
 		resp.Diagnostics.AddError("Error deleting enrollment token", err.Error())
+		return
+	}
+
+	// The API answers the default token's refusal with the same 422, and the
+	// public envelope carries no code to tell them apart. State that predates
+	// the `default` flag (or was never refreshed) reads false here, so ask the
+	// API before revoking: a revoke on a guess could be the one that stops
+	// every new install in the organization.
+	current, getErr := r.client.GetEnrollmentToken(ctx, id)
+	if getErr != nil {
+		resp.Diagnostics.AddError("Error deleting enrollment token",
+			fmt.Sprintf("The API refused to delete enrollment token %d, and reading it back to check whether it is "+
+				"the organization's default token failed, so it was not revoked either. It can still enroll hosts."+
+				"\n\nDelete: %s\n\nRead: %s", id, err.Error(), getErr.Error()))
+		return
+	}
+	if current.Default {
+		resp.Diagnostics.AddError(defaultTokenRefusalSummary, defaultTokenRefusal(id, "destroy"))
 		return
 	}
 
@@ -287,6 +395,7 @@ func (r *enrollmentTokenResource) ImportState(ctx context.Context, req resource.
 func mapEnrollmentTokenToState(t *client.EnrollmentToken, state *enrollmentTokenModel) {
 	state.ID = types.Int64Value(t.ID)
 	state.Name = types.StringValue(t.Name)
+	state.Default = types.BoolValue(t.Default)
 	state.HostsRegisteredCount = types.Int64Value(t.HostsRegisteredCount)
 	state.LastUsedAt = optionalString(t.LastUsedAt)
 	state.CreatedAt = types.StringValue(t.CreatedAt)

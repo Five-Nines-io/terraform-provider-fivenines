@@ -1131,8 +1131,9 @@ func TestUptimeMonitorResource_Update(t *testing.T) {
 		wantStatus  string
 		wantPaused  bool
 		planDNS     *tftypes.Value
-		configNoDNS bool   // the configuration leaves dns_expected_records out
-		wantDNS     string // "": no assertion, "omitted", "empty", or a value
+		configNoDNS bool           // the configuration leaves dns_expected_records out
+		configDNS   *tftypes.Value // the configuration's value, when it differs from the plan
+		wantDNS     string         // "": no assertion, "omitted", "empty", or a value
 		actionFails bool
 		wantErr     string
 	}{
@@ -1219,6 +1220,20 @@ func TestUptimeMonitorResource_Update(t *testing.T) {
 			wantStatus:  "up",
 		},
 		{
+			// Under `ignore_changes = [dns_expected_records]` the plan holds the
+			// prior state (here a pin edited in the dashboard) and the
+			// configuration the value as written. The plan's value goes:
+			// sending the configuration's would overwrite the dashboard edit
+			// and read back different from the plan.
+			name:        "a configured list sends the plan's value, not the configuration's",
+			planPaused:  tftypes.NewValue(tftypes.Bool, nil),
+			startStatus: "up",
+			planDNS:     ptrValue(stringList("192.0.2.9")),
+			configDNS:   ptrValue(stringList("192.0.2.1")),
+			wantDNS:     "192.0.2.9",
+			wantStatus:  "up",
+		},
+		{
 			// #108: before, a null here was sent as [], which cleared the probe's
 			// auto-seeded baseline on every apply.
 			name:        "records left out of the configuration and unknown in the plan are not sent",
@@ -1281,6 +1296,9 @@ func TestUptimeMonitorResource_Update(t *testing.T) {
 			plan := nullObjectValue(t, objType, overrides)
 			if tt.configNoDNS {
 				delete(overrides, "dns_expected_records")
+			}
+			if tt.configDNS != nil {
+				overrides["dns_expected_records"] = *tt.configDNS
 			}
 			config := nullObjectValue(t, objType, overrides)
 			state := nullObjectValue(t, objType, map[string]tftypes.Value{

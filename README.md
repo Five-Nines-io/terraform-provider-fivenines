@@ -508,9 +508,9 @@ records. It keeps the server's value. To clear them, write
   `dns_record_type` changes: a monitor without the attribute keeps the old
   answer as its expectation. Set the new records, or `[]`, in the same change.
 - A monitor moved out of dns keeps its records (only dns checks read them), and
-  they apply again if it moves back. To drop them, apply
-  `dns_expected_records = []` while it is still a dns monitor, then change the
-  protocol.
+  they apply again if it moves back. To drop them, set
+  `dns_expected_records = []`: an empty list is accepted on every protocol (a
+  non-empty one only on dns), in the apply that changes the protocol or later.
 
 ### Upgrading: host groups are removed (v0.29.0)
 

@@ -976,6 +976,23 @@ func TestForbiddenProtocolAttributes(t *testing.T) {
 			want: []string{"keyword"},
 		},
 		{
+			// #108: a list is refused off dns, but [] is the clear for records
+			// the monitor kept from its time as a dns monitor.
+			name: "https with dns_expected_records: a list is refused, [] is not",
+			config: uptimeMonitorModel{
+				Protocol:           types.StringValue("https"),
+				DNSExpectedRecords: types.ListValueMust(types.StringType, []attr.Value{types.StringValue("192.0.2.1")}),
+			},
+			want: []string{"dns_expected_records"},
+		},
+		{
+			name: "tcp with dns_expected_records = [] forbids nothing",
+			config: uptimeMonitorModel{
+				Protocol:           types.StringValue("tcp"),
+				DNSExpectedRecords: types.ListValueMust(types.StringType, []attr.Value{}),
+			},
+		},
+		{
 			name:   "a clean https config forbids nothing",
 			config: uptimeMonitorModel{Protocol: types.StringValue("https"), URL: types.StringValue("https://example.com")},
 		},

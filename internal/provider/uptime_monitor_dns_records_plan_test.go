@@ -290,13 +290,60 @@ resource "fivenines_uptime_monitor" "test" {
 				),
 			},
 			{Config: strings.Replace(https, "%s", "", 1), PlanOnly: true},
+			{
+				// [] is accepted off dns, and clears what the move kept.
+				Config: strings.Replace(https, "%s", "  dns_expected_records = []", 1),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{expectDNSRecords()},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkWrite(fake, "dns_expected_records", []interface{}{}),
+					resource.TestCheckResourceAttr(monitorAddr, "dns_expected_records.#", "0"),
+				),
+			},
+			{Config: strings.Replace(https, "%s", "", 1), PlanOnly: true},
+		},
+	})
+}
+
+// Under `ignore_changes = [dns_expected_records]` a pin edited in the
+// dashboard is the plan's value, and an unrelated update sends that, not the
+// list the configuration still holds: sending the configuration's would
+// overwrite the edit and read back different from the plan.
+func TestUptimeMonitorPlan_DNSRecordsIgnoreChanges(t *testing.T) {
+	fake := newDNSSeedFake(t)
+	ignored := `  dns_expected_records = ["192.0.2.10"]
+  lifecycle {
+    ignore_changes = [dns_expected_records]
+  }`
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: dnsMonitorConfig(ignored)},
+			{
+				PreConfig: func() { fake.set("dns_expected_records", []interface{}{"192.0.2.99"}) },
+				Config:    dnsMonitorConfig(ignored),
+				PlanOnly:  true,
+			},
+			{
+				Config: renamedDNSMonitorConfig("API Health v2", ignored),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{expectDNSRecords("192.0.2.99")},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkWrite(fake, "dns_expected_records", []interface{}{"192.0.2.99"}),
+					resource.TestCheckResourceAttr(monitorAddr, "dns_expected_records.0", "192.0.2.99"),
+				),
+			},
+			{Config: renamedDNSMonitorConfig("API Health v2", ignored), PlanOnly: true},
 		},
 	})
 }
 
 // Not cleared by its absence any more, dns_expected_records keeps its own
-// "not used by this protocol" message: removing it does not clear the records,
-// so the message says how to.
+// "not used by this protocol" message for a list: removing it does not clear
+// the records, so the message says how to ([], accepted on every protocol).
 func TestUptimeMonitorPlan_HTTPSRejectsDNSRecords(t *testing.T) {
 	planTest(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Error("the API must not be called for a config that fails validation")
@@ -305,9 +352,9 @@ func TestUptimeMonitorPlan_HTTPSRejectsDNSRecords(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{{
-			Config: monitorConfig(`  dns_expected_records = []`),
+			Config: monitorConfig(`  dns_expected_records = ["192.0.2.10"]`),
 			ExpectError: regexp.MustCompile(`(?s)"https" monitors do not use "dns_expected_records".*keeps\s+any\s+records` +
-				`.*set\s+dns_expected_records\s+=\s+\[\]\s+while\s+it\s+is\s+still\s+a\s+dns\s+monitor`),
+				`.*set\s+dns_expected_records\s+=\s+\[\]\s+to\s+clear\s+them`),
 		}},
 	})
 }

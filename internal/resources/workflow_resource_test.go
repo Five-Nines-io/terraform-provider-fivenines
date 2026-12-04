@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/defaults"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -36,9 +37,13 @@ func newWorkflowResource(t *testing.T, handler http.HandlerFunc) *workflowResour
 	return &workflowResource{client: client.NewClient(srv.URL, "test-api-key")}
 }
 
+// workflowJSON answers as the server does after a provider write: marked
+// managed_by = "terraform". Update errors on any other read-back
+// (managedByNotKept) and Create warns (managedByNotKeptOnCreate). Override
+// "managed_by" with nil for a workflow nobody marked.
 func workflowJSON(overrides map[string]interface{}) map[string]interface{} {
 	workflow := map[string]interface{}{
-		"id": 42, "name": "CPU Alert", "status": "draft",
+		"id": 42, "name": "CPU Alert", "status": "draft", "managed_by": "terraform",
 		"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
 	}
 	for k, v := range overrides {
@@ -734,6 +739,15 @@ func TestWorkflowCreate_FromTemplateReadsBackThePublishedGraph(t *testing.T) {
 	sent, _ := patchBody["workflow"].(map[string]interface{})
 	if sent == nil || sent["name"] != "My Workflow" {
 		t.Errorf("expected the configured name to be patched over the template's, got %v", patchBody)
+	}
+	// Value: protects=a templated workflow is marked managed_by = terraform by
+	// the patch that follows the template POST (#65); fails_when=the template
+	// branch stops patching, or builds a patch without managed_by;
+	// why_new=TestWorkflowUpdateInput_AlwaysSendsManagedByTerraform checks the
+	// builder, not that this branch sends it; seam=none; no_claim=the server
+	// stores the mark (httptest fake; the template POST itself sends only slug).
+	if sent == nil || sent["managed_by"] != client.ManagedByTerraform {
+		t.Errorf("the template's patch must mark the workflow managed_by = terraform, got %v", patchBody)
 	}
 
 	var got workflowModel
@@ -1479,5 +1493,219 @@ func TestMapWorkflowToState_LeavesGraphAttributesAlone(t *testing.T) {
 	}
 	if state.TemplateSlug.ValueString() != "high-cpu" {
 		t.Error("template_slug is a creation-time input the API never echoes; it must survive")
+	}
+}
+
+// --- managed_by (#65) ---
+
+// Computed with a schema default, not Optional: there is no opt-out, and the
+// default is what plans the one-time update that marks an unmarked workflow
+// (see managedByAttribute).
+func TestWorkflowSchema_ManagedByIsComputedWithTheTerraformDefault(t *testing.T) {
+	attribute, ok := workflowSchema(t).Attributes["managed_by"].(rschema.StringAttribute)
+	if !ok {
+		t.Fatal("managed_by is missing from the schema, or not a string attribute")
+	}
+	if !attribute.Computed || attribute.Optional || attribute.Required {
+		t.Errorf("managed_by must be Computed only, got optional=%v required=%v computed=%v",
+			attribute.Optional, attribute.Required, attribute.Computed)
+	}
+	if attribute.Default == nil {
+		t.Fatal("managed_by needs its default: without it an unmarked workflow is never marked")
+	}
+	resp := &defaults.StringResponse{}
+	attribute.Default.DefaultString(context.Background(), defaults.StringRequest{}, resp)
+	if resp.PlanValue.ValueString() != client.ManagedByTerraform {
+		t.Errorf("managed_by defaults to %q, want %q", resp.PlanValue.ValueString(), client.ManagedByTerraform)
+	}
+}
+
+func TestWorkflowUpdateInput_AlwaysSendsManagedByTerraform(t *testing.T) {
+	input := workflowUpdateInput(workflowModel{Name: types.StringValue("CPU Alert")})
+	if input.ManagedBy == nil || *input.ManagedBy != client.ManagedByTerraform {
+		t.Errorf("every update must send managed_by = terraform, got %v", input.ManagedBy)
+	}
+}
+
+func TestMapWorkflowToState_MapsManagedBy(t *testing.T) {
+	base := client.Workflow{ID: 42, Name: "CPU Alert", Status: "draft",
+		CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+
+	marked := base
+	marked.ManagedBy = client.TerraformManaged()
+	var state workflowModel
+	mapWorkflowToState(&marked, &state)
+	if state.ManagedBy.ValueString() != "terraform" {
+		t.Errorf("expected managed_by terraform, got %s", state.ManagedBy)
+	}
+
+	mapWorkflowToState(&base, &state)
+	if !state.ManagedBy.IsNull() {
+		t.Errorf("an unmarked workflow must read null, got %s", state.ManagedBy)
+	}
+}
+
+// The create body carries the mark, so a new workflow is marked by its first
+// request rather than by a later patch.
+func TestWorkflowCreate_SendsManagedByTerraform(t *testing.T) {
+	ctx := context.Background()
+	s := workflowSchema(t)
+	objType := s.Type().TerraformType(ctx)
+
+	var sent interface{}
+	r := newWorkflowResource(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == "POST" && req.URL.Path == "/api/v1/workflows" {
+			var body map[string]map[string]interface{}
+			json.NewDecoder(req.Body).Decode(&body)
+			sent = body["workflow"]["managed_by"]
+			w.WriteHeader(http.StatusCreated)
+		}
+		json.NewEncoder(w).Encode(workflowJSON(map[string]interface{}{"managed_by": "terraform"}))
+	})
+
+	plan := nullObjectValue(t, objType, map[string]tftypes.Value{
+		"name":                 tftypes.NewValue(tftypes.String, "CPU Alert"),
+		"active":               tftypes.NewValue(tftypes.Bool, false),
+		"managed_by":           tftypes.NewValue(tftypes.String, "terraform"),
+		"execution_graph_json": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+	})
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, nil)}}
+	r.Create(ctx, resource.CreateRequest{
+		Plan:   tfsdk.Plan{Schema: s, Raw: plan},
+		Config: tfsdk.Config{Schema: s, Raw: plan},
+	}, resp)
+
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+	}
+	if sent != "terraform" {
+		t.Errorf("the create body must carry managed_by = terraform, got %v", sent)
+	}
+	var got workflowModel
+	resp.State.Get(ctx, &got)
+	if got.ManagedBy.ValueString() != "terraform" {
+		t.Errorf("state must read managed_by back, got %s", got.ManagedBy)
+	}
+}
+
+// --- archived ---
+
+// DELETE archives and GET keeps answering 200, so an archived workflow is a
+// destroyed one: Read drops it, and the next plan creates a fresh workflow
+// instead of patching (and, under active = true, reviving) the archived one.
+func TestWorkflowRead_RemovesAnArchivedWorkflow(t *testing.T) {
+	ctx := context.Background()
+	s := workflowSchema(t)
+	objType := s.Type().TerraformType(ctx)
+
+	var versionRead bool
+	r := newWorkflowResource(t, func(w http.ResponseWriter, req *http.Request) {
+		if strings.Contains(req.URL.Path, "/versions/") {
+			versionRead = true
+		}
+		json.NewEncoder(w).Encode(workflowJSON(map[string]interface{}{
+			"status": "archived", "published_version_id": 10,
+		}))
+	})
+
+	prior := nullObjectValue(t, objType, map[string]tftypes.Value{
+		"id":     tftypes.NewValue(tftypes.Number, 42),
+		"name":   tftypes.NewValue(tftypes.String, "CPU Alert"),
+		"active": tftypes.NewValue(tftypes.Bool, true),
+		"status": tftypes.NewValue(tftypes.String, "active"),
+	})
+	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: prior}}
+	r.Read(ctx, resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: prior}}, resp)
+
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+	}
+	if !resp.State.Raw.IsNull() {
+		t.Error("an archived workflow must be removed from state")
+	}
+	if versionRead {
+		t.Error("an archived workflow needs no version read")
+	}
+}
+
+// A server that drops managed_by (older than the field, or a concurrent API
+// write clearing it) must surface as a provider error naming the cause, with
+// the state the server answered, not as core's opaque inconsistent-result abort.
+func TestWorkflowUpdate_ReportsAMarkTheServerDidNotKeep(t *testing.T) {
+	ctx := context.Background()
+	s := workflowSchema(t)
+	objType := s.Type().TerraformType(ctx)
+
+	r := newWorkflowResource(t, func(w http.ResponseWriter, req *http.Request) {
+		json.NewEncoder(w).Encode(workflowJSON(map[string]interface{}{"managed_by": nil}))
+	})
+
+	plan := nullObjectValue(t, objType, map[string]tftypes.Value{
+		"id":         tftypes.NewValue(tftypes.Number, 42),
+		"name":       tftypes.NewValue(tftypes.String, "CPU Alert"),
+		"active":     tftypes.NewValue(tftypes.Bool, false),
+		"managed_by": tftypes.NewValue(tftypes.String, "terraform"),
+	})
+	state := nullObjectValue(t, objType, map[string]tftypes.Value{
+		"id":     tftypes.NewValue(tftypes.Number, 42),
+		"name":   tftypes.NewValue(tftypes.String, "CPU Alert"),
+		"active": tftypes.NewValue(tftypes.Bool, false),
+	})
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: plan}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:   tfsdk.Plan{Schema: s, Raw: plan},
+		State:  tfsdk.State{Schema: s, Raw: state},
+		Config: tfsdk.Config{Schema: s, Raw: plan},
+	}, resp)
+
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "predates the managed_by field") {
+		t.Fatalf("expected the managed-by error, got %v", resp.Diagnostics)
+	}
+	var got workflowModel
+	resp.State.Get(ctx, &got)
+	if !got.ManagedBy.IsNull() {
+		t.Errorf("state must hold what the server answered, got managed_by %s", got.ManagedBy)
+	}
+}
+
+// On create the same cause is a warning, not an error: an error taints, and a
+// taint over a label would archive and recreate a working workflow at every
+// apply against such an API. State records the planned mark; the next refresh
+// reads the server's null and the marking update reports the error in place.
+func TestWorkflowCreate_WarnsOnAMarkTheServerDidNotKeep(t *testing.T) {
+	ctx := context.Background()
+	s := workflowSchema(t)
+	objType := s.Type().TerraformType(ctx)
+
+	r := newWorkflowResource(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == "POST" {
+			w.WriteHeader(http.StatusCreated)
+		}
+		json.NewEncoder(w).Encode(workflowJSON(map[string]interface{}{"managed_by": nil}))
+	})
+
+	plan := nullObjectValue(t, objType, map[string]tftypes.Value{
+		"name":                 tftypes.NewValue(tftypes.String, "CPU Alert"),
+		"active":               tftypes.NewValue(tftypes.Bool, false),
+		"managed_by":           tftypes.NewValue(tftypes.String, "terraform"),
+		"execution_graph_json": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+	})
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, nil)}}
+	r.Create(ctx, resource.CreateRequest{
+		Plan:   tfsdk.Plan{Schema: s, Raw: plan},
+		Config: tfsdk.Config{Schema: s, Raw: plan},
+	}, resp)
+
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("a label must not fail (and taint) the create: %v", resp.Diagnostics.Errors())
+	}
+	if len(resp.Diagnostics.Warnings()) != 1 || resp.Diagnostics.Warnings()[0].Summary() != "Managed-by mark not kept" {
+		t.Fatalf("expected the managed-by warning, got %v", resp.Diagnostics)
+	}
+	var got workflowModel
+	resp.State.Get(ctx, &got)
+	if got.ID.ValueInt64() != 42 || got.ManagedBy.ValueString() != "terraform" {
+		t.Errorf("state must record the workflow with the planned mark, got id %s managed_by %s", got.ID, got.ManagedBy)
 	}
 }

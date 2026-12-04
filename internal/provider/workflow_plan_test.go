@@ -25,6 +25,8 @@ func workflowDescriptionHandler() func(http.ResponseWriter, *http.Request) {
 		mu sync.Mutex
 		// nil until a write sends the key — exactly the column's own state.
 		stored *string
+		// The same contract for the Terraform mark (#65).
+		managedBy *string
 	)
 
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +61,14 @@ func workflowDescriptionHandler() func(http.ResponseWriter, *http.Request) {
 				}
 				stored = s
 			}
+			if raw, sent := payload.Workflow["managed_by"]; sent {
+				var s *string
+				if err := json.Unmarshal(raw, &s); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				managedBy = s
+			}
 			if r.Method == http.MethodPost {
 				w.WriteHeader(http.StatusCreated)
 			}
@@ -67,6 +77,7 @@ func workflowDescriptionHandler() func(http.ResponseWriter, *http.Request) {
 		w.Header().Set("ETag", `"wf"`)
 		json.NewEncoder(w).Encode(map[string]interface{}{"workflow": map[string]interface{}{
 			"id": 42, "name": "CPU Alert", "description": stored, "status": "draft",
+			"managed_by": managedBy,
 			"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
 		}})
 	}

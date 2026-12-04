@@ -78,6 +78,9 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 			input: UpdateWorkflowInput{},
 			policy: map[string]string{
 				"name": preserves, "description": preserves, "interval_seconds": preserves,
+				// Always sent (TerraformManaged); a nil keeps the mark, and an
+				// explicit null would clear the dashboard's "Managed by Terraform".
+				"managed_by": preserves,
 			},
 		},
 		{
@@ -299,6 +302,7 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 			// description was dropsZero, which is only safe when "" is not a
 			// legal config value — it is, on an Optional attribute.
 			"name": always, "description": preserves, "interval_seconds": preserves,
+			"managed_by": preserves,
 		},
 	}, struct {
 		input  interface{}

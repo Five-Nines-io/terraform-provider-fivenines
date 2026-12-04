@@ -285,6 +285,7 @@ func (r *statusPageResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Computed:    true,
 				Validators: []validator.List{
 					listvalidator.SizeAtMost(50),
+					NoNullEntries("a section name"),
 					UniqueStrings(),
 				},
 			},

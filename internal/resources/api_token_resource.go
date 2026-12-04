@@ -125,6 +125,7 @@ func (r *apiTokenResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				)),
 				Validators: []validator.Set{
 					setvalidator.SizeAtLeast(1),
+					NoNullEntries(`"read" or "write"`),
 					setvalidator.ValueStringsAre(stringvalidator.OneOf(scopeRead, scopeWrite)),
 				},
 				PlanModifiers: []planmodifier.Set{

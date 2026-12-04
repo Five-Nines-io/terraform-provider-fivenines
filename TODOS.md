@@ -235,6 +235,12 @@
 - The framework's element validators all skip nulls by contract, so nothing else
   could catch it: a null passed every check and then marshalled as `""`, which the
   API stored and echoed back
+- Extended in #97 to every list and set a resource's configuration can set
+  (`NoNullEntries`): a null region id was sent as 0, a null target was dropped.
+  `TestResourceSchemas_ConfigurableCollectionsRefuseANullElement` fails offline
+  when a new one misses it. The data sources' id lists still reach `Read` with
+  the null and fail there, with the framework's "report this to the provider
+  developer" conversion error rather than a message naming the attribute
 - Found by: /ship testing specialist, 2026-09-04
 
 

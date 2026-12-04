@@ -259,6 +259,7 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 				Validators: []validator.Set{
 					setvalidator.SizeAtLeast(1),
+					NoNullEntries(`"ipv4" or "ipv6"`),
 					setvalidator.ValueStringsAre(stringvalidator.OneOf("ipv4", "ipv6")),
 				},
 			},
@@ -345,6 +346,7 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				ElementType: types.Int64Type,
 				Validators: []validator.List{
 					listvalidator.SizeBetween(1, 50),
+					NoNullEntries("an HTTP status code"),
 					listvalidator.ValueInt64sAre(int64validator.Between(100, 599)),
 				},
 			},
@@ -359,6 +361,7 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				ElementType: types.Int64Type,
 				Validators: []validator.List{
 					NotEmptyList(probeRegionIDsEmptyDetail),
+					NoNullEntries("a probe region id, such as an id from the fivenines_probe_regions data source"),
 					NoRepeatedIDs(),
 				},
 			},
@@ -377,6 +380,7 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 				Validators: []validator.Set{
 					setvalidator.SizeAtMost(1000),
+					NoNullEntries("an instance id, such as fivenines_instance.<name>.id"),
 					setvalidator.ValueStringsAre(stringvalidator.RegexMatches(lowercaseUUIDPattern,
 						"must be a lowercase UUID, such as fivenines_instance.<name>.id")),
 				},

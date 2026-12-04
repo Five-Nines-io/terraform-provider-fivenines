@@ -63,7 +63,7 @@ output "sets_with_unhealthy_members" {
 
 - `direction` (String) Sort direction: "asc" or "desc". Defaults to "asc".
 - `kind` (String) `replica_set` or `standalone`. Omit for both.
-- `order` (String) Column to sort by: `set_name` (the default, the order `/mongodb` lists them in; a standalone has no set name and sorts last), `kind`, `created_at` or `updated_at`.
+- `order` (String) Column to sort by: `set_name` (the default, the order `/mongodb` lists them in; a standalone has no set name, so it sorts last in ascending order and first with `direction = "desc"`), `kind`, `created_at` or `updated_at`.
 - `query` (String) Case-insensitive substring match on the replica set name, the config server set or the version (the API's `q` filter).
 - `stale` (Boolean) Freshness filter, built on the organization's offline threshold. `false` returns the deployments at least one instance is currently reporting; `true` returns the rest. The two values partition the collection -- a deployment with no reporter at all counts as stale. Omit for both.
 - `updated_since` (String) Only return deployments whose `updated_at` is at or after this ISO8601 timestamp. Inclusive. NOT a health change feed -- see `updated_at`.

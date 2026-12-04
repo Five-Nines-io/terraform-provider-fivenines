@@ -71,7 +71,7 @@ func proxmoxRowFilters(collector string) []inventoryFilter {
 			// Deep on `oneOf`: a plain copy would share the backing array with
 			// the package-level collector table, so anything that later sorted
 			// or appended to a returned filter's vocabulary would corrupt it
-			// for all twenty per-instance data sources. The function advertises
+			// for every per-instance data source. The function advertises
 			// isolation; it has to actually provide it.
 			out := make([]inventoryFilter, len(c.filters))
 			for i, f := range c.filters {

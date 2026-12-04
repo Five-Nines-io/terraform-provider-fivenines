@@ -14,7 +14,7 @@ import (
 )
 
 // The Proxmox child inventories are served on three routes with identical rows:
-// under an instance (the twenty per-instance collectors, in inventory.go), under
+// under an instance (the per-instance collectors, in inventory.go), under
 // a cluster, and -- for guests -- organization-wide. Only the route and the
 // scoping argument differ, so the row shapes are read straight off the collector
 // table rather than restated here; see proxmoxRowFields.

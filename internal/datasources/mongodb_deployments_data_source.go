@@ -233,7 +233,8 @@ func (d *mongodbDeploymentsDataSource) Schema(_ context.Context, _ datasource.Sc
 			},
 			"order": schema.StringAttribute{
 				Description: "Column to sort by: `set_name` (the default, the order `/mongodb` lists them " +
-					"in; a standalone has no set name and sorts last), `kind`, `created_at` or `updated_at`.",
+					"in; a standalone has no set name, so it sorts last in ascending order and first with " +
+					"`direction = \"desc\"`), `kind`, `created_at` or `updated_at`.",
 				Optional: true,
 				Validators: []validator.String{
 					stringvalidator.OneOf("set_name", "kind", "created_at", "updated_at"),

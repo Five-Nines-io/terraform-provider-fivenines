@@ -77,6 +77,62 @@ resource "fivenines_dashboard_visualization" "network" {
   options = {
     dimensions = ["recv", "sent"]
     stacked    = true
+    # No legend under the chart (unset is on).
+    show_legend = false
+  }
+}
+
+# Every instance that reports the metric, resolved each time the panel is read,
+# so an instance enrolled later shows up without a change here. `organization`
+# names no instance, so declare the empty list with it. series_limit keeps the
+# 10 series with the highest average over the range (1 to 50; unset is the
+# metric's own cap).
+resource "fivenines_dashboard_visualization" "fleet_cpu" {
+  dashboard_id = fivenines_dashboard.fleet.id
+  title        = "CPU, every instance"
+  metric       = "cpu_usage"
+  chart_type   = "line"
+  host_scope   = "organization"
+
+  targets = {
+    hosts = []
+  }
+
+  options = {
+    series_limit = 10
+  }
+}
+
+# A CVE count over chosen instances instead of the whole organization. If those
+# instances are all deleted later, the panel answers nothing rather than
+# widening to the organization, and selected_hosts_deleted reads true.
+resource "fivenines_dashboard_visualization" "web_cves" {
+  dashboard_id = fivenines_dashboard.fleet.id
+  title        = "CVEs on the web tier"
+  metric       = "cve_count"
+  chart_type   = "stat"
+  host_scope   = "selected"
+
+  targets = {
+    hosts = [fivenines_instance.web.id]
+  }
+}
+
+# Proxmox clusters are a target kind of their own, by the cluster's id.
+data "fivenines_proxmox_clusters" "all" {}
+
+resource "fivenines_dashboard_visualization" "quorum" {
+  dashboard_id = fivenines_dashboard.fleet.id
+  title        = "Cluster quorum"
+  metric       = "proxmox_cluster_quorate"
+  chart_type   = "stat"
+
+  targets = {
+    proxmox_clusters = [for c in data.fivenines_proxmox_clusters.all.proxmox_clusters : c.id]
+  }
+
+  options = {
+    reducer = "min"
   }
 }
 

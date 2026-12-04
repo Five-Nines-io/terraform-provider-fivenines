@@ -521,6 +521,9 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 			// always sends it, because its OWN fields carry the clear-on-nil policy
 			// (see VisualizationOptions below).
 			"layout": preserves, "targets": preserves, "options": preserves,
+			// Optional+Computed: unset in the configuration is omitted, which the
+			// API reads as "derive it from targets.hosts if sent, else leave it".
+			"host_scope": preserves,
 		},
 	}, struct {
 		input  interface{}
@@ -537,6 +540,9 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 			"reducer": clears, "group_by": clears, "dimensions": clears,
 			"limit": clears, "stacked": clears, "incident_overlay": clears,
 			"sparkline": clears, "max": clears,
+			// Same contract for the two #69 options: null is legend on and the
+			// metric's own series cap, and removing one has to send that null.
+			"show_legend": clears, "series_limit": clears,
 		},
 	}, struct {
 		input  interface{}
@@ -550,6 +556,7 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 		policy: map[string]string{
 			"hosts": preserves, "uptime_monitors": preserves, "tasks": preserves,
 			"network_devices": preserves, "ceph_clusters": preserves,
+			"proxmox_clusters": preserves,
 		},
 	}, struct {
 		input  interface{}

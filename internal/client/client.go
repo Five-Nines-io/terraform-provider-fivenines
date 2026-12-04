@@ -2802,6 +2802,45 @@ func (c *Client) DeleteDashboard(ctx context.Context, id int64) error {
 	return nil
 }
 
+// ListDashboards returns every dashboard header (no sections or panels: the
+// index publishes counts instead). `shared` is on every row.
+func (c *Client) ListDashboards(ctx context.Context) ([]Dashboard, error) {
+	return listAllPages[Dashboard](ctx, c, "/api/v1/dashboards", "dashboards", nil, 100, 0)
+}
+
+// ShareDashboard mints the dashboard's public link, or returns the one that
+// already exists: the call is idempotent, so a retry never invalidates a link
+// already handed out. The answer is the dashboard header, `share_url` included
+// for a caller allowed to share it. The URL carries the share slug, which is
+// the credential: it is never logged, and the provider never builds one itself.
+func (c *Client) ShareDashboard(ctx context.Context, id int64) (*Dashboard, error) {
+	return c.dashboardShareCall(ctx, "POST", id)
+}
+
+// UnshareDashboard revokes the public link. A no-op on a dashboard that is
+// not shared. Sharing again later mints a different slug.
+func (c *Client) UnshareDashboard(ctx context.Context, id int64) (*Dashboard, error) {
+	return c.dashboardShareCall(ctx, "DELETE", id)
+}
+
+func (c *Client) dashboardShareCall(ctx context.Context, method string, id int64) (*Dashboard, error) {
+	path := fmt.Sprintf("/api/v1/dashboards/%d/share", id)
+	resp, err := c.doRequest(ctx, method, path, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, parseError(resp)
+	}
+	var result struct {
+		Dashboard Dashboard `json:"dashboard"`
+	}
+	if err := decodeResponse(resp, &result); err != nil {
+		return nil, fmt.Errorf("decoding response: %w", err)
+	}
+	return &result.Dashboard, nil
+}
+
 // --- Dashboard sections ---
 
 func (c *Client) CreateDashboardSection(ctx context.Context, dashboardID int64, input DashboardSectionInput) (*DashboardSection, error) {
@@ -2845,8 +2884,14 @@ func (c *Client) UpdateDashboardSection(ctx context.Context, dashboardID, id int
 	return &result.Section, nil
 }
 
+// DeleteDashboardSection deletes a section and RELEASES its panels to the
+// ungrouped grid at the top of the dashboard; it never deletes them. `release`
+// is the API's default, and it is sent explicitly anyway: a panel left in the
+// section can be a fivenines_dashboard_visualization of its own, and a section
+// destroy that took it along would leave that resource pointing at nothing.
+// The other value, `delete`, is never sent.
 func (c *Client) DeleteDashboardSection(ctx context.Context, dashboardID, id int64) error {
-	path := fmt.Sprintf("/api/v1/dashboards/%d/sections/%d", dashboardID, id)
+	path := fmt.Sprintf("/api/v1/dashboards/%d/sections/%d?panels=release", dashboardID, id)
 	resp, err := c.doRequest(ctx, "DELETE", path, nil, nil)
 	if err != nil {
 		return err

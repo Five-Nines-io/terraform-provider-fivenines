@@ -17,7 +17,7 @@ resource "fivenines_dashboard" "postgres" {
 }
 
 # Audit which dashboards anyone holding a link can read without signing in.
-# Sharing is an action, not a managed field.
+# `shared` is read-only: share with the fivenines_dashboard_share resource.
 output "fleet_is_public" {
   value = fivenines_dashboard.fleet.shared
 }

@@ -32,7 +32,7 @@ resource "fivenines_dashboard" "postgres" {
 }
 
 # Audit which dashboards anyone holding a link can read without signing in.
-# Sharing is an action, not a managed field.
+# `shared` is read-only: share with the fivenines_dashboard_share resource.
 output "fleet_is_public" {
   value = fivenines_dashboard.fleet.shared
 }
@@ -55,8 +55,8 @@ output "fleet_is_public" {
 - `created_at` (String) Creation timestamp.
 - `id` (Number) Unique identifier.
 - `section_count` (Number) How many collapsible sections the dashboard groups its panels into.
-- `share_url` (String, Sensitive) The public link, or null when the dashboard is not shared. The URL contains the share slug, which is the credential.
-- `shared` (Boolean) Whether a public share link exists. Sharing is an action, not a managed field: use the dashboard's Share button or the API. Reconcile this across tenants to audit which dashboards are readable without signing in.
+- `share_url` (String, Sensitive) The public link as the API returns it, or null when the dashboard is not shared. Also null for a token without the `write` scope, or whose member may not share the dashboard, while `shared` still reads `true`. The URL contains the share slug, which is the credential.
+- `shared` (Boolean) Whether a public share link exists. Read-only here: share a dashboard with the `fivenines_dashboard_share` resource, whose destroy revokes the link. A link created with the dashboard's Share button reads `true` and plans nothing. Reconcile this across tenants to audit which dashboards are readable without signing in.
 - `updated_at` (String) Last update timestamp. The dashboard row's own — editing a panel does not move it.
 - `visualization_count` (Number) How many panels the dashboard holds, ungrouped ones included.
 

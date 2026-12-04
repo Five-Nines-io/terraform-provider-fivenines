@@ -20,6 +20,7 @@ func TestDashboardSchemas_ValidateImplementation(t *testing.T) {
 		"fivenines_dashboard":               NewDashboardResource(),
 		"fivenines_dashboard_section":       NewDashboardSectionResource(),
 		"fivenines_dashboard_visualization": NewDashboardVisualizationResource(),
+		"fivenines_dashboard_share":         NewDashboardShareResource(),
 	}
 
 	for name, r := range tests {
@@ -269,6 +270,8 @@ func TestMapVisualizationToState_OptionsKeepShapeWhenDeclared(t *testing.T) {
 		"incident_overlay": types.BoolNull(),
 		"sparkline":        types.BoolNull(),
 		"max":              types.Float64Null(),
+		"show_legend":      types.BoolNull(),
+		"series_limit":     types.Int64Null(),
 	})
 	if diags.HasError() {
 		t.Fatalf("building the declared object: %v", diags)
@@ -316,11 +319,12 @@ func TestVisualizationInputFromPlan_AlwaysSendsOptions(t *testing.T) {
 
 func TestVisualizationInputFromPlan_TargetsAndLayout(t *testing.T) {
 	targets, diags := types.ObjectValue(visualizationTargetsAttrTypes, map[string]attr.Value{
-		"hosts":           stringListValue([]string{"host-uuid-1"}),
-		"uptime_monitors": stringListValue(nil),
-		"tasks":           types.ListNull(types.StringType),
-		"network_devices": types.ListNull(types.StringType),
-		"ceph_clusters":   types.ListNull(types.StringType),
+		"hosts":            stringListValue([]string{"host-uuid-1"}),
+		"uptime_monitors":  stringListValue(nil),
+		"tasks":            types.ListNull(types.StringType),
+		"network_devices":  types.ListNull(types.StringType),
+		"ceph_clusters":    types.ListNull(types.StringType),
+		"proxmox_clusters": types.ListNull(types.StringType),
 	})
 	if diags.HasError() {
 		t.Fatalf("building targets: %v", diags)
@@ -374,6 +378,8 @@ func TestOptionsFromPlanRoundTrip(t *testing.T) {
 		"incident_overlay": types.BoolNull(),
 		"sparkline":        types.BoolValue(false),
 		"max":              types.Float64Value(100),
+		"show_legend":      types.BoolValue(false),
+		"series_limit":     types.Int64Value(5),
 	})
 	if diags.HasError() {
 		t.Fatalf("building options: %v", diags)
@@ -398,6 +404,14 @@ func TestOptionsFromPlanRoundTrip(t *testing.T) {
 	}
 	if got.Max == nil || *got.Max != 100 {
 		t.Errorf("unexpected max %v", got.Max)
+	}
+	// show_legend=false is the only way to hide a legend (null is on), so it
+	// has to reach the wire as a real false.
+	if got.ShowLegend == nil || *got.ShowLegend {
+		t.Errorf("expected show_legend=false to be sent as false, got %v", got.ShowLegend)
+	}
+	if got.SeriesLimit == nil || *got.SeriesLimit != 5 {
+		t.Errorf("unexpected series_limit %v", got.SeriesLimit)
 	}
 }
 
@@ -581,11 +595,12 @@ func TestVisualizationInputFromPlan_UnknownTargetKindIsOmitted(t *testing.T) {
 	// would tell the API to replace that kind with nothing, which on a PATCH is
 	// a real detach rather than the no-op it looks like.
 	targets, diags := types.ObjectValue(visualizationTargetsAttrTypes, map[string]attr.Value{
-		"hosts":           stringListValue([]string{"host-uuid-1"}),
-		"uptime_monitors": types.ListUnknown(types.StringType),
-		"tasks":           types.ListUnknown(types.StringType),
-		"network_devices": types.ListUnknown(types.StringType),
-		"ceph_clusters":   types.ListUnknown(types.StringType),
+		"hosts":            stringListValue([]string{"host-uuid-1"}),
+		"uptime_monitors":  types.ListUnknown(types.StringType),
+		"tasks":            types.ListUnknown(types.StringType),
+		"network_devices":  types.ListUnknown(types.StringType),
+		"ceph_clusters":    types.ListUnknown(types.StringType),
+		"proxmox_clusters": types.ListUnknown(types.StringType),
 	})
 	if diags.HasError() {
 		t.Fatalf("building targets: %v", diags)
@@ -601,10 +616,11 @@ func TestVisualizationInputFromPlan_UnknownTargetKindIsOmitted(t *testing.T) {
 		t.Errorf("expected the configured hosts to be sent, got %v", input.Targets.Hosts)
 	}
 	for name, got := range map[string]*[]string{
-		"uptime_monitors": input.Targets.UptimeMonitors,
-		"tasks":           input.Targets.Tasks,
-		"network_devices": input.Targets.NetworkDevices,
-		"ceph_clusters":   input.Targets.CephClusters,
+		"uptime_monitors":  input.Targets.UptimeMonitors,
+		"tasks":            input.Targets.Tasks,
+		"network_devices":  input.Targets.NetworkDevices,
+		"ceph_clusters":    input.Targets.CephClusters,
+		"proxmox_clusters": input.Targets.ProxmoxClusters,
 	} {
 		if got != nil {
 			t.Errorf("expected unknown %s to be omitted, got %v", name, *got)
@@ -653,11 +669,12 @@ func TestVisualizationInputFromPlan_UndeclaredTargetsAreNotSent(t *testing.T) {
 	// holds none. Sending them would make an unrelated title edit replace the
 	// panel's entities with Terraform's last known set.
 	planned, diags := types.ObjectValue(visualizationTargetsAttrTypes, map[string]attr.Value{
-		"hosts":           stringListValue([]string{"host-uuid-1"}),
-		"uptime_monitors": stringListValue(nil),
-		"tasks":           stringListValue(nil),
-		"network_devices": stringListValue(nil),
-		"ceph_clusters":   stringListValue(nil),
+		"hosts":            stringListValue([]string{"host-uuid-1"}),
+		"uptime_monitors":  stringListValue(nil),
+		"tasks":            stringListValue(nil),
+		"network_devices":  stringListValue(nil),
+		"ceph_clusters":    stringListValue(nil),
+		"proxmox_clusters": types.ListNull(types.StringType),
 	})
 	if diags.HasError() {
 		t.Fatalf("building targets: %v", diags)
@@ -693,5 +710,173 @@ func TestVisualizationInputFromPlan_UndeclaredTargetsAreNotSent(t *testing.T) {
 	// The attribute the configuration DOES own still goes out.
 	if input.Title == nil || *input.Title != "Renamed" {
 		t.Errorf("expected the configured title to be sent, got %v", input.Title)
+	}
+}
+
+// --- #69: host_scope, selected_hosts_deleted, proxmox targets, legend, series limit ---
+
+func TestHostScopeToState(t *testing.T) {
+	organization := "organization"
+	selected := "selected"
+	cases := map[string]struct {
+		read  *string
+		prior types.String
+		want  types.String
+	}{
+		// An instance metric's panel charting targets.hosts reads null where
+		// `selected` was written: the two are one value, or the apply fails.
+		"null read keeps a planned selected": {nil, types.StringValue(selected), types.StringValue(selected)},
+		"null read with nothing planned":     {nil, types.StringNull(), types.StringNull()},
+		"null read over an unknown plan":     {nil, types.StringUnknown(), types.StringNull()},
+		// Only `selected` is equivalent to null: a planned organization that
+		// reads null is real drift and must show.
+		"null read does not keep organization": {nil, types.StringValue(organization), types.StringNull()},
+		"read wins over a different prior":     {&organization, types.StringValue(selected), types.StringValue(organization)},
+		"read selected":                        {&selected, types.StringUnknown(), types.StringValue(selected)},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := hostScopeToState(tc.read, tc.prior); !got.Equal(tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMapVisualizationToState_HostScopeAndSelectedHostsDeleted(t *testing.T) {
+	panel := newTestVisualization()
+	panel.Metric = "cve_count"
+	panel.TargetKind = "organization"
+	scope := "selected"
+	panel.HostScope = &scope
+	panel.Targets.Hosts = []string{}
+	panel.SelectedHostsDeleted = true
+
+	state := &dashboardVisualizationModel{}
+	mapVisualizationToState(panel, 12, state)
+
+	if state.HostScope.ValueString() != "selected" {
+		t.Errorf("expected host_scope selected, got %v", state.HostScope)
+	}
+	if !state.SelectedHostsDeleted.ValueBool() {
+		t.Error("expected selected_hosts_deleted true")
+	}
+
+	// A metric with no scope reads null, and the flag false.
+	other := newTestVisualization()
+	state = &dashboardVisualizationModel{}
+	mapVisualizationToState(other, 12, state)
+	if !state.HostScope.IsNull() {
+		t.Errorf("expected a null host_scope, got %v", state.HostScope)
+	}
+	if state.SelectedHostsDeleted.IsNull() || state.SelectedHostsDeleted.ValueBool() {
+		t.Errorf("expected selected_hosts_deleted false, got %v", state.SelectedHostsDeleted)
+	}
+}
+
+func TestMapVisualizationToState_ProxmoxClusterTargets(t *testing.T) {
+	panel := newTestVisualization()
+	panel.Metric = "proxmox_cluster_quorate"
+	panel.TargetKind = "proxmox_clusters"
+	panel.Targets.Hosts = []string{}
+	panel.Targets.ProxmoxClusters = []string{"pve-uuid-1"}
+
+	state := &dashboardVisualizationModel{}
+	mapVisualizationToState(panel, 12, state)
+
+	clusters := state.Targets.Attributes()["proxmox_clusters"].(types.List)
+	if len(clusters.Elements()) != 1 {
+		t.Errorf("expected one proxmox cluster, got %v", clusters)
+	}
+
+	// A server that predates the key decodes it as nil: an empty list, never a
+	// null that an Optional+Computed list would plan around.
+	panel.Targets.ProxmoxClusters = nil
+	mapVisualizationToState(panel, 12, state)
+	clusters = state.Targets.Attributes()["proxmox_clusters"].(types.List)
+	if clusters.IsNull() || len(clusters.Elements()) != 0 {
+		t.Errorf("expected an empty proxmox_clusters list, got %v", clusters)
+	}
+}
+
+func TestMapVisualizationToState_LegendAndSeriesLimit(t *testing.T) {
+	panel := newTestVisualization()
+	legend := false
+	limit := int64(5)
+	panel.Options = client.VisualizationOptions{ShowLegend: &legend, SeriesLimit: &limit}
+
+	// Undeclared block, but the panel stores settings: the block shows, so a
+	// legend hidden in the dashboard plans its removal like any other option.
+	state := &dashboardVisualizationModel{}
+	mapVisualizationToState(panel, 12, state)
+
+	if state.Options.IsNull() {
+		t.Fatal("expected an options block for a panel storing show_legend=false")
+	}
+	options := state.Options.Attributes()
+	if v := options["show_legend"].(types.Bool); v.IsNull() || v.ValueBool() {
+		t.Errorf("expected show_legend false, got %v", v)
+	}
+	if v := options["series_limit"].(types.Int64); v.ValueInt64() != 5 {
+		t.Errorf("expected series_limit 5, got %v", v)
+	}
+}
+
+func TestVisualizationInputFromPlan_HostScopeOnlyWhenConfigured(t *testing.T) {
+	plan := &dashboardVisualizationModel{
+		Metric:    types.StringValue("cve_count"),
+		HostScope: types.StringValue("organization"), // the prior value, planned
+	}
+	config := &dashboardVisualizationModel{
+		Metric:    types.StringValue("cve_count"),
+		HostScope: types.StringNull(),
+	}
+
+	// Unset in the configuration: omitted, so the API keeps (or derives) the
+	// scope instead of Terraform re-asserting its last known one.
+	if got := visualizationInputFromPlan(plan, config).HostScope; got != nil {
+		t.Errorf("expected an unconfigured host_scope to be omitted, got %q", *got)
+	}
+
+	config.HostScope = types.StringValue("organization")
+	if got := visualizationInputFromPlan(plan, config).HostScope; got == nil || *got != "organization" {
+		t.Errorf("expected host_scope organization, got %v", got)
+	}
+}
+
+// --- fivenines_dashboard_share ---
+
+func TestMapDashboardShareToState(t *testing.T) {
+	url := "https://fivenines.io/share/dashboard/fake-slug"
+	state := &dashboardShareModel{}
+	mapDashboardShareToState(&client.Dashboard{ID: 12, Shared: true, ShareURL: &url}, 12, state)
+
+	if state.ID.ValueInt64() != 12 || state.DashboardID.ValueInt64() != 12 {
+		t.Errorf("unexpected ids: %v/%v", state.ID, state.DashboardID)
+	}
+	if state.ShareURL.ValueString() != url {
+		t.Errorf("expected the API's url, got %v", state.ShareURL)
+	}
+
+	// A token that may not reveal the link reads shared with no url: state
+	// holds null, never a URL the provider rebuilt itself.
+	mapDashboardShareToState(&client.Dashboard{ID: 12, Shared: true}, 12, state)
+	if !state.ShareURL.IsNull() {
+		t.Errorf("expected a withheld url to map to null, got %v", state.ShareURL)
+	}
+}
+
+func TestDashboardShareSchema_URLIsSensitive(t *testing.T) {
+	resp := &resource.SchemaResponse{}
+	NewDashboardShareResource().Schema(context.Background(), resource.SchemaRequest{}, resp)
+	attr, ok := resp.Schema.Attributes["share_url"]
+	if !ok {
+		t.Fatal("share_url missing from the schema")
+	}
+	if !attr.IsSensitive() {
+		t.Error("share_url carries the credential and must be Sensitive")
+	}
+	if attr.IsOptional() || attr.IsRequired() {
+		t.Error("share_url must be Computed only: the provider never takes or builds one")
 	}
 }

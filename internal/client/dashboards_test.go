@@ -219,10 +219,21 @@ func TestClient_UpdateDashboardSection_SendsPosition(t *testing.T) {
 	}
 }
 
+// A section destroy releases its panels to the ungrouped grid, and says so on
+// the wire rather than leaning on the API default: a panel left in the section
+// may be a fivenines_dashboard_visualization of its own. `panels` is a query
+// parameter only (the API answers 400 to one in the body), and `delete` is
+// never sent.
 func TestClient_DeleteDashboardSection(t *testing.T) {
 	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "DELETE" || r.URL.Path != "/api/v1/dashboards/12/sections/41" {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.URL.Query()["panels"]; len(got) != 1 || got[0] != "release" {
+			t.Errorf("expected panels=release, got %v", got)
+		}
+		if raw, _ := io.ReadAll(r.Body); len(raw) != 0 {
+			t.Errorf("expected no body, got %s", raw)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -520,5 +531,192 @@ func TestClient_GetVisualization_SanitizesETag(t *testing.T) {
 	}
 	if etag != `"panel-1"` {
 		t.Errorf("expected the -gzip suffix stripped, got %q", etag)
+	}
+}
+
+// --- Share link ---
+
+func TestClient_ShareDashboard(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/dashboards/12/share" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		// 200, not 201: sharing is idempotent and may return the existing link.
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"dashboard": map[string]interface{}{
+				"id": 12, "name": "Fleet health", "shared": true,
+				"share_url":     "https://fivenines.io/share/dashboard/fake-slug",
+				"section_count": 0, "visualization_count": 0,
+			},
+		})
+	})
+
+	d, err := c.ShareDashboard(context.Background(), 12)
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if !d.Shared || d.ShareURL == nil || *d.ShareURL != "https://fivenines.io/share/dashboard/fake-slug" {
+		t.Errorf("expected the API's share url, got shared=%v url=%v", d.Shared, d.ShareURL)
+	}
+}
+
+func TestClient_UnshareDashboard(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "DELETE" || r.URL.Path != "/api/v1/dashboards/12/share" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"dashboard": map[string]interface{}{"id": 12, "shared": false, "share_url": nil},
+		})
+	})
+
+	d, err := c.UnshareDashboard(context.Background(), 12)
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if d.Shared || d.ShareURL != nil {
+		t.Errorf("expected an unshared dashboard, got shared=%v url=%v", d.Shared, d.ShareURL)
+	}
+}
+
+// A caller who may not share gets 403 from POST /share; it must surface as an
+// error, never as a dashboard decoded from the error body.
+func TestClient_ShareDashboard_ForbiddenIsAnError(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"error":"You may not share this dashboard"}`))
+	})
+
+	if _, err := c.ShareDashboard(context.Background(), 12); !IsForbidden(err) {
+		t.Fatalf("expected a 403 APIError, got %v", err)
+	}
+}
+
+func TestClient_ListDashboards(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/v1/dashboards" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		page := 1
+		rows := []interface{}{map[string]interface{}{"id": 1, "name": "tf-acc-a", "shared": true, "created_at": "2026-12-01T00:00:00Z"}}
+		if r.URL.Query().Get("page") == "2" {
+			page = 2
+			rows = []interface{}{map[string]interface{}{"id": 2, "name": nil, "shared": false, "created_at": "2026-12-01T00:00:00Z"}}
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"dashboards": rows,
+			"meta":       map[string]interface{}{"current_page": page, "total_pages": 2, "total_count": 2, "per_page": 1},
+		})
+	})
+
+	got, err := c.ListDashboards(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if len(got) != 2 || got[0].ID != 1 || !got[0].Shared || got[1].Name != nil {
+		t.Errorf("unexpected dashboards: %+v", got)
+	}
+}
+
+// --- #69 panel fields ---
+
+func TestClient_GetVisualization_HostScopeLegendSeriesLimitProxmox(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"visualization": map[string]interface{}{
+				"id": 88, "metric": "cpu_usage", "target_kind": "hosts", "chart_type": "line",
+				"host_scope": "organization", "selected_hosts_deleted": true,
+				"targets": map[string]interface{}{
+					"hosts": []string{}, "uptime_monitors": []string{}, "tasks": []string{},
+					"network_devices": []string{}, "ceph_clusters": []string{},
+					"proxmox_clusters": []string{"pve-uuid-1"},
+				},
+				"options": map[string]interface{}{"show_legend": false, "series_limit": 5},
+			},
+		})
+	})
+
+	panel, _, err := c.GetVisualization(context.Background(), 12, 88)
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if panel.HostScope == nil || *panel.HostScope != "organization" {
+		t.Errorf("expected host_scope organization, got %v", panel.HostScope)
+	}
+	if !panel.SelectedHostsDeleted {
+		t.Error("expected selected_hosts_deleted true")
+	}
+	if len(panel.Targets.ProxmoxClusters) != 1 || panel.Targets.ProxmoxClusters[0] != "pve-uuid-1" {
+		t.Errorf("expected the proxmox cluster target, got %v", panel.Targets.ProxmoxClusters)
+	}
+	if panel.Options.ShowLegend == nil || *panel.Options.ShowLegend {
+		t.Error("expected show_legend=false to survive as a real false, not a null")
+	}
+	if panel.Options.SeriesLimit == nil || *panel.Options.SeriesLimit != 5 {
+		t.Errorf("expected series_limit 5, got %v", panel.Options.SeriesLimit)
+	}
+}
+
+func TestClient_UpdateVisualization_HostScopeAndNewOptionsEncoding(t *testing.T) {
+	var bodies []map[string]map[string]interface{}
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]map[string]interface{}
+		raw, _ := io.ReadAll(r.Body)
+		json.Unmarshal(raw, &body)
+		bodies = append(bodies, body)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"visualization": map[string]interface{}{"id": 88, "metric": "cpu_usage"},
+		})
+	})
+
+	// Unset scope, unset new options.
+	if _, err := c.UpdateVisualization(context.Background(), 12, 88, "", VisualizationInput{
+		Metric: "cpu_usage", Options: &VisualizationOptions{},
+	}); err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	// Set scope, set options, a proxmox target.
+	scope := "selected"
+	legend := false
+	limit := int64(7)
+	clusters := []string{"pve-uuid-1"}
+	if _, err := c.UpdateVisualization(context.Background(), 12, 88, "", VisualizationInput{
+		Metric:    "proxmox_cluster_quorate",
+		HostScope: &scope,
+		Targets:   &VisualizationTargetsInput{ProxmoxClusters: &clusters},
+		Options:   &VisualizationOptions{ShowLegend: &legend, SeriesLimit: &limit},
+	}); err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	unset := bodies[0]["visualization"]
+	// An unset scope is OMITTED: the API then derives or keeps it. A null would
+	// be the same on the wire today, but omission is the documented "left alone".
+	if _, present := unset["host_scope"]; present {
+		t.Errorf("expected an unset host_scope to be omitted, got %v", unset["host_scope"])
+	}
+	// The two new options are sent as null when unset, like every other option:
+	// a null clears them back to on / the metric's cap.
+	opts, _ := unset["options"].(map[string]interface{})
+	for _, key := range []string{"show_legend", "series_limit"} {
+		if v, present := opts[key]; !present || v != nil {
+			t.Errorf("expected option %q sent as null, got present=%v value=%v", key, present, v)
+		}
+	}
+
+	set := bodies[1]["visualization"]
+	if set["host_scope"] != "selected" {
+		t.Errorf("expected host_scope selected, got %v", set["host_scope"])
+	}
+	opts, _ = set["options"].(map[string]interface{})
+	if opts["show_legend"] != false || opts["series_limit"] != float64(7) {
+		t.Errorf("unexpected options: %v", opts)
+	}
+	targets, _ := set["targets"].(map[string]interface{})
+	if list, _ := targets["proxmox_clusters"].([]interface{}); len(list) != 1 {
+		t.Errorf("expected one proxmox cluster, got %v", targets["proxmox_clusters"])
+	}
+	if _, present := targets["hosts"]; present {
+		t.Error("expected unmentioned target kinds to stay omitted")
 	}
 }

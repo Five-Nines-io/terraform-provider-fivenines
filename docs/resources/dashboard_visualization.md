@@ -92,6 +92,62 @@ resource "fivenines_dashboard_visualization" "network" {
   options = {
     dimensions = ["recv", "sent"]
     stacked    = true
+    # No legend under the chart (unset is on).
+    show_legend = false
+  }
+}
+
+# Every instance that reports the metric, resolved each time the panel is read,
+# so an instance enrolled later shows up without a change here. `organization`
+# names no instance, so declare the empty list with it. series_limit keeps the
+# 10 series with the highest average over the range (1 to 50; unset is the
+# metric's own cap).
+resource "fivenines_dashboard_visualization" "fleet_cpu" {
+  dashboard_id = fivenines_dashboard.fleet.id
+  title        = "CPU, every instance"
+  metric       = "cpu_usage"
+  chart_type   = "line"
+  host_scope   = "organization"
+
+  targets = {
+    hosts = []
+  }
+
+  options = {
+    series_limit = 10
+  }
+}
+
+# A CVE count over chosen instances instead of the whole organization. If those
+# instances are all deleted later, the panel answers nothing rather than
+# widening to the organization, and selected_hosts_deleted reads true.
+resource "fivenines_dashboard_visualization" "web_cves" {
+  dashboard_id = fivenines_dashboard.fleet.id
+  title        = "CVEs on the web tier"
+  metric       = "cve_count"
+  chart_type   = "stat"
+  host_scope   = "selected"
+
+  targets = {
+    hosts = [fivenines_instance.web.id]
+  }
+}
+
+# Proxmox clusters are a target kind of their own, by the cluster's id.
+data "fivenines_proxmox_clusters" "all" {}
+
+resource "fivenines_dashboard_visualization" "quorum" {
+  dashboard_id = fivenines_dashboard.fleet.id
+  title        = "Cluster quorum"
+  metric       = "proxmox_cluster_quorate"
+  chart_type   = "stat"
+
+  targets = {
+    proxmox_clusters = [for c in data.fivenines_proxmox_clusters.all.proxmox_clusters : c.id]
+  }
+
+  options = {
+    reducer = "min"
   }
 }
 
@@ -150,6 +206,7 @@ resource "fivenines_dashboard_visualization" "noisiest_hosts" {
 
 - `chart_type` (String) The panel type. Must be one the metric can render.
 - `description` (String) Panel description. Stored stripped of surrounding whitespace, and a blank one is stored as no description at all.
+- `host_scope` (String) Which instances the panel reads. On a CVE panel (`cve_count`, `cve_actionable_count`): `organization` counts the whole organization, `selected` the instances in `targets.hosts`. On an instance metric's panel (`cpu_usage`, ...): `organization` charts every instance that reports the metric, resolved each time the panel is read, and `selected` charts `targets.hosts`. `organization` beside instances in `targets.hosts` is refused: declare `targets = { hosts = [] }` with it. Any other metric takes no scope, and reads null. Leave it unset and the API derives it (on a CVE panel from `targets.hosts`: instances mean `selected`, none `organization`) and keeps a scope chosen in the dashboard; removing it from the configuration leaves the panel's scope as it is. An instance metric's panel reads null where `selected` was set, and the two are treated as the same value, so `selected` plans no change.
 - `layout` (Attributes) Grid geometry in 24-column gridstack space, relative to the panel's own section. Omit it and the dashboard places the panel and keeps owning the position — it is read back into state but never written, so dragging the panel in the UI survives an unrelated change here. `x + w` may not exceed 24. (see [below for nested schema](#nestedatt--layout))
 - `options` (Attributes) Panel settings. Which ones apply depends on the panel type; an inapplicable one is stored and ignored. Leaving a setting unset means the panel renders the metric's own default, and removing one from the configuration clears it back to that default rather than leaving the old value behind. (see [below for nested schema](#nestedatt--options))
 - `section` (String) The NAME of a section on this dashboard, or unset for the ungrouped grid at the top. A name that does not exist is an error — create the `fivenines_dashboard_section` first and reference its `name`, which also gives Terraform the dependency it needs to order the two.
@@ -161,7 +218,8 @@ resource "fivenines_dashboard_visualization" "noisiest_hosts" {
 - `created_at` (String) Creation timestamp.
 - `id` (Number) Unique identifier.
 - `query_resources` (List of String) What this panel reads from the metrics query API. Empty is meaningful: the Postgres-backed metrics (uptime, SSL expiry, org incident and CVE stats) query no time series at all.
-- `target_kind` (String) Which of the `targets` lists this metric binds, derived from the metric: `organization`, `hosts`, `uptime_monitors`, `tasks`, `network_devices` or `ceph_clusters`. `organization` means the metric is org-wide and takes no entities.
+- `selected_hosts_deleted` (Boolean) True when `host_scope` is `selected` and none of those instances exists any more: the panel answers nothing, and the dashboard shows a note in its place. Read-only.
+- `target_kind` (String) Which of the `targets` lists this metric binds, derived from the metric: `organization`, `hosts`, `uptime_monitors`, `tasks`, `network_devices`, `ceph_clusters` or `proxmox_clusters`. `organization` means the metric is org-wide and takes no entities (a CVE metric's optional instance filter aside, see `host_scope`).
 - `updated_at` (String) Last update timestamp.
 
 <a id="nestedatt--layout"></a>
@@ -186,6 +244,8 @@ Optional:
 - `limit` (Number) Series cap for `top_n` and `pie` panels. Defaults to 10.
 - `max` (Number) Full-scale value for a `gauge` panel.
 - `reducer` (String) How a single-value or collection panel collapses a series. `sum` is rejected for percentage metrics, and the availability metrics accept only `avg`, `min` and `max`.
+- `series_limit` (Number) How many series a time-series panel (`line`, `area`, `bar`) keeps: the ones with the highest average over the range, 1 to 50. Unset uses the metric's own cap (10 for a `vm_*` or `process_*` metric, every series otherwise). Not `limit`, which is the `top_n` and `pie` cap.
+- `show_legend` (Boolean) Whether a time-series panel draws its legend under the chart. Unset is on, `false` hides it, and removing it turns the legend back on.
 - `sparkline` (Boolean) Draw a trend line under a `stat` or `gauge` panel. Needs a real time series, so it does not apply to the availability metrics.
 - `stacked` (Boolean) Stack the series on a time-series panel.
 
@@ -198,6 +258,7 @@ Optional:
 - `ceph_clusters` (List of String) Ceph cluster UUIDs.
 - `hosts` (List of String) Instance (host) UUIDs.
 - `network_devices` (List of String) Network device UUIDs.
+- `proxmox_clusters` (List of String) Proxmox cluster ids, the `id` of an entry in the `fivenines_proxmox_clusters` data source (not its `cluster_key`), for a `proxmox_cluster_*` metric.
 - `tasks` (List of String) Task UUIDs.
 - `uptime_monitors` (List of String) Uptime monitor UUIDs.
 

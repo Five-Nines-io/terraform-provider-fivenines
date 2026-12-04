@@ -225,6 +225,7 @@ func TestSweep_coversEveryKind(t *testing.T) {
 	f.indexes["instances"] = []map[string]any{{"id": "8", "display_name": "tf-acc-h", "created_at": old}}
 	f.indexes["host_groups"] = []map[string]any{{"id": 9, "name": "tf-acc-i", "created_at": old}}
 	f.indexes["services"] = []map[string]any{{"id": "0f2f1e9e-5b3a-4f6e-9a6a-00000000000a", "name": "tf-acc-j", "created_at": old}}
+	f.indexes["dashboards"] = []map[string]any{{"id": 11, "name": "tf-acc-k", "created_at": old}}
 
 	res := Sweep(context.Background(), c, now, false)
 
@@ -267,6 +268,37 @@ func TestSweep_unnamedWebhookIsRecognisedByItsURL(t *testing.T) {
 		t.Errorf("DELETEs %v, want integrations 1 and 9", f.deletes)
 	}
 	if got := paths(res.TooYoung); strings.Join(got, ",") != "fivenines_integration/2" {
+		t.Errorf("too young %v", got)
+	}
+}
+
+// The dashboard suite shares a dashboard, so a crashed run can leave a public
+// link behind: the sweep has to delete a shared tf-acc- dashboard exactly like
+// an unshared one (the link goes with the dashboard), keep everything else,
+// and survive the legacy dashboard whose name reads null. Dashboards go first,
+// since their panels point at the hosts, monitors and tasks swept after them.
+func TestSweep_dashboardsSharedOrNot(t *testing.T) {
+	f, c := newFake(t)
+	old := ago(2 * time.Hour)
+	f.indexes["dashboards"] = []map[string]any{
+		{"id": 1, "name": "tf-acc-dash-1", "shared": true, "share_url": nil, "created_at": old},
+		{"id": 2, "name": "tf-acc-dash-2", "shared": false, "share_url": nil, "created_at": old},
+		{"id": 3, "name": "Fleet health", "shared": true, "share_url": nil, "created_at": old},
+		{"id": 4, "name": nil, "shared": false, "share_url": nil, "created_at": old},
+		{"id": 5, "name": "tf-acc-dash-5", "shared": false, "share_url": nil, "created_at": ago(time.Minute)},
+	}
+	f.indexes["status_pages"] = []map[string]any{{"id": 7, "name": "tf-acc-page-1", "created_at": old}}
+
+	res := Sweep(context.Background(), c, now, false)
+
+	if len(res.Errors) != 0 {
+		t.Fatalf("unexpected errors: %v", res.Errors)
+	}
+	want := "/api/v1/dashboards/1,/api/v1/dashboards/2,/api/v1/status_pages/7"
+	if strings.Join(f.deletes, ",") != want {
+		t.Errorf("DELETEs %v, want %s", f.deletes, want)
+	}
+	if got := paths(res.TooYoung); strings.Join(got, ",") != "fivenines_dashboard/5" {
 		t.Errorf("too young %v", got)
 	}
 }

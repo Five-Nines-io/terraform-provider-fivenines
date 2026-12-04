@@ -127,6 +127,7 @@ func (p *fiveninesProvider) Resources(_ context.Context) []func() resource.Resou
 		resources.NewDashboardResource,
 		resources.NewDashboardSectionResource,
 		resources.NewDashboardVisualizationResource,
+		resources.NewDashboardShareResource,
 	}
 }
 

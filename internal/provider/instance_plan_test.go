@@ -345,8 +345,9 @@ resource "fivenines_instance" "test" {
 
 // The reconcile half of the `_set` contract. A credential the server no
 // longer holds (a mongodb_password the dashboard's "Enable MongoDB on the
-// other members" copied over from a member that stores none, for one) reads
-// its `_set` boolean false on refresh, which clears the
+// other members" copied over from a member that stores none, for one; the
+// fake simulates it on redis_password) reads its `_set` boolean false on
+// refresh, which clears the
 // configured value out of state (storedSecret) — so the next plan re-sends
 // the credential instead of reporting "No changes" against a host that holds
 // none. Applying then restores it and the plan settles.

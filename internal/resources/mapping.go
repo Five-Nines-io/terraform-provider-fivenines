@@ -273,8 +273,8 @@ func slicesEqual(a, b []string) bool {
 // storedSecret reconciles a write-only credential with the API's only
 // readable signal about it, the paired `<name>_set` boolean. While a secret
 // is stored, the configured value stays in state as written (the API cannot
-// echo it). When the API reports none stored (refused server-side: a blank,
-// or a Linux-only credential on a Windows host; or a MongoDB password the
+// echo it). When the API reports none stored (dropped server-side: a
+// Linux-only credential on a Windows host; or a MongoDB password the
 // dashboard's "Enable MongoDB on the other members" replaced with a source
 // member's empty one; see instanceSecret for the other ways a stored one
 // goes), keeping the configured value would leave `terraform plan` claiming

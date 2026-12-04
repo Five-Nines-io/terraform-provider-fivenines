@@ -158,6 +158,13 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 			}
 			f.mon[k] = v
 		}
+		if v, ok := attrs["probe_region_ids"].([]interface{}); ok {
+			// The API reads the regions through a join with no ORDER BY: the
+			// database's order, here the regions' ids, never the one written.
+			regions := slices.Clone(v)
+			slices.SortFunc(regions, func(a, b interface{}) int { return jsonInt(a) - jsonInt(b) })
+			f.mon["probe_region_ids"] = regions
+		}
 		if v, ok := attrs["ip_families"]; ok {
 			families := ipv4First(v)
 			f.mon["ip_families"] = families

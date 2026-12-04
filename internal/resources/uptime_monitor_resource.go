@@ -349,7 +349,8 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 			},
 			"probe_region_ids": schema.ListAttribute{
-				Description: "Probe region IDs to check from. Defaults to all active regions.",
+				Description: "Probe region IDs to check from. Defaults to all active regions. Any order: " +
+					"a list holding the same regions as the API's keeps the order it was written in.",
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.Int64Type,
@@ -1307,7 +1308,10 @@ func (r *uptimeMonitorResource) mapToState(ctx context.Context, m *client.Uptime
 	case len(m.ProbeRegionIDs) > 0:
 		regionsList, d := types.ListValueFrom(ctx, types.Int64Type, m.ProbeRegionIDs)
 		diags.Append(d...)
-		state.ProbeRegionIDs = regionsList
+		// The API reads the regions through a join with no ORDER BY, so their
+		// order is the database's, not the one written. The same regions keep
+		// the order the plan or the state held; a changed set takes the API's.
+		state.ProbeRegionIDs = keepListOrder(regionsList, state.ProbeRegionIDs)
 	case isEmptyList(state.ProbeRegionIDs):
 		// probe_region_ids became explicitly clearable alongside the other
 		// protocol-scoped attributes, so it needs the same pinned-empty rule they

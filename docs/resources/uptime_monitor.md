@@ -150,7 +150,7 @@ resource "fivenines_uptime_monitor" "staging" {
 - `keyword_absent` (Boolean) If true, alert when the keyword IS found (absent check).
 - `paused` (Boolean) Whether the monitor is paused.
 - `port` (Number) Port to monitor (required for tcp protocol). 1-65535.
-- `probe_region_ids` (List of Number) Probe region IDs to check from. Defaults to all active regions.
+- `probe_region_ids` (List of Number) Probe region IDs to check from. Defaults to all active regions. Any order: a list holding the same regions as the API's keeps the order it was written in.
 - `recovery_count` (Number) Number of consecutive passing check rounds before a down monitor reads up again. 1-10. Left out on create, the server's default applies (3). Left out later, the stored value is kept: monitors created by provider releases that defaulted it to 1 keep that 1 until you set another value.
 - `timeout_seconds` (Number) Timeout in seconds. 1-15.
 - `url` (String) URL to monitor (required for https protocol).

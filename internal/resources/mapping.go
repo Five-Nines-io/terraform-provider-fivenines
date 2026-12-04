@@ -93,6 +93,50 @@ func stringListValue(values []string) types.List {
 	return list
 }
 
+// keepListOrder maps a list of ids the API reads back in an order of its own
+// choosing onto state. `prior` is what the plan (on a write) or the state (on a
+// refresh) held.
+//
+// When prior is a known list holding exactly the elements read (the same
+// values, each as many times, in any order), prior is returned, so the order
+// the configuration wrote them in survives the round trip. Anything else (a
+// member added, dropped or repeated a different number of times, or a prior
+// that is null or unknown, as on import) returns read: a real change of
+// membership is the API's answer, in the API's order.
+//
+// Values compare exactly, with no normalization, because that is what the API
+// compares: a visualization target id that differs from the stored one only in
+// case is refused as "not found" rather than matched, so treating the two as
+// equal here would hide a difference the server sees.
+//
+// Elements are keyed by their String() form, which is unambiguous for the
+// string and number elements this is used with (a string is quoted, null and
+// unknown have markers of their own).
+func keepListOrder(read, prior types.List) types.List {
+	if read.IsNull() || read.IsUnknown() || prior.IsNull() || prior.IsUnknown() {
+		return read
+	}
+	readElems, priorElems := read.Elements(), prior.Elements()
+	if len(readElems) != len(priorElems) {
+		return read
+	}
+	counts := make(map[string]int, len(readElems))
+	for _, e := range readElems {
+		counts[e.String()]++
+	}
+	for _, e := range priorElems {
+		if e.IsNull() || e.IsUnknown() {
+			return read
+		}
+		key := e.String()
+		if counts[key] == 0 {
+			return read
+		}
+		counts[key]--
+	}
+	return prior
+}
+
 // optionalStringListValue is stringListValue for a list the API sends as null
 // when it stores nothing for it — which is a different answer from [].
 func optionalStringListValue(values []string) types.List {

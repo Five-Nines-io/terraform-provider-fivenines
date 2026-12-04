@@ -685,7 +685,9 @@ regions than it checks from. The plan now refuses that, naming both attributes
 and the fix (lower `confirmation_count`, or keep more regions), where the apply
 used to fail with the API's `422`. A region list known only at apply (another
 resource's output) is checked when the apply plans the monitor again, so the
-apply stops with the same error before any request. A plan that replaces
+apply stops with the same error before any request, unless it replaces the
+monitor destroy-first: the old one is deleted by then, and an apply with a count
+that fits creates it again. A plan that replaces
 the monitor (`-replace`, `replace_triggered_by`) is checked against the stored
 count too, so set `confirmation_count` in a replacement that also narrows the
 regions.

@@ -38,7 +38,7 @@ func TestDNSExpectedRecordsFollowState(t *testing.T) {
 
 	unknown := types.ListUnknown(types.StringType)
 	null := types.ListNull(types.StringType)
-	seeded := stringList(t, "93.184.215.14")
+	seeded := stringList(t, "198.51.100.14")
 	empty := stringList(t)
 	proto := func(v string) tftypes.Value {
 		if v == "?" {

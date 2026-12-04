@@ -19,7 +19,7 @@ import (
 // as the #57 / #60 plan tests, which seeds the way Uptime::ResultProcessorJob
 // does (firstDNSCheck).
 
-const dnsSeedRecord = "93.184.215.14"
+const dnsSeedRecord = "198.51.100.14"
 
 func newDNSSeedFake(t *testing.T) *uptimeFake {
 	fake := newUptimeFake(t)

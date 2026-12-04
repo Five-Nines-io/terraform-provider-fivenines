@@ -895,7 +895,7 @@ func TestMapUptimeMonitorToState_DNSExpectedRecords(t *testing.T) {
 			// The probe's seed replaces a [] the plan held: on a refresh the
 			// configuration leaving the attribute out adopts it.
 			name:      "a seed over an empty prior is read back",
-			apiValue:  []string{"93.184.215.14"},
+			apiValue:  []string{"198.51.100.14"},
 			prior:     emptyList,
 			wantElems: 1,
 		},

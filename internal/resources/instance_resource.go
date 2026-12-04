@@ -241,15 +241,14 @@ func instanceSecret(description string) schema.StringAttribute {
 		Optional:  true,
 		Sensitive: true,
 		Validators: []validator.String{
-			// A blank means "keep the stored value" to the API — Rails
-			// `blank?`, which counts Unicode spaces (NBSP, vertical tab, NEL)
-			// as blank where Go's ASCII-only \s does not — and state would
-			// claim a credential the server silently discarded. The same
-			// reason the MQTT broker credentials reject an empty string.
-			stringvalidator.RegexMatches(
-				regexp.MustCompile(`[^\s\v\p{Z}\x{85}]`),
-				"must contain a non-whitespace character",
-			),
+			// A blank means "keep the stored value" to the API (Rails
+			// `blank?`, which counts Unicode spaces such as NBSP, vertical tab
+			// and NEL as blank), and state would claim a credential the
+			// server silently discarded. The same reason the MQTT broker
+			// credentials reject an empty string.
+			notBlankValidator{detail: "Value must contain a non-whitespace character. The API reads a " +
+				"blank value, Unicode spaces included, as \"keep the stored credential\", so state would " +
+				"claim a credential the server discarded. Omit the attribute to keep the stored one."},
 		},
 	}
 }

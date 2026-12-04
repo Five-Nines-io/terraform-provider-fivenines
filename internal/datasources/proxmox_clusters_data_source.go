@@ -312,8 +312,9 @@ func (d *proxmoxClusterDataSource) Schema(_ context.Context, _ datasource.Schema
 	// id is the argument here, not a computed column.
 	attrs["id"] = schema.StringAttribute{
 		Description: "The cluster's uuid. NOT its `cluster_key` -- see `fivenines_proxmox_clusters`. A " +
-			"malformed id is a 404, never a 500.",
-		Required: true,
+			"malformed id is a 404, never a 500. An empty id is refused at plan time.",
+		Required:   true,
+		Validators: singleItemIDValidators(),
 	}
 	attrs["reporters"] = schema.ListNestedAttribute{
 		Description: "The per-host breakdown -- the \"Reporting Hosts\" table from the dashboard, which " +

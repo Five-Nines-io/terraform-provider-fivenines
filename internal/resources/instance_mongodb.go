@@ -36,9 +36,17 @@ const mongodbX509 = "MONGODB-X509"
 
 // settingStringClearable is settingStringTrimmed for a field the server stores
 // as null when it is blank. "" is how a configuration clears one; the state
-// keeps the "" (optionalNonEmptyStringOrKeep), so the plan stays empty.
+// keeps the "" (optionalNonEmptyStringOrKeep), so the plan stays empty. Any
+// other blank is refused: the server's `strip` leaves a no-break space alone
+// but its `presence` reads it as blank, so the value would be stored as null
+// and the state, which keeps only "", would read back null against the plan.
 func settingStringClearable(description string) schema.StringAttribute {
-	return settingStringTrimmed(description + " Set `\"\"` to clear it.")
+	attribute := settingStringTrimmed(description + " Set `\"\"` to clear it; any other blank value " +
+		"(whitespace only, Unicode spaces included) is refused.")
+	attribute.Validators = append(attribute.Validators, notBlankValidator{allowEmpty: true,
+		detail: "The API stores a value of only whitespace (Unicode spaces such as a no-break space " +
+			"included) as null, so the apply could never match the plan. Set \"\" to clear the setting."})
+	return attribute
 }
 
 func mongodbHost() schema.StringAttribute {
@@ -52,8 +60,11 @@ func mongodbHost() schema.StringAttribute {
 
 func mongodbAuthSource() schema.StringAttribute {
 	attribute := settingStringTrimmed("The database the MongoDB user was created in. The server stores " +
-		"`admin` until one is set, so a blank value is refused: omit the attribute instead.")
-	attribute.Validators = append(attribute.Validators, notBlankSetting{stored: "admin"})
+		"`admin` until one is set, so a blank value (whitespace only, Unicode spaces included) is " +
+		"refused: omit the attribute instead.")
+	attribute.Validators = append(attribute.Validators, notBlankValidator{detail: "The API stores a " +
+		"blank value as admin (whitespace only is blank, Unicode spaces included), so the apply could " +
+		"never match the plan. Omit the attribute to keep what the instance has, or write admin explicitly."})
 	return attribute
 }
 
@@ -68,29 +79,6 @@ func mongodbAuthMechanism() schema.StringAttribute {
 		stringvalidator.OneOf(append([]string{""}, mongodbAuthMechanisms...)...),
 	}
 	return attribute
-}
-
-// notBlankSetting refuses "" on a setting whose blank the server replaces with
-// a default: the plan would promise "" and the apply read back the default.
-type notBlankSetting struct {
-	stored string
-}
-
-func (v notBlankSetting) Description(_ context.Context) string {
-	return "must not be blank"
-}
-
-func (v notBlankSetting) MarkdownDescription(ctx context.Context) string {
-	return v.Description(ctx)
-}
-
-func (v notBlankSetting) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
-	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() || req.ConfigValue.ValueString() != "" {
-		return
-	}
-	resp.Diagnostics.AddAttributeError(req.Path, "Blank Value",
-		"The API stores a blank value as "+v.stored+", so the apply could never match the plan. "+
-			"Omit the attribute to keep what the instance has, or write "+v.stored+" explicitly.")
 }
 
 // The host rules of HostMongodbSetting#address_format, themselves the agent's
@@ -129,8 +117,8 @@ func (v mongodbHostValidator) ValidateString(_ context.Context, req validator.St
 // "" when it stores it as written.
 func mongodbHostProblem(value string) string {
 	switch {
-	case value == "":
-		return "The API stores a blank host as 127.0.0.1, so the apply could never match the plan. " +
+	case railsBlank(value):
+		return "The API stores a blank host as 127.0.0.1 (whitespace only is blank, Unicode spaces included), so the apply could never match the plan. " +
 			"Omit the attribute to keep what the instance has, or write 127.0.0.1 explicitly."
 	case strings.HasPrefix(value, "/"):
 		if mongodbSocketPath(value) {
@@ -191,7 +179,7 @@ func (r *instanceResource) ValidateConfig(ctx context.Context, req resource.Vali
 			"mongodb_auth_mechanism = \"MONGODB-X509\" authenticates with the client certificate, which "+
 				"only a TLS connection presents: set mongodb_tls = true.")
 	}
-	if !keyFile.IsNull() && !keyFile.IsUnknown() && keyFile.ValueString() == "" {
+	if !keyFile.IsNull() && !keyFile.IsUnknown() && railsBlank(keyFile.ValueString()) {
 		resp.Diagnostics.AddAttributeError(path.Root("mongodb_tls_certificate_key_file"),
 			"MONGODB-X509 Needs a Client Certificate",
 			"mongodb_auth_mechanism = \"MONGODB-X509\" takes its identity from the client certificate: "+

@@ -192,7 +192,13 @@
   copies of a cross-field rule drift
 - Found by: /ship Codex adversarial pass, 2026-09-04
 
-### Sensitive attributes elsewhere still use value-echoing validators
+### ~~Sensitive attributes elsewhere still use value-echoing validators~~
+- Fixed in #82. `instanceSecret()` refuses a blank with `notBlankValidator`
+  (`internal/resources/validators.go`), built on `railsBlank`, the package's one
+  blank check, and its diagnostic names the attribute, never the value. The
+  `mongodb_*` settings use the same validator. The library validators still on
+  Sensitive attributes are `LengthAtLeast` / `LengthAtMost`, which report a
+  length, not the value
 - `stringvalidator.RegexMatches` (and every library string validator) formats its
   diagnostic through `validatordiag`, which appends `, got: <value>`. Terraform
   does NOT redact a Sensitive attribute inside a provider diagnostic, so any

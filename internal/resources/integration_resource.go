@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
@@ -324,7 +323,7 @@ func validateName(name types.String, resp *resource.ValidateConfigResponse) {
 	// Rails' blank? (behind `presence` and the presence validations) is wider
 	// than strip: a name of only Unicode spaces (NBSP, U+2028) is blank to the
 	// server, and a webhook's falls back to its URL.
-	case strings.TrimFunc(value, unicode.IsSpace) == "":
+	case railsBlank(value):
 		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name",
 			"The name is blank. Set a name, or remove the argument where the type allows it.")
 	case strings.Trim(value, rubyStripCutset) != value:

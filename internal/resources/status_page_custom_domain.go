@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -54,11 +53,6 @@ func normalizeCustomDomain(s string) string {
 // only, unlike `blank?`: a no-break space survives a strip.
 func isRubyStripSpace(r rune) bool {
 	return r == 0 || r == ' ' || (r >= '\t' && r <= '\r')
-}
-
-// railsBlank is Rails' String#blank?: empty, or only Unicode whitespace.
-func railsBlank(s string) bool {
-	return strings.TrimFunc(s, unicode.IsSpace) == ""
 }
 
 // canonicalCustomDomainValidator rejects a custom_domain the server would store

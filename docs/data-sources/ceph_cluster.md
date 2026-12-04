@@ -64,7 +64,7 @@ data "fivenines_metric_query" "ceph_capacity" {
 
 ### Required
 
-- `fsid` (String) The cluster fsid -- the identifier, not a row id. Unique within your organization.
+- `fsid` (String) The cluster fsid -- the identifier, not a row id. Unique within your organization. An empty fsid is refused at plan time.
 
 ### Read-Only
 

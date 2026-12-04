@@ -200,11 +200,10 @@
   Sensitive attributes print no value: `LengthAtLeast` / `LengthAtMost` report a
   length, and `custom_headers`' `KeysAre(RegexMatches(...))` echoes a header
   NAME, which is not the secret (the value is)
-- Not part of this entry, and still open: `fivenines_mqtt_broker`'s `username` /
-  `password` refuse only `""` (`LengthAtLeast(1)`), while the server's
-  `broker_params` drops any `blank?` credential, so one of only whitespace
-  (Unicode spaces included) passes the plan and is discarded.
-  `notBlankValidator` is the fix
+- Fixed in #89: `fivenines_mqtt_broker`'s `username` / `password` refused only
+  `""` (`LengthAtLeast(1)`), while the server's `broker_params` drops any
+  `blank?` credential, so one of only whitespace passed the plan and was
+  discarded. Both now use `notBlankValidator` (`mqttCredentialNotBlank`)
 - `stringvalidator.RegexMatches` (and every library string validator) formats its
   diagnostic through `validatordiag`, which appends `, got: <value>`. Terraform
   does NOT redact a Sensitive attribute inside a provider diagnostic, so any

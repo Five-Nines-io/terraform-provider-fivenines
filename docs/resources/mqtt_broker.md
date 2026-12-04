@@ -54,7 +54,7 @@ resource "fivenines_mqtt_broker" "lab" {
 - `password` (String, Sensitive) Broker password. Write-only: the API never returns it, so `password_set` reports whether one is stored. Same preserve-on-omission rule as `username`, with the same exception: a change to `host`, `port` or `tls` requires it again.
 - `port` (Number) Broker port. Defaults to 1883 (8883 is the usual TLS port).
 - `tls` (Boolean) Whether the watcher connects over TLS.
-- `username` (String, Sensitive) Broker username. Write-only: the API never returns it, so `username_set` reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back, except when `host`, `port` or `tls` change: the API then requires it again, so set it in the configuration that makes the change. Clear one from the dashboard.
+- `username` (String, Sensitive) Broker username. Write-only: the API never returns it, so `username_set` reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back, except when `host`, `port` or `tls` change: the API then requires it again, so set it in the configuration that makes the change. Neither Terraform nor the dashboard can clear a stored username: only an API request that sends it as null does.
 - `watcher_host_id` (String) UUID of the instance that subscribes to this broker and reports topic state. Must be an instance in your organization — the watcher is shipped these credentials decrypted. Until one is assigned, nothing is collected.
 
 ### Read-Only

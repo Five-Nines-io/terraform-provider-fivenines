@@ -99,7 +99,8 @@ func (r *mqttBrokerResource) Schema(_ context.Context, _ resource.SchemaRequest,
 					"whether one is stored. Setting it rotates the stored value; dropping it from the " +
 					"configuration leaves that value alone rather than wiping a credential Terraform cannot " +
 					"read back, except when `host`, `port` or `tls` change: the API then requires it again, " +
-					"so set it in the configuration that makes the change. Clear one from the dashboard.",
+					"so set it in the configuration that makes the change. Neither Terraform nor the dashboard " +
+					"can clear a stored username: only an API request that sends it as null does.",
 				Optional:  true,
 				Sensitive: true,
 				Validators: []validator.String{
@@ -175,7 +176,7 @@ func (r *mqttBrokerResource) Schema(_ context.Context, _ resource.SchemaRequest,
 // value the server discarded.
 var mqttCredentialNotBlank = notBlankValidator{detail: "Value must contain a non-whitespace character. The API " +
 	"reads a blank value, Unicode spaces included, as \"keep the stored credential\", so state would record a " +
-	"value the server discarded. Omit the attribute to keep the stored one, or clear it from the dashboard."}
+	"value the server discarded. Omit the attribute to keep the stored one."}
 
 // mqttReentryTriggers are the attributes whose change makes the API ask for
 // every stored credential again: they decide where the watcher sends its
@@ -225,7 +226,8 @@ func (r *mqttBrokerResource) ModifyPlan(ctx context.Context, req resource.Modify
 	}
 
 	resp.Diagnostics.AddError(credentialReentrySummary, credentialReentryDetail("MQTT broker", changed, dropped,
-		mqttReentryTriggers, ", or clear the stored credential in the FiveNines dashboard first"))
+		mqttReentryTriggers, ". Any value is accepted and replaces the stored one: neither Terraform nor the "+
+			"dashboard can clear a stored credential, only an API request that sends it as null"))
 }
 
 func (r *mqttBrokerResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {

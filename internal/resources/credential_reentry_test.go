@@ -83,7 +83,7 @@ func TestMQTTBrokerModifyPlan_CredentialReentry(t *testing.T) {
 		{name: "port moved, credentials dropped", edit: func(m *mqttBrokerModel) {
 			m.Port = types.Int64Value(8883)
 			m.Username, m.Password = types.StringNull(), types.StringNull()
-		}, want: []string{"changes `port`,", "no longer sets `username` and `password`", "`host`, `port` or `tls`", "dashboard"}},
+		}, want: []string{"changes `port`,", "no longer sets `username` and `password`", "`host`, `port` or `tls`", "neither Terraform nor the dashboard"}},
 		{name: "host and tls moved, password dropped", edit: func(m *mqttBrokerModel) {
 			m.Host = types.StringValue("mqtt2.internal")
 			m.TLS = types.BoolValue(true)
@@ -327,6 +327,8 @@ func TestCanonicalPollAddress(t *testing.T) {
 		{"2001:db8::1", "[2001:db8::1]:1161"},
 		// A bare IPv6 address keeps no port: this is another address.
 		{"2001:db8::1", "2001:db8::1:1161"},
+		// The brackets keep the port apart from the address.
+		{"[2001:db8::1]:1161", "2001:db8::1:1161"},
 	}
 	for _, pair := range different {
 		if a, b := canonicalPollAddress(pair[0]), canonicalPollAddress(pair[1]); a == b {

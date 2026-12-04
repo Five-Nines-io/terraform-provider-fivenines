@@ -3,6 +3,7 @@ package provider_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -286,5 +287,133 @@ resource "fivenines_uptime_monitor" "test" {
 				Check:  resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "host_ids.#", "0"),
 			},
 		},
+	})
+}
+
+// #80, item 1 against the real API: a monitor created on two regions without
+// confirmation_count holds the server's 2. Narrowing the regions to one while
+// the configuration still leaves the count out is refused at plan time, so
+// nothing reaches the API; setting the count as the message says applies.
+// The regions come from the data source, so they are known at plan time.
+func TestAccUptimeMonitor_confirmationCountWithinRegions(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-monitor")
+
+	config := func(regions, extra string) string {
+		return fmt.Sprintf(providerConfig+`
+data "fivenines_probe_regions" "all" {}
+
+# The API reads the regions back in id order, and probe_region_ids is a list:
+# the ids are sorted here (zero-padded, as sort() compares strings) so the
+# planned list is the one read back.
+locals {
+  padded  = sort([for r in data.fivenines_probe_regions.all.regions : format("%%010d", r.id) if r.status == "active"])
+  regions = [for id in local.padded : tonumber(id)]
+}
+
+resource "fivenines_uptime_monitor" "test" {
+  name             = %[1]q
+  protocol         = "https"
+  url              = "https://example.com/health"
+  probe_region_ids = %[2]s
+%[3]s
+}
+`, name, regions, extra)
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckUptimeMonitorDestroyed(),
+		Steps: []resource.TestStep{
+			{
+				Config: config(`slice(local.regions, 0, 2)`, ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "probe_region_ids.#", "2"),
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "confirmation_count", "2"),
+				),
+			},
+			{
+				Config:   config(`slice(local.regions, 0, 1)`, ""),
+				PlanOnly: true,
+				ExpectError: regexp.MustCompile(`(?s)confirmation_count is above the number of probe regions.*` +
+					`keeps its\s+stored 2`),
+			},
+			{
+				Config: config(`slice(local.regions, 0, 1)`, `  confirmation_count = 1`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "probe_region_ids.#", "1"),
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "confirmation_count", "1"),
+				),
+			},
+		},
+	})
+}
+
+// #80, items 2 and 3 against the real API, as far as the suite can take
+// them: a pinned ip_version goes with a move into dns and the API takes it
+// (the dashboard switch that made the resend necessary is out of the suite's
+// reach: the plan test covers that), and a move out of dns with an unchanged
+// ip_families plans with a warning, sends no list and converges.
+func TestAccUptimeMonitor_dnsMovesWithPinnedIPVersions(t *testing.T) {
+	https := func(name, ip string) string {
+		return fmt.Sprintf(providerConfig+`
+resource "fivenines_uptime_monitor" "test" {
+  name     = %[1]q
+  protocol = "https"
+  url      = "https://example.com/health"
+%[2]s
+}
+`, name, ip)
+	}
+	dns := func(name, ip string) string {
+		return fmt.Sprintf(providerConfig+`
+resource "fivenines_uptime_monitor" "test" {
+  name            = %[1]q
+  protocol        = "dns"
+  hostname        = "example.com"
+  dns_record_type = "A"
+%[2]s
+}
+`, name, ip)
+	}
+
+	t.Run("into dns with ip_version", func(t *testing.T) {
+		name := acctest.RandomWithPrefix("tf-acc-monitor")
+		resource.Test(t, resource.TestCase{
+			PreCheck:                 func() { testAccPreCheck(t) },
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			CheckDestroy:             testAccCheckUptimeMonitorDestroyed(),
+			Steps: []resource.TestStep{
+				{Config: https(name, `  ip_version = "ipv4"`)},
+				{
+					Config: dns(name, `  ip_version = "ipv4"`),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "protocol", "dns"),
+						resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "ip_version", "ipv4"),
+						resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "ip_families.#", "1"),
+					),
+				},
+			},
+		})
+	})
+
+	t.Run("out of dns with ip_families", func(t *testing.T) {
+		name := acctest.RandomWithPrefix("tf-acc-monitor")
+		resource.Test(t, resource.TestCase{
+			PreCheck:                 func() { testAccPreCheck(t) },
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			CheckDestroy:             testAccCheckUptimeMonitorDestroyed(),
+			Steps: []resource.TestStep{
+				{Config: dns(name, `  ip_families = ["ipv4"]`)},
+				{
+					Config: https(name, `  ip_families = ["ipv4"]`),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "protocol", "https"),
+						resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "ip_families.#", "1"),
+						resource.TestCheckTypeSetElemAttr("fivenines_uptime_monitor.test", "ip_families.*", "ipv4"),
+					),
+				},
+			},
+		})
 	})
 }

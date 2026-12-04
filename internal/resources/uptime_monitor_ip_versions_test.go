@@ -360,6 +360,31 @@ func TestUptimeMonitorResource_IPVersionsAndLinksBodies(t *testing.T) {
 			want:   map[string]string{"ip_version": "", "ip_families": "[ipv4]"},
 		},
 		{
+			// #80: the deprecated alias needs the same resend. A dns monitor
+			// reads the column, which the dashboard's switches leave stale
+			// (here "auto" while only IPv4 is on, so state reads "ipv4").
+			name:   "a configured ip_version goes with a move into dns, unchanged or not",
+			plan:   map[string]tftypes.Value{"protocol": str("dns"), "url": tftypes.NewValue(tftypes.String, nil), "hostname": str("example.com"), "ip_version": str("ipv4"), "ip_families": unknownSet},
+			state:  map[string]tftypes.Value{"protocol": str("https"), "url": str("https://example.com/health"), "ip_version": str("ipv4"), "ip_families": strSet("ipv4")},
+			config: map[string]tftypes.Value{"protocol": str("dns"), "url": tftypes.NewValue(tftypes.String, nil), "hostname": str("example.com"), "ip_version": str("ipv4"), "ip_families": tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil)},
+			want:   map[string]string{"ip_version": "ipv4", "ip_families": ""},
+		},
+		{
+			// Leaving dns, the API refuses any IP version in the request.
+			name:   "an unchanged ip_version stays home on a move out of dns",
+			plan:   map[string]tftypes.Value{"protocol": str("https"), "url": str("https://example.com/health"), "hostname": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "ip_version": str("ipv4"), "ip_families": unknownSet},
+			state:  map[string]tftypes.Value{"protocol": str("dns"), "hostname": str("example.com"), "ip_version": str("ipv4"), "ip_families": strSet("ipv4")},
+			config: map[string]tftypes.Value{"protocol": str("https"), "url": str("https://example.com/health"), "ip_version": str("ipv4"), "ip_families": tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil)},
+			want:   map[string]string{"ip_version": "", "ip_families": ""},
+		},
+		{
+			name:   "an unchanged ip_version stays home on a dns monitor that stays dns",
+			plan:   map[string]tftypes.Value{"protocol": str("dns"), "name": str("Renamed"), "hostname": str("example.com"), "ip_version": str("ipv4"), "ip_families": strSet("ipv4")},
+			state:  map[string]tftypes.Value{"protocol": str("dns"), "hostname": str("example.com"), "ip_version": str("ipv4"), "ip_families": strSet("ipv4")},
+			config: map[string]tftypes.Value{"protocol": str("dns"), "name": str("Renamed"), "hostname": str("example.com"), "ip_version": str("ipv4"), "ip_families": tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil)},
+			want:   map[string]string{"ip_version": "", "ip_families": ""},
+		},
+		{
 			name:  "an emptied host_ids is sent as []",
 			plan:  map[string]tftypes.Value{"host_ids": strSet()},
 			state: map[string]tftypes.Value{"host_ids": strSet("x", "y")},

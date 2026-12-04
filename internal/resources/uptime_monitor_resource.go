@@ -34,6 +34,7 @@ var (
 	_ resource.Resource                   = &uptimeMonitorResource{}
 	_ resource.ResourceWithImportState    = &uptimeMonitorResource{}
 	_ resource.ResourceWithValidateConfig = &uptimeMonitorResource{}
+	_ resource.ResourceWithModifyPlan     = &uptimeMonitorResource{}
 )
 
 // protocolRequirements lists the attributes each protocol needs. It mirrors the
@@ -215,7 +216,10 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					`"ipv4" or "ipv6" (that one alone). Sent only when the configuration changes it, never ` +
 					`beside ip_families (the two conflict). Left out, the monitor keeps the server's value ` +
 					`and this attribute reads it back: the API reads back the word last written while it ` +
-					`still names the versions on, else a word derived from them. Configuration generated ` +
+					`still names the versions on, else a word derived from them. Set, it is also sent with a ` +
+					`move into dns, whose monitor reads it from the stored setting rather than the dashboard's ` +
+					`switches. A move out of dns can take two applies, as for ip_families (the plan warns). ` +
+					`Configuration generated ` +
 					`at import (terraform plan -generate-config-out) writes both attributes: delete ` +
 					`ip_version from it.`,
 				DeprecationMessage: "Use ip_families instead. ip_version is the API's deprecated alias of it, " +
@@ -244,7 +248,9 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					`version (no AAAA record, say). A version the target cannot use (an IP-literal url or ` +
 					`hostname of the other version) is refused too. The API takes a move out of dns and the IP ` +
 					`versions in two requests: leave ip_families out for the apply that changes the ` +
-					`protocol from dns, then set it again. Conflicts with ip_version.`,
+					`protocol from dns, then set it again (a plan that moves out of dns with it set warns; ` +
+					`the API takes the two together on a monitor that never checked versions separately). ` +
+					`Conflicts with ip_version.`,
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.StringType,
@@ -291,10 +297,18 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					"At least 1, and at most the number of probe regions the monitor checks from. Going " +
 					"above that does NOT silently reduce: the API clamps on create, which fails the apply " +
 					"with an inconsistent-result error, and rejects the same value with a 422 on every later " +
-					"update. Keep it at or below `length(probe_region_ids)`. Left out on create, the server " +
+					"update. Keep it at or below `length(probe_region_ids)`: when both are known at plan time, " +
+					"a larger value is refused there. Left out on create, the server " +
 					"sets it to the number of regions the monitor checks from (every one must fail). Left " +
 					"out later, the stored value is kept: it is not recomputed when probe_region_ids " +
-					"changes, so a smaller region list can make it too large (422). Monitors created by " +
+					"changes, so a smaller region list can make it too large, which the plan refuses. A " +
+					"region list known only at apply (another resource's output) is checked when Terraform " +
+					"plans the monitor again during the apply: a refusal there stops an update or a create before " +
+					"its request, and comes after the old monitor is deleted in a destroy-first replacement (an " +
+					"omitted count there takes the server's default and is not refused). A plan that replaces " +
+					"the monitor (-replace, replace_triggered_by) is checked against the stored value too, " +
+					"before Terraform plans the replacement: set confirmation_count in such a plan if it also " +
+					"narrows a region list known at plan time. Monitors created by " +
 					"provider releases that defaulted it to 1 keep that 1 until you set another value.",
 				Optional: true,
 				Computed: true,
@@ -670,6 +684,137 @@ func forbiddenProtocolAttributes(values map[string]attr.Value, protocol types.St
 	return setAttributes(values, protocolForbidden[protocol.ValueString()])
 }
 
+// ModifyPlan holds the checks that need the prior state, which ValidateConfig
+// never sees: the quorum against the regions (an omitted confirmation_count
+// keeps the stored one) and the move out of dns.
+func (r *uptimeMonitorResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return // destroy
+	}
+	var plan, config uptimeMonitorModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	var state *uptimeMonitorModel
+	if !req.State.Raw.IsNull() {
+		state = &uptimeMonitorModel{}
+		resp.Diagnostics.Append(req.State.Get(ctx, state)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+
+	// A plan that changes nothing sends nothing, so it is never refused: a
+	// monitor the server already holds in that state (a region removed under
+	// it) must not block every plan of the configuration.
+	if state == nil || !req.Plan.Raw.Equal(req.State.Raw) {
+		checkQuorumWithinRegions(plan, config, state, &resp.Diagnostics)
+	}
+	warnIPVersionsOnMoveOutOfDNS(config, state, &resp.Diagnostics)
+}
+
+// checkQuorumWithinRegions refuses a confirmation_count above the number of
+// probe regions, when both are known at plan time. The API refuses it with a
+// 422 on an update and lowers it to the region count on a create, which then
+// reads back different from the plan (an inconsistent result).
+//
+// The count is the planned one: the configuration's, or on an update the
+// stored one it keeps when the configuration leaves it out (#60's
+// UseStateForUnknown). The regions are the configuration's, or on an update
+// the stored ones when the configuration leaves them out: Update does not send
+// an omitted list, so the server keeps the stored regions, though the plan
+// shows the computed attribute unknown. Anything unknown (a region list from
+// another resource) waits for the apply: Terraform plans the resource again
+// once it is known, and this check refuses it then, before any request (a
+// destroy-first replacement has deleted the old monitor by then). An
+// empty list (every active region on a create, no limit on an update) and a
+// create that omits the regions (every active region, a number only the server
+// knows) are left to the server.
+func checkQuorumWithinRegions(plan, config uptimeMonitorModel, state *uptimeMonitorModel, diags *diag.Diagnostics) {
+	count := plan.ConfirmationCount
+	if count.IsNull() || count.IsUnknown() {
+		return
+	}
+	regions := config.ProbeRegionIDs
+	if regions.IsNull() && state != nil {
+		regions = state.ProbeRegionIDs
+	}
+	if regions.IsNull() || regions.IsUnknown() {
+		return
+	}
+	distinct := map[int64]bool{}
+	for _, elem := range regions.Elements() {
+		v, ok := elem.(types.Int64)
+		// A null element is no region id (read as one it would be id 0): the
+		// request is the API's to refuse, not a list to count.
+		if !ok || v.IsUnknown() || v.IsNull() {
+			return
+		}
+		distinct[v.ValueInt64()] = true
+	}
+	n := int64(len(distinct))
+	if n == 0 || count.ValueInt64() <= n {
+		return
+	}
+
+	kept := ""
+	if config.ConfirmationCount.IsNull() {
+		kept = fmt.Sprintf(" confirmation_count is not in the configuration, so the monitor keeps its "+
+			"stored %d.", count.ValueInt64())
+	}
+	diags.AddAttributeError(
+		path.Root("confirmation_count"),
+		"confirmation_count is above the number of probe regions",
+		fmt.Sprintf("confirmation_count is %d, but probe_region_ids names %d region(s), and a monitor "+
+			"cannot need more failing regions than it checks from: the API refuses it (422) on an update, "+
+			"and lowers it on a create, which fails the apply.%s Set confirmation_count to %d or less, or "+
+			"add regions to probe_region_ids.", count.ValueInt64(), n, kept, n),
+	)
+}
+
+// warnIPVersionsOnMoveOutOfDNS warns on the plan that changes the protocol
+// from dns with ip_families or ip_version set. On a monitor that has version
+// rows (it checked IPv4 and IPv6 separately before it became a dns monitor),
+// the API refuses either attribute in the request that takes it out of dns
+// ("in two requests", UptimeMonitor#read_api_ip_versions), so Update does not
+// resend an unchanged value on that move, and a changed one is refused: either
+// way the value is settled by a second apply. The provider cannot see whether
+// the monitor has those rows (a dns monitor reads families as []), so the
+// warning says when it applies. A warning, not an error: the move itself is
+// valid, and on a monitor without rows the API takes the value at once.
+func warnIPVersionsOnMoveOutOfDNS(config uptimeMonitorModel, state *uptimeMonitorModel, diags *diag.Diagnostics) {
+	if state == nil || state.Protocol.ValueString() != "dns" {
+		return
+	}
+	if config.Protocol.IsNull() || config.Protocol.IsUnknown() || config.Protocol.ValueString() == "dns" {
+		return
+	}
+	// ip_version and ip_families conflict, so at most one is set.
+	name := "ip_families"
+	if config.IPFamilies.IsNull() {
+		if config.IPVersion.IsNull() {
+			return
+		}
+		name = "ip_version"
+	}
+	diags.AddAttributeWarning(
+		path.Root(name),
+		"Moving out of dns can take a second apply for "+name,
+		fmt.Sprintf("This plan changes the protocol from \"dns\" to %[1]q with %[2]s set. If the monitor "+
+			"checked IPv4 and IPv6 separately before it became a dns monitor, the API refuses the IP "+
+			"versions in the request that moves it out of dns, so this apply cannot set them: a value that "+
+			"differs from the monitor's is refused (422), and an unchanged one is not sent, so if the "+
+			"versions the monitor checks once it leaves dns differ from it, this apply ends with an "+
+			"inconsistent-result error and the next one sends the value. To move in two clean steps, "+
+			"remove %[2]s from the configuration for this apply (the monitor keeps its IP versions), then "+
+			"set it again and apply once more. A plan that replaces the monitor (-replace, "+
+			"replace_triggered_by) creates it with %[2]s at once and needs neither step.",
+			config.Protocol.ValueString(), name),
+	)
+}
+
 func (r *uptimeMonitorResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
 		return
@@ -887,7 +1032,19 @@ func (r *uptimeMonitorResource) Update(ctx context.Context, req resource.UpdateR
 	// and UseStateForUnknown), so it never differs and is never sent; and
 	// whichever IP attribute the configuration changes, the plan modifier
 	// leaves the other unknown, so the two are never sent together.
-	if !plan.IPVersion.IsNull() && !plan.IPVersion.IsUnknown() && !plan.IPVersion.Equal(state.IPVersion) {
+	//
+	// A configured ip_version also goes with a move into dns, unchanged or
+	// not, as ip_families does below: a dns monitor reads its versions from
+	// the ip_version column, which the dashboard's switches never write, so on
+	// a monitor whose switches moved since the column was last written the
+	// alias would read back the stale column, not the value planned. The API
+	// takes it there: once the request makes the monitor dns its versions are
+	// not switches (UptimeMonitor#ip_versions_switched? is false for dns), and
+	// an ip_version sent alone is written to the column. A plan that changes
+	// the protocol holds ip_version only from the configuration
+	// (ipVersionsFollowState leaves an omitted one unknown).
+	entersDNS := state.Protocol.ValueString() != "dns" && plan.Protocol.ValueString() == "dns"
+	if !plan.IPVersion.IsNull() && !plan.IPVersion.IsUnknown() && (!plan.IPVersion.Equal(state.IPVersion) || entersDNS) {
 		v := plan.IPVersion.ValueString()
 		input.IPVersion = &v
 	}
@@ -902,9 +1059,11 @@ func (r *uptimeMonitorResource) Update(ctx context.Context, req resource.UpdateR
 	// (ipVersionsFollowState), so it is never sent here. A move into dns
 	// needs it as much: a dns monitor reads its versions from the ip_version
 	// column, which the dashboard's switches never write, so the list is what
-	// keeps them as planned. Only a move out of dns goes without it: the API
-	// refuses any list in that request ("in two requests"), as the
-	// ip_families description tells.
+	// keeps them as planned. Only a move out of dns goes without it: on a
+	// monitor that checked each version separately before it became a dns
+	// monitor, the API refuses any list in that request ("in two requests"),
+	// as the ip_families description tells, and an unchanged list needs no
+	// sending on any monitor.
 	leavesDNS := state.Protocol.ValueString() == "dns" && plan.Protocol.ValueString() != "dns"
 	if families, ok := knownStrings(plan.IPFamilies); ok &&
 		(!plan.IPFamilies.Equal(state.IPFamilies) ||

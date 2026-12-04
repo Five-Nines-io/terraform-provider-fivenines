@@ -76,10 +76,10 @@ output "switch_reachability" {
 - `maintenance_mode` (Boolean) Whether the device is in maintenance mode.
 - `polling_host_id` (String) UUID of the instance to poll from. If omitted, polling is done from the FiveNines cloud.
 - `polling_interval` (Number) Polling interval in seconds (10-3600).
-- `snmp_auth_password` (String, Sensitive) SNMPv3 authentication password. Write-only — not returned by the API.
+- `snmp_auth_password` (String, Sensitive) SNMPv3 authentication password. Write-only: not returned by the API. Dropping it from the configuration keeps the stored value, except when `ip_address`, `snmp_version` or `snmp_security_level` change: the API then requires it again (while the security level uses it), so set it in the configuration that makes the change.
 - `snmp_auth_protocol` (String) SNMPv3 authentication protocol.
-- `snmp_community` (String, Sensitive) SNMP community string (required for v2c). Write-only — not returned by the API.
-- `snmp_priv_password` (String, Sensitive) SNMPv3 privacy password. Write-only — not returned by the API.
+- `snmp_community` (String, Sensitive) SNMP community string (required for v2c). Write-only: not returned by the API. Dropping it from the configuration keeps the stored value, except when `ip_address` or `snmp_version` change: the API then requires it again, so set it in the configuration that makes the change.
+- `snmp_priv_password` (String, Sensitive) SNMPv3 privacy password. Write-only: not returned by the API. Dropping it from the configuration keeps the stored value, except when `ip_address`, `snmp_version` or `snmp_security_level` change: the API then requires it again (while the security level is `auth_priv`), so set it in the configuration that makes the change.
 - `snmp_priv_protocol` (String) SNMPv3 privacy protocol.
 - `snmp_security_level` (String) SNMPv3 security level.
 - `snmp_username` (String, Sensitive) SNMPv3 username. Omit it to clear it server-side.

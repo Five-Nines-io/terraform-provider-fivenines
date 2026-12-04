@@ -2,7 +2,9 @@ package provider_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,15 +35,25 @@ func mqttPlanTest(t *testing.T, respond func(w http.ResponseWriter, r *http.Requ
 
 // brokerHandler serves a broker whose stored credentials are whatever the last
 // write said, which is what makes the `_set` booleans meaningful across a
-// re-plan. Credentials are never echoed back, exactly like the real API.
+// re-plan. Credentials are never echoed back, exactly like the real API. The
+// name, host, port and tls echo the last write too, so a test can move the
+// broker; patches counts the PATCHes it served.
 func brokerHandler() func(http.ResponseWriter, *http.Request) {
+	return brokerHandlerCounting(new(int32))
+}
+
+func brokerHandlerCounting(patches *int32) func(http.ResponseWriter, *http.Request) {
 	var mu sync.Mutex
 	usernameSet, passwordSet := false, false
+	echoed := map[string]interface{}{"name": "Factory-floor Mosquitto", "host": "mqtt.internal", "port": 8883, "tls": true}
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		if r.Method == http.MethodPatch {
+			atomic.AddInt32(patches, 1)
 		}
 
 		mu.Lock()
@@ -57,8 +69,14 @@ func brokerHandler() func(http.ResponseWriter, *http.Request) {
 			if v, present := broker["password"]; present {
 				passwordSet = v != nil
 			}
+			for _, key := range []string{"name", "host", "port", "tls"} {
+				if v, present := broker[key]; present {
+					echoed[key] = v
+				}
+			}
 		}
 		uSet, pSet := usernameSet, passwordSet
+		name, host, port, tls := echoed["name"], echoed["host"], echoed["port"], echoed["tls"]
 		mu.Unlock()
 
 		w.Header().Set("ETag", `"broker"`)
@@ -66,8 +84,8 @@ func brokerHandler() func(http.ResponseWriter, *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 		}
 		json.NewEncoder(w).Encode(map[string]interface{}{"mqtt_broker": map[string]interface{}{
-			"id": "broker-uuid", "name": "Factory-floor Mosquitto", "host": "mqtt.internal",
-			"port": 8883, "tls": true,
+			"id": "broker-uuid", "name": name, "host": host,
+			"port": port, "tls": tls,
 			"username_set": uSet, "password_set": pSet,
 			"watcher_host_id": nil, "status": "connected", "stale": false,
 			"topic_monitor_count": 0,
@@ -177,6 +195,107 @@ resource "fivenines_mqtt_broker" "test" {
 			{Config: withoutPassword, PlanOnly: true},
 		},
 	})
+}
+
+func brokerConfig(name string, port int, credentials string) string {
+	return providerConfig + fmt.Sprintf(`
+resource "fivenines_mqtt_broker" "test" {
+  name = %q
+  host = "mqtt.internal"
+  port = %d
+  tls  = true
+%s
+}`, name, port, credentials)
+}
+
+const brokerCredentials = `
+  username = "factory"
+  password = "s3cret"`
+
+// The server's credential re-entry rule: an update that changes host, port
+// or tls must carry every stored credential, or it is a 422. Dropping the
+// credentials and moving the port in one apply is refused at plan time
+// instead, naming the trigger and the credentials, and nothing is PATCHed.
+// A rename with the credentials dropped is not a move: it applies, and the
+// stored credentials survive.
+func TestMQTTBrokerPlan_DroppedCredentialsWithAMoveAreRefused(t *testing.T) {
+	var patches int32
+	mqttPlanTest(t, brokerHandlerCounting(&patches))
+
+	const addr = "fivenines_mqtt_broker.test"
+	refusal := regexp.MustCompile(`(?s)Stored credentials must be set again.*changes\s+.port.,.*no\s+longer\s+sets\s+.username.\s+and\s+.password.`)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: brokerConfig("Factory-floor Mosquitto", 8883, brokerCredentials),
+				Check:  resource.TestCheckResourceAttr(addr, "password_set", "true"),
+			},
+			{
+				Config:      brokerConfig("Factory-floor Mosquitto", 1883, ""),
+				PlanOnly:    true,
+				ExpectError: refusal,
+			},
+			{
+				// Only the password dropped: only the password is named.
+				Config: brokerConfig("Factory-floor Mosquitto", 1883, `
+  username = "factory"`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)no\s+longer\s+sets\s+.password.,`),
+			},
+			{
+				PreConfig: func() {
+					if got := atomic.LoadInt32(&patches); got != 0 {
+						t.Errorf("a refused plan must not reach the API, got %d PATCH(es)", got)
+					}
+				},
+				Config: brokerConfig("Factory-floor Mosquitto renamed", 8883, ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "name", "Factory-floor Mosquitto renamed"),
+					resource.TestCheckNoResourceAttr(addr, "username"),
+					resource.TestCheckResourceAttr(addr, "username_set", "true"),
+					resource.TestCheckResourceAttr(addr, "password_set", "true"),
+				),
+			},
+			{Config: brokerConfig("Factory-floor Mosquitto renamed", 8883, ""), PlanOnly: true},
+			{
+				// Re-entered: the move applies.
+				Config: brokerConfig("Factory-floor Mosquitto renamed", 1883, brokerCredentials),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "port", "1883"),
+					resource.TestCheckResourceAttr(addr, "password_set", "true"),
+				),
+			},
+			{Config: brokerConfig("Factory-floor Mosquitto renamed", 1883, brokerCredentials), PlanOnly: true},
+		},
+	})
+}
+
+// A blank credential, whitespace only and Unicode spaces included, is what
+// the API reads as "keep the stored one": state would record a value the
+// server discarded. Refused at plan time, one attribute at a time, and the
+// value is never echoed.
+func TestMQTTBrokerPlan_BlankCredentialIsRefused(t *testing.T) {
+	for _, tc := range []struct{ attribute, value string }{
+		{"username", `\u00a0 `}, {"password", `\u00a0 `}, {"username", ""}, {"password", ""},
+	} {
+		attribute := tc.attribute
+		t.Run(fmt.Sprintf("%s=%q", attribute, tc.value), func(t *testing.T) {
+			mqttPlanTest(t, func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("a refused plan must not reach the API, got %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			})
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{{
+					Config: brokerConfig("Factory-floor Mosquitto", 8883, fmt.Sprintf(`
+  %s = "%s"`, attribute, tc.value)),
+					PlanOnly:    true,
+					ExpectError: regexp.MustCompile(`(?s)Blank Value.*` + attribute + `.*keep the stored credential`),
+				}},
+			})
+		})
+	}
 }
 
 func topicMonitorHandler() func(http.ResponseWriter, *http.Request) {

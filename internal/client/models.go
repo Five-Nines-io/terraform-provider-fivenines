@@ -765,6 +765,10 @@ type UptimeMonitorCertificateChain struct {
 }
 
 // CreateUptimeMonitorInput is the request body for creating an uptime monitor.
+//
+// DNSExpectedRecords is a pointer so that a configured [] travels as []; nil
+// (the attribute left out) omits the key, and the probe's first successful
+// check seeds the records (#108).
 type CreateUptimeMonitorInput struct {
 	Name                string            `json:"name"`
 	Protocol            string            `json:"protocol"`
@@ -784,7 +788,7 @@ type CreateUptimeMonitorInput struct {
 	ProbeRegionIDs      []int64           `json:"probe_region_ids,omitempty"`
 	HostIDs             []string          `json:"host_ids,omitempty"`
 	DNSRecordType       string            `json:"dns_record_type,omitempty"`
-	DNSExpectedRecords  []string          `json:"dns_expected_records,omitempty"`
+	DNSExpectedRecords  *[]string         `json:"dns_expected_records,omitempty"`
 	CustomHeaders       map[string]string `json:"custom_headers,omitempty"`
 	CustomBody          string            `json:"custom_body,omitempty"`
 	ContentType         string            `json:"content_type,omitempty"`
@@ -804,9 +808,9 @@ type CreateUptimeMonitorInput struct {
 //     every apply fails with "Provider produced inconsistent result after apply".
 //     `NilClass` is a Rails permitted scalar, so the null survives strong params.
 //
-//  2. Protocol-scoped COLLECTIONS carry omitempty and are cleared by sending an
-//     EMPTY collection, never a null — strong params drops a null on a key
-//     permitted as a collection. See their own comment below.
+//  2. custom_headers, the protocol-scoped COLLECTION, carries omitempty and is
+//     cleared by sending an EMPTY collection, never a null: strong params drops
+//     a null on a key permitted as a collection. See its own comment below.
 //
 //  3. Everything else keeps omitempty because it is Computed or defaulted, so the
 //     plan always carries a concrete value and there is nothing to clear.
@@ -844,6 +848,14 @@ type UpdateUptimeMonitorInput struct {
 	IPFamilies *[]string `json:"ip_families,omitempty"`
 	HostIDs    *[]string `json:"host_ids,omitempty"`
 
+	// Sent only when the configuration sets it (#108: Optional+Computed), so
+	// nil omits the key and keeps the stored records, the probe's auto-seed
+	// included. A pointer so that [] travels: it is the clear, as strong params
+	// drops a null on this array key (the server's swagger: "NOT nullable,
+	// which is the difference that matters on a PATCH"), and the API
+	// normalises [] to no records.
+	DNSExpectedRecords *[]string `json:"dns_expected_records,omitempty"`
+
 	// Protocol-scoped SCALARS: nil marshals as null and clears the stored value.
 	// `NilClass` is a Rails permitted scalar, so strong params keeps the null and
 	// the assignment goes through.
@@ -853,24 +865,18 @@ type UpdateUptimeMonitorInput struct {
 	CustomBody    *string `json:"custom_body"`
 	ContentType   *string `json:"content_type"`
 
-	// Protocol-scoped COLLECTIONS: a null does NOT clear these, so the caller
-	// must always send a real collection — an empty one to clear.
+	// The protocol-scoped COLLECTION: a null does NOT clear it, so the caller
+	// always sends a real map, an empty one to clear.
 	//
-	// `monitor_params` permits them as `dns_expected_records: []` and
-	// `custom_headers: {}`, and strong params' hash_filter skips a null on a
-	// collection key. The PATCH is accepted, the stored value survives, and the
-	// API keeps echoing values the plan says are null — "Provider produced
-	// inconsistent result after apply" on the next apply. The server's own
-	// swagger says so for the array key: "NOT nullable, which is the difference
-	// that matters on a PATCH; strong params drops an explicit null sent to an
-	// array key, so it is a silent no-op that leaves the stored expectation in
-	// place." An empty array is normalised to null server-side, which is the end
-	// state a cleared field wants.
+	// `monitor_params` permits it as `custom_headers: {}`, and strong params'
+	// hash_filter skips a null on a collection key. The PATCH is accepted, the
+	// stored value survives, and the API keeps echoing headers the plan says
+	// are null: "Provider produced inconsistent result after apply" on the
+	// next apply.
 	//
-	// They stay pointers only so an UNKNOWN plan value can omit the key
-	// entirely; Update never assigns nil for any other reason.
-	DNSExpectedRecords *[]string          `json:"dns_expected_records,omitempty"`
-	CustomHeaders      *map[string]string `json:"custom_headers,omitempty"`
+	// A pointer only so an UNKNOWN plan value can omit the key entirely;
+	// Update never assigns nil for any other reason.
+	CustomHeaders *map[string]string `json:"custom_headers,omitempty"`
 }
 
 // UptimeMonitorStatus is the lightweight payload returned by

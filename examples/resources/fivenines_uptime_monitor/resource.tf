@@ -86,8 +86,8 @@ resource "fivenines_uptime_monitor" "dns" {
   hostname        = "example.com"
   dns_record_type = "A"
 
-  # Up to 50 records, 2048 characters each. Set to [] to stop pinning an
-  # expectation without deleting the monitor.
+  # Up to 50 records, 2048 characters each. Left out, the monitor adopts the
+  # records its first successful check resolves; set to [] to clear them.
   dns_expected_records = ["93.184.216.34"]
 }
 

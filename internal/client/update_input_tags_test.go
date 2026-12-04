@@ -134,12 +134,16 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 				// the explicit [] a pointer to an empty slice sends, never by a
 				// null, which the API drops.
 				"ip_families": preserves, "host_ids": preserves,
+				// Optional+Computed since #108 and sent only when configured:
+				// nil keeps the stored records, the probe's auto-seed included,
+				// and the explicit [] a pointer to an empty slice sends clears.
+				"dns_expected_records": preserves,
 				// Protocol-scoped: switching protocol has to actively clear the
 				// previous protocol's settings (#9). The scalars clear with an
-				// explicit null; the two collection keys cannot — see clearsEmpty.
+				// explicit null; the collection key cannot, see clearsEmpty.
 				"port": clears, "keyword": clears, "dns_record_type": clears,
 				"custom_body": clears, "content_type": clears,
-				"dns_expected_records": clearsEmpty, "custom_headers": clearsEmpty,
+				"custom_headers": clearsEmpty,
 			},
 		},
 		{

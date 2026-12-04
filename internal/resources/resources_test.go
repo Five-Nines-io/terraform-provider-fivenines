@@ -869,34 +869,46 @@ func TestMapUptimeMonitorToState_DNSExpectedRecords(t *testing.T) {
 		name      string
 		apiValue  []string
 		prior     types.List
-		wantNull  bool
 		wantElems int
 	}{
 		{
-			name:     "unset stays null",
-			prior:    types.ListNull(types.StringType),
-			wantNull: true,
+			// #108: Optional+Computed, so no records read as a known [] whatever
+			// the prior value: a configuration of [] matches it, and one that
+			// leaves the attribute out holds the server's value.
+			name:      "no records read as [] over a null prior",
+			prior:     types.ListNull(types.StringType),
+			wantElems: 0,
+		},
+		{
+			name:      "no records read as [] over an unknown prior (create, import)",
+			prior:     types.ListUnknown(types.StringType),
+			wantElems: 0,
 		},
 		{
 			// The API normalises a pinned [] to "no expectation" and reads it back
-			// as [], so a config of [] must not flip to null and diff forever.
+			// as [], so a config of [] reads back as [].
 			name:      "explicit empty list is preserved",
 			prior:     emptyList,
-			wantNull:  false,
 			wantElems: 0,
+		},
+		{
+			// The probe's seed replaces a [] the plan held: on a refresh the
+			// configuration leaving the attribute out adopts it.
+			name:      "a seed over an empty prior is read back",
+			apiValue:  []string{"93.184.215.14"},
+			prior:     emptyList,
+			wantElems: 1,
 		},
 		{
 			name:      "records are read back",
 			apiValue:  []string{"1.2.3.4", "5.6.7.8"},
 			prior:     types.ListNull(types.StringType),
-			wantNull:  false,
 			wantElems: 2,
 		},
 		{
 			name:      "records replace a previously empty list",
 			apiValue:  []string{"1.2.3.4"},
 			prior:     emptyList,
-			wantNull:  false,
 			wantElems: 1,
 		},
 	}
@@ -910,10 +922,10 @@ func TestMapUptimeMonitorToState_DNSExpectedRecords(t *testing.T) {
 				DNSExpectedRecords: tt.apiValue,
 			}, state)
 
-			if state.DNSExpectedRecords.IsNull() != tt.wantNull {
-				t.Fatalf("expected null=%v, got %v", tt.wantNull, state.DNSExpectedRecords)
+			if state.DNSExpectedRecords.IsNull() || state.DNSExpectedRecords.IsUnknown() {
+				t.Fatalf("expected a known list, got %v", state.DNSExpectedRecords)
 			}
-			if !tt.wantNull && len(state.DNSExpectedRecords.Elements()) != tt.wantElems {
+			if len(state.DNSExpectedRecords.Elements()) != tt.wantElems {
 				t.Errorf("expected %d elements, got %v", tt.wantElems, state.DNSExpectedRecords.Elements())
 			}
 		})

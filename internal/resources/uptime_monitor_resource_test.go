@@ -1131,7 +1131,8 @@ func TestUptimeMonitorResource_Update(t *testing.T) {
 		wantStatus  string
 		wantPaused  bool
 		planDNS     *tftypes.Value
-		wantDNS     string // "": no assertion, "null", "empty", or a value
+		configNoDNS bool   // the configuration leaves dns_expected_records out
+		wantDNS     string // "": no assertion, "omitted", "empty", or a value
 		actionFails bool
 		wantErr     string
 	}{
@@ -1187,10 +1188,10 @@ func TestUptimeMonitorResource_Update(t *testing.T) {
 			wantErr:     "Error resuming uptime monitor",
 		},
 		{
-			// The whole point of the *[]string field: an empty plan list has to
-			// travel as [], which is the only way to clear a pinned expectation.
+			// The whole point of the *[]string field: a configured empty list has
+			// to travel as [], which is the only way to clear the records.
 			// Omitting the key would leave the stored records in place.
-			name:        "an empty dns_expected_records is sent as []",
+			name:        "a configured empty dns_expected_records is sent as []",
 			planPaused:  tftypes.NewValue(tftypes.Bool, nil),
 			startStatus: "up",
 			planDNS:     ptrValue(stringList()),
@@ -1206,14 +1207,26 @@ func TestUptimeMonitorResource_Update(t *testing.T) {
 			wantStatus:  "up",
 		},
 		{
-			// A null plan value means "clear", and for this key the clear is an
-			// EMPTY ARRAY, not a null: strong params drops a null sent to a
-			// collection key, so the null the provider used to send was accepted
-			// and silently ignored, leaving the stored records in place.
-			name:        "a null dns_expected_records sends an empty array, not a null",
+			// #108: left out of the configuration, the plan holds the prior
+			// records (dnsExpectedRecordsFollowState), and re-sending them would
+			// overwrite a seed that landed after the refresh. Nothing is sent.
+			name:        "records left out of the configuration are not sent, even when planned from state",
 			planPaused:  tftypes.NewValue(tftypes.Bool, nil),
 			startStatus: "up",
-			wantDNS:     "empty",
+			planDNS:     ptrValue(stringList("1.2.3.4")),
+			configNoDNS: true,
+			wantDNS:     "omitted",
+			wantStatus:  "up",
+		},
+		{
+			// #108: before, a null here was sent as [], which cleared the probe's
+			// auto-seeded baseline on every apply.
+			name:        "records left out of the configuration and unknown in the plan are not sent",
+			planPaused:  tftypes.NewValue(tftypes.Bool, nil),
+			startStatus: "up",
+			planDNS:     ptrValue(tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, tftypes.UnknownValue)),
+			configNoDNS: true,
+			wantDNS:     "omitted",
 			wantStatus:  "up",
 		},
 	}
@@ -1266,14 +1279,19 @@ func TestUptimeMonitorResource_Update(t *testing.T) {
 				overrides["dns_expected_records"] = *tt.planDNS
 			}
 			plan := nullObjectValue(t, objType, overrides)
+			if tt.configNoDNS {
+				delete(overrides, "dns_expected_records")
+			}
+			config := nullObjectValue(t, objType, overrides)
 			state := nullObjectValue(t, objType, map[string]tftypes.Value{
 				"id":       tftypes.NewValue(tftypes.String, "mon-uuid"),
 				"protocol": tftypes.NewValue(tftypes.String, "https"),
 			})
 			resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, nil)}}
 			r.Update(ctx, resource.UpdateRequest{
-				Plan:  tfsdk.Plan{Schema: s, Raw: plan},
-				State: tfsdk.State{Schema: s, Raw: state},
+				Config: tfsdk.Config{Schema: s, Raw: config},
+				Plan:   tfsdk.Plan{Schema: s, Raw: plan},
+				State:  tfsdk.State{Schema: s, Raw: state},
 			}, resp)
 
 			if tt.wantErr != "" {
@@ -1316,11 +1334,9 @@ func TestUptimeMonitorResource_Update(t *testing.T) {
 			}
 			switch records, present := sent["dns_expected_records"]; tt.wantDNS {
 			case "":
-			case "null":
-				// The SCALAR protocol-scoped fields clear with an explicit null.
-				// dns_expected_records is not one of them — see "empty".
-				if !present || records != nil {
-					t.Errorf("expected dns_expected_records to be null, got %v (present=%v)", records, present)
+			case "omitted":
+				if present {
+					t.Errorf("expected dns_expected_records to be omitted, got %v", records)
 				}
 			case "empty":
 				list, ok := records.([]interface{})

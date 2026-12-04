@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -134,8 +135,14 @@ func fakeTargetKind(metric interface{}) string {
 		return "organization"
 	case "proxmox_cluster_quorate":
 		return "proxmox_clusters"
-	case "uptime":
+	case "uptime", "uptime_response_time_ms", "monitor_uptime":
 		return "uptime_monitors"
+	case "task_uptime":
+		return "tasks"
+	case "network_if_bytes_in":
+		return "network_devices"
+	case "ceph_osd_up":
+		return "ceph_clusters"
 	default:
 		return "hosts"
 	}
@@ -276,15 +283,15 @@ func (f *fakeDashboardAPI) applyPanel(body map[string]interface{}, create bool) 
 
 	// Targets: a kind that is listed is REPLACED, a kind that is omitted is left
 	// alone. Getting this backwards is how an unrelated update detaches entities.
+	// What is stored reads back the way the serializer publishes it: each id
+	// once (PanelInput resolves `ids.uniq`), sorted (#2779), whatever order the
+	// write named them in.
 	if raw, ok := body["targets"].(map[string]interface{}); ok {
 		targets := f.panel["targets"].(map[string]interface{})
 		for _, kind := range []string{"hosts", "uptime_monitors", "tasks", "network_devices", "ceph_clusters", "proxmox_clusters"} {
 			if v, ok := raw[kind]; ok {
-				if v == nil {
-					targets[kind] = []interface{}{}
-					continue
-				}
-				targets[kind] = v
+				list, _ := v.([]interface{})
+				targets[kind] = sortedUniqueIDs(list)
 			}
 		}
 	}
@@ -309,6 +316,24 @@ func (f *fakeDashboardAPI) applyPanel(body map[string]interface{}, create bool) 
 	}
 	f.renderHostScope()
 	return ""
+}
+
+// sortedUniqueIDs is a target list as the API reads it back: each id once,
+// sorted.
+func sortedUniqueIDs(list []interface{}) []interface{} {
+	ids := make([]string, 0, len(list))
+	for _, v := range list {
+		if id, ok := v.(string); ok {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	out := make([]interface{}, len(ids))
+	for i, id := range ids {
+		out[i] = id
+	}
+	return out
 }
 
 // deleteSection is the section DELETE: `release` (the default) moves the

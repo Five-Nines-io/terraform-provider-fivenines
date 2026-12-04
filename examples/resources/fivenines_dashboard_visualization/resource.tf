@@ -128,8 +128,7 @@ resource "fivenines_dashboard_visualization" "quorum" {
   chart_type   = "stat"
 
   targets = {
-    # Sorted: the API returns target ids sorted, and the data source lists by name.
-    proxmox_clusters = sort([for c in data.fivenines_proxmox_clusters.all.proxmox_clusters : c.id])
+    proxmox_clusters = [for c in data.fivenines_proxmox_clusters.all.proxmox_clusters : c.id]
   }
 
   options = {

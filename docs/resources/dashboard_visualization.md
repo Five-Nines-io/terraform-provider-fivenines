@@ -143,8 +143,7 @@ resource "fivenines_dashboard_visualization" "quorum" {
   chart_type   = "stat"
 
   targets = {
-    # Sorted: the API returns target ids sorted, and the data source lists by name.
-    proxmox_clusters = sort([for c in data.fivenines_proxmox_clusters.all.proxmox_clusters : c.id])
+    proxmox_clusters = [for c in data.fivenines_proxmox_clusters.all.proxmox_clusters : c.id]
   }
 
   options = {
@@ -211,7 +210,7 @@ resource "fivenines_dashboard_visualization" "noisiest_hosts" {
 - `layout` (Attributes) Grid geometry in 24-column gridstack space, relative to the panel's own section. Omit it and the dashboard places the panel and keeps owning the position — it is read back into state but never written, so dragging the panel in the UI survives an unrelated change here. `x + w` may not exceed 24. (see [below for nested schema](#nestedatt--layout))
 - `options` (Attributes) Panel settings. Which ones apply depends on the panel type; an inapplicable one is stored and ignored. Leaving a setting unset means the panel renders the metric's own default, and removing one from the configuration clears it back to that default rather than leaving the old value behind. (see [below for nested schema](#nestedatt--options))
 - `section` (String) The NAME of a section on this dashboard, or unset for the ungrouped grid at the top. A name that does not exist is an error — create the `fivenines_dashboard_section` first and reference its `name`, which also gives Terraform the dependency it needs to order the two.
-- `targets` (Attributes) The entities this panel charts, by kind. Send only the kind the metric binds — `target_kind` says which that is, and attaching the wrong kind is rejected. Org-wide metrics take no entities at all. Omit the block entirely and the panel's entities are left to the dashboard: they are read back into state but never written, so an unrelated change here cannot detach something attached in the UI. (see [below for nested schema](#nestedatt--targets))
+- `targets` (Attributes) The entities this panel charts, by kind. Send only the kind the metric binds: `target_kind` says which that is, and attaching the wrong kind is rejected. Org-wide metrics take no entities at all. Omit the block entirely and the panel's entities are left to the dashboard: they are read back into state but never written, so an unrelated change here cannot detach something attached in the UI. Each list takes its ids in any order: the API returns them sorted, and a list holding the same ids keeps the order it was written in. (see [below for nested schema](#nestedatt--targets))
 - `title` (String) Panel title. Stored stripped of surrounding whitespace, and a blank one is stored as no title at all — so write the trimmed value or leave it unset.
 
 ### Read-Only
@@ -259,7 +258,7 @@ Optional:
 - `ceph_clusters` (List of String) Ceph cluster UUIDs.
 - `hosts` (List of String) Instance (host) UUIDs.
 - `network_devices` (List of String) Network device UUIDs.
-- `proxmox_clusters` (List of String) Proxmox cluster ids, the `id` of an entry in the `fivenines_proxmox_clusters` data source (not its `cluster_key`), for a `proxmox_cluster_*` metric. Give them sorted (`sort()`): the API returns the list sorted, and any other order fails the apply as an inconsistent result.
+- `proxmox_clusters` (List of String) Proxmox cluster ids, the `id` of an entry in the `fivenines_proxmox_clusters` data source (not its `cluster_key`), for a `proxmox_cluster_*` metric.
 - `tasks` (List of String) Task UUIDs.
 - `uptime_monitors` (List of String) Uptime monitor UUIDs.
 

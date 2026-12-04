@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 func testAccCheckUptimeMonitorDestroyed() resource.TestCheckFunc {
@@ -302,9 +304,8 @@ func TestAccUptimeMonitor_confirmationCountWithinRegions(t *testing.T) {
 		return fmt.Sprintf(providerConfig+`
 data "fivenines_probe_regions" "all" {}
 
-# The API reads the regions back in id order, and probe_region_ids is a list:
-# the ids are sorted here (zero-padded, as sort() compares strings) so the
-# planned list is the one read back.
+# The active regions in id order (zero-padded, as sort() compares strings),
+# so slice() picks the same ones on every run.
 locals {
   padded  = sort([for r in data.fivenines_probe_regions.all.regions : format("%%010d", r.id) if r.status == "active"])
   regions = [for id in local.padded : tonumber(id)]
@@ -416,4 +417,76 @@ resource "fivenines_uptime_monitor" "test" {
 			},
 		})
 	})
+}
+
+// #87 against the live API: probe_region_ids written in descending id order
+// (the API reads them through a join with no ORDER BY, which comes back in id
+// order) apply and plan nothing; an order-only edit to ascending applies and
+// plans nothing too.
+func TestAccUptimeMonitor_probeRegionIDsOutOfOrder(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-monitor")
+
+	config := func(regions string) string {
+		return fmt.Sprintf(providerConfig+`
+data "fivenines_probe_regions" "all" {}
+
+locals {
+  padded  = sort([for r in data.fivenines_probe_regions.all.regions : format("%%010d", r.id) if r.status == "active"])
+  regions = [for id in local.padded : tonumber(id)]
+}
+
+resource "fivenines_uptime_monitor" "test" {
+  name             = %[1]q
+  protocol         = "https"
+  url              = "https://example.com/health"
+  probe_region_ids = %[2]s
+}
+`, name, regions)
+	}
+	descending := config(`reverse(slice(local.regions, 0, 2))`)
+	ascending := config(`slice(local.regions, 0, 2)`)
+
+	const addr = "fivenines_uptime_monitor.test"
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckUptimeMonitorDestroyed(),
+		Steps: []resource.TestStep{
+			{
+				Config: descending,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "probe_region_ids.#", "2"),
+					func(s *terraform.State) error {
+						return checkRegionOrder(s, addr, true)
+					},
+				),
+			},
+			{Config: descending, PlanOnly: true},
+			{
+				Config: ascending,
+				Check: func(s *terraform.State) error {
+					return checkRegionOrder(s, addr, false)
+				},
+			},
+			{Config: ascending, PlanOnly: true},
+		},
+	})
+}
+
+// checkRegionOrder checks the two regions in state are in descending (or
+// ascending) id order.
+func checkRegionOrder(s *terraform.State, addr string, descending bool) error {
+	attrs := s.RootModule().Resources[addr].Primary.Attributes
+	first, err := strconv.ParseInt(attrs["probe_region_ids.0"], 10, 64)
+	if err != nil {
+		return err
+	}
+	second, err := strconv.ParseInt(attrs["probe_region_ids.1"], 10, 64)
+	if err != nil {
+		return err
+	}
+	if (first > second) != descending {
+		return fmt.Errorf("expected probe_region_ids in the written order (descending=%v), got %d, %d", descending, first, second)
+	}
+	return nil
 }

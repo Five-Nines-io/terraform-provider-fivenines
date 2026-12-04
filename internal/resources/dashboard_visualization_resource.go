@@ -192,11 +192,13 @@ func (r *dashboardVisualizationResource) Schema(_ context.Context, _ resource.Sc
 				},
 			},
 			"targets": schema.SingleNestedAttribute{
-				Description: "The entities this panel charts, by kind. Send only the kind the metric binds " +
-					"— `target_kind` says which that is, and attaching the wrong kind is rejected. " +
+				Description: "The entities this panel charts, by kind. Send only the kind the metric binds: " +
+					"`target_kind` says which that is, and attaching the wrong kind is rejected. " +
 					"Org-wide metrics take no entities at all. Omit the block entirely and the panel's " +
 					"entities are left to the dashboard: they are read back into state but never " +
-					"written, so an unrelated change here cannot detach something attached in the UI.",
+					"written, so an unrelated change here cannot detach something attached in the UI. " +
+					"Each list takes its ids in any order: the API returns them sorted, and a list " +
+					"holding the same ids keeps the order it was written in.",
 				Optional: true,
 				Computed: true,
 				Attributes: map[string]schema.Attribute{
@@ -207,8 +209,7 @@ func (r *dashboardVisualizationResource) Schema(_ context.Context, _ resource.Sc
 					"ceph_clusters":   targetListAttribute("Ceph cluster UUIDs."),
 					"proxmox_clusters": targetListAttribute("Proxmox cluster ids, the `id` of an entry in the " +
 						"`fivenines_proxmox_clusters` data source (not its `cluster_key`), for a " +
-						"`proxmox_cluster_*` metric. Give them sorted (`sort()`): the API returns the " +
-						"list sorted, and any other order fails the apply as an inconsistent result."),
+						"`proxmox_cluster_*` metric."),
 				},
 			},
 			"host_scope": schema.StringAttribute{
@@ -614,7 +615,7 @@ func mapVisualizationToState(v *client.Visualization, dashboardID int64, state *
 	state.Section = optionalString(v.Section)
 	state.TargetKind = types.StringValue(v.TargetKind)
 	state.Layout = layoutToObject(v.Layout)
-	state.Targets = targetsToObject(v.Targets)
+	state.Targets = targetsToObject(v.Targets, state.Targets)
 	state.Options = optionsToObject(v.Options, optionsDeclared)
 	state.HostScope = hostScopeToState(v.HostScope, state.HostScope)
 	state.SelectedHostsDeleted = types.BoolValue(v.SelectedHostsDeleted)
@@ -633,14 +634,32 @@ func layoutToObject(l client.VisualizationLayout) types.Object {
 	return obj
 }
 
-func targetsToObject(t client.VisualizationTargets) types.Object {
+// targetsToObject maps the panel's targets. `prior` is what the plan (on a
+// write) or the state (on a refresh) held for the block.
+//
+// The API returns every kind's ids sorted, whatever order they were written in.
+// A list that holds the same ids as prior keeps prior's order (keepListOrder),
+// so a configuration listing them in any order applies and plans nothing
+// afterwards; a list whose members changed takes the API's.
+func targetsToObject(t client.VisualizationTargets, prior types.Object) types.Object {
+	var priorAttrs map[string]attr.Value
+	if !prior.IsNull() && !prior.IsUnknown() {
+		priorAttrs = prior.Attributes()
+	}
+	kind := func(key string, read []string) types.List {
+		p, ok := priorAttrs[key].(types.List)
+		if !ok {
+			return stringListValue(read)
+		}
+		return keepListOrder(stringListValue(read), p)
+	}
 	obj, _ := types.ObjectValue(visualizationTargetsAttrTypes, map[string]attr.Value{
-		"hosts":            stringListValue(t.Hosts),
-		"uptime_monitors":  stringListValue(t.UptimeMonitors),
-		"tasks":            stringListValue(t.Tasks),
-		"network_devices":  stringListValue(t.NetworkDevices),
-		"ceph_clusters":    stringListValue(t.CephClusters),
-		"proxmox_clusters": stringListValue(t.ProxmoxClusters),
+		"hosts":            kind("hosts", t.Hosts),
+		"uptime_monitors":  kind("uptime_monitors", t.UptimeMonitors),
+		"tasks":            kind("tasks", t.Tasks),
+		"network_devices":  kind("network_devices", t.NetworkDevices),
+		"ceph_clusters":    kind("ceph_clusters", t.CephClusters),
+		"proxmox_clusters": kind("proxmox_clusters", t.ProxmoxClusters),
 	})
 	return obj
 }

@@ -323,3 +323,87 @@ func TestAccDashboardShare_onThenOff(t *testing.T) {
 		},
 	})
 }
+
+// #87 against the live API: a panel's target ids written out of the order the
+// API reads them back in (sorted) apply, the next plan is empty, and an import
+// reads the API's order. Two uptime monitors the test creates are the targets,
+// listed in descending order, which the API's ascending read never matches.
+func TestAccDashboardVisualization_targetsOutOfOrder(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-dash")
+	monitor := acctest.RandomWithPrefix("tf-acc-monitor")
+
+	config := fmt.Sprintf(providerConfig+`
+resource "fivenines_dashboard" "test" {
+  name = %[1]q
+}
+
+resource "fivenines_uptime_monitor" "first" {
+  name     = "%[2]s-1"
+  protocol = "https"
+  url      = "https://example.com/health"
+}
+
+resource "fivenines_uptime_monitor" "second" {
+  name     = "%[2]s-2"
+  protocol = "https"
+  url      = "https://example.com/status"
+}
+
+resource "fivenines_dashboard_visualization" "latency" {
+  dashboard_id = fivenines_dashboard.test.id
+  metric       = "uptime_response_time_ms"
+  chart_type   = "line"
+  targets = {
+    uptime_monitors = reverse(sort([fivenines_uptime_monitor.first.id, fivenines_uptime_monitor.second.id]))
+  }
+}
+`, name, monitor)
+
+	const addr = "fivenines_dashboard_visualization.latency"
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
+			testAccCheckDashboardDestroyed(),
+			testAccCheckUptimeMonitorDestroyed(),
+		),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "target_kind", "uptime_monitors"),
+					resource.TestCheckResourceAttr(addr, "targets.uptime_monitors.#", "2"),
+					func(s *terraform.State) error {
+						attrs := s.RootModule().Resources[addr].Primary.Attributes
+						if first, second := attrs["targets.uptime_monitors.0"], attrs["targets.uptime_monitors.1"]; first <= second {
+							return fmt.Errorf("expected the written descending order in state, got %s, %s", first, second)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				Config:   config,
+				PlanOnly: true,
+			},
+			{
+				ResourceName: addr,
+				ImportState:  true,
+				ImportStateIdFunc: func(s *terraform.State) (string, error) {
+					rs := s.RootModule().Resources[addr]
+					return rs.Primary.Attributes["dashboard_id"] + ":" + rs.Primary.ID, nil
+				},
+				ImportStateCheck: func(states []*terraform.InstanceState) error {
+					attrs := states[0].Attributes
+					if attrs["targets.uptime_monitors.#"] != "2" {
+						return fmt.Errorf("expected two monitors imported, got %v", attrs["targets.uptime_monitors.#"])
+					}
+					if first, second := attrs["targets.uptime_monitors.0"], attrs["targets.uptime_monitors.1"]; first >= second {
+						return fmt.Errorf("an import must read the API's sorted order, got %s, %s", first, second)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}

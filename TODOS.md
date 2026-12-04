@@ -646,15 +646,13 @@
   removes the whole-dashboard fetch `Read` currently pays for
 - Found by: /ship, 2026-09-02
 
-### Dashboard clone and share are actions with no Terraform surface
+### Dashboard clone is an action with no Terraform surface
 
-- `POST /dashboards/{id}/clone` and `POST|DELETE /dashboards/{id}/share` are
-  actions, not resources, so #19 exposes neither
-- `shared` and `share_url` are Computed on `fivenines_dashboard`, so a fleet can
-  be AUDITED from Terraform but not published or revoked from it
-- Decide whether share belongs in the provider at all before adding it: the slug
-  IS the credential, and putting it under `terraform apply` puts it in state and
-  in plan output. `share_url` is already marked Sensitive for that reason
+- `POST /dashboards/{id}/clone` is an action, not a resource, so #19 exposes
+  it nowhere
+- Share is resolved: `fivenines_dashboard_share` (#69) publishes and revokes the
+  link, with `share_url` Sensitive; `shared` and `share_url` on
+  `fivenines_dashboard` stay Computed, so sharing from the UI plans nothing
 - Found by: /ship, 2026-09-02
 
 ## P2 — Nice to have

@@ -240,7 +240,7 @@ func settingPort(description string) schema.Int64Attribute {
 // Host::BLANK_MEANS_KEEP_SECRET_PARAM_KEYS, and no collector toggle's reset
 // touches a credential. The exception is MongoDB's "Enable MongoDB on the
 // other members" copy (the mongodb_password note), and a vLLM or SGLang value
-// of only NULs and spaces (inferenceAuthStripNote), which notBlankValidator
+// of only NULs and whitespace (inferenceAuthStripNote), which notBlankValidator
 // (unicode.IsSpace) does not refuse yet. `notes` adds what is true of one
 // credential only.
 func instanceSecret(description string, notes ...string) schema.StringAttribute {
@@ -271,8 +271,8 @@ func instanceSecret(description string, notes ...string) schema.StringAttribute 
 // after the blank scrub has let them through, and Ruby's strip also removes
 // NUL, which `blank?` does not count as blank.
 const inferenceAuthStripNote = " The one exception: the server strips this value after its blank check, and " +
-	"that strip also removes NUL characters, so a value made only of NULs and spaces is stored as " +
-	"none, clearing the credential. This provider does not refuse such a value yet, and the apply " +
+	"that strip also removes NUL characters, so a value made only of NULs and whitespace reads as " +
+	"none afterwards, clearing the credential. This provider does not refuse such a value yet, and the apply " +
 	"then fails with an inconsistent result, so do not use it to clear one."
 
 func secretPresence(description string) schema.BoolAttribute {

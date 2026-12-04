@@ -41,7 +41,11 @@ type uptimeFake struct {
 	// separately: `families` is filled in, and a move of the target to an
 	// IPv4 literal turns IPv6 off.
 	familyMode bool
-	writes     []map[string]interface{} // every POST and PATCH body, in order
+	// column is the ip_version column: the word an API write of either IP
+	// attribute last stored. The dashboard's switches never write it
+	// (switchIPv6Off), and a dns monitor reads its versions from it.
+	column string
+	writes []map[string]interface{} // every POST and PATCH body, in order
 }
 
 func newUptimeFake(t *testing.T) *uptimeFake {
@@ -118,6 +122,15 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		wasDNS := r.Method == http.MethodPatch && f.mon["protocol"] == "dns"
+		if r.Method == http.MethodPost {
+			f.column = "auto"
+		}
+		if refusal := f.refusal(r.Method, attrs, wasDNS); refusal != "" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			json.NewEncoder(w).Encode(map[string]interface{}{"errors": []string{refusal}})
+			return
+		}
 		target := movesToIPv4Literal(attrs)
 		// The API's literal_target_keeps_its_version: on a monitor that checks
 		// each version separately, a move to an IPv4 address may not ask for
@@ -141,19 +154,31 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 			families := ipv4First(v)
 			f.mon["ip_families"] = families
 			f.mon["ip_version"] = derivedIPVersion(families)
+			f.column = derivedIPVersion(families)
 		}
 		if v, ok := attrs["ip_version"].(string); ok {
 			f.mon["ip_version"] = v
-			if v == "auto" {
-				f.mon["ip_families"] = []interface{}{"ipv4", "ipv6"}
-			} else {
-				f.mon["ip_families"] = []interface{}{v}
-			}
+			f.mon["ip_families"] = aliasFamilies(v)
+			f.column = v
 		}
 		if target && f.familyMode {
 			// IPv6 goes off as no_record. ip_version keeps "auto", which on such
 			// a monitor names every version it can check: here IPv4 alone.
 			f.mon["ip_families"] = []interface{}{"ipv4"}
+		}
+		if f.mon["protocol"] == "dns" {
+			// A dns monitor checks no version separately (AAAA is a record
+			// type there): both IP attributes read the column.
+			f.familyMode = false
+			f.mon["ip_version"] = f.column
+			f.mon["ip_families"] = aliasFamilies(f.column)
+		}
+		if r.Method == http.MethodPost {
+			// The API's assign_create_defaults: a confirmation_count above
+			// the regions is lowered to their number on create.
+			if regions := len(f.mon["probe_region_ids"].([]interface{})); regions > 0 && jsonInt(f.mon["confirmation_count"]) > regions {
+				f.mon["confirmation_count"] = regions
+			}
 		}
 	case r.Method != http.MethodGet:
 		f.t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -175,6 +200,58 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 	}
 	json.NewEncoder(w).Encode(map[string]interface{}{"uptime_monitor": resp})
+}
+
+// refusal is the 422 the API answers a write with, "" when it takes it.
+// Called with the lock held, before anything is written.
+//   - Leaving dns with either IP attribute: UptimeMonitor#read_api_ip_versions
+//     on a monitor with version rows, which this fake always assumes a dns
+//     monitor has.
+//   - An update leaving confirmation_count above the regions:
+//     confirmation_count_within_region_count (a create clamps instead).
+func (f *uptimeFake) refusal(method string, attrs map[string]interface{}, wasDNS bool) string {
+	protocol, _ := attrs["protocol"].(string)
+	_, version := attrs["ip_version"]
+	_, families := attrs["ip_families"]
+	if wasDNS && protocol != "" && protocol != "dns" && (version || families) {
+		return "Change the protocol and the IP versions in two requests: once it leaves dns, " +
+			"this monitor's IP versions are its switches."
+	}
+	if method != http.MethodPatch {
+		return ""
+	}
+	count := jsonInt(f.mon["confirmation_count"])
+	if v, ok := attrs["confirmation_count"]; ok {
+		count = jsonInt(v)
+	}
+	regions := f.mon["probe_region_ids"].([]interface{})
+	if v, ok := attrs["probe_region_ids"].([]interface{}); ok {
+		regions = v
+	}
+	if len(regions) > 0 && count > len(regions) {
+		return fmt.Sprintf("Confirmation count cannot exceed the number of selected regions (%d)", len(regions))
+	}
+	return ""
+}
+
+// jsonInt reads a number as the fake stores it: an int it set itself, or a
+// float64 decoded from a request body.
+func jsonInt(v interface{}) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case float64:
+		return int(n)
+	}
+	return 0
+}
+
+// aliasFamilies is what ip_version names on a monitor that runs one check.
+func aliasFamilies(version string) []interface{} {
+	if version == "auto" {
+		return []interface{}{"ipv4", "ipv6"}
+	}
+	return []interface{}{version}
 }
 
 func movesToIPv4Literal(attrs map[string]interface{}) bool {

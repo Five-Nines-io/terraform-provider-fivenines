@@ -183,7 +183,9 @@ resource "fivenines_uptime_monitor" "test" {
 const firstCheckTimeout = 3 * time.Minute
 
 // testAccWaitForFirstCheck polls the monitor until its first successful check
-// has been processed: last_check_at set and last_error still null.
+// has been processed: last_check_at set and last_error still null. A step
+// that clears a dns monitor's pinned dns_expected_records (on purpose, or by
+// moving it out of dns) needs it on the step before.
 //
 // That is the point after which the server never auto-seeds
 // dns_expected_records again (Uptime::ResultProcessorJob). Each result is
@@ -417,6 +419,10 @@ resource "fivenines_uptime_monitor" "test" {
 // server auto-seeds it from the monitor's first check, about a second after
 // the create or the move into dns, and a refresh that lands after the seed
 // plans to remove the seeded records, failing the empty plan after the step.
+// The move out of dns clears the pin (the provider sends [] for an https
+// monitor), and the server still processes a dns result checked before the
+// move, seeding the records onto the https monitor if that result is its
+// first, so that subtest waits for the first check before moving.
 func TestAccUptimeMonitor_dnsMovesWithPinnedIPVersions(t *testing.T) {
 	https := func(name, ip string) string {
 		return fmt.Sprintf(providerConfig+`
@@ -468,7 +474,10 @@ resource "fivenines_uptime_monitor" "test" {
 			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 			CheckDestroy:             testAccCheckUptimeMonitorDestroyed(),
 			Steps: []resource.TestStep{
-				{Config: dns(name, `  ip_families = ["ipv4"]`)},
+				{
+					Config: dns(name, `  ip_families = ["ipv4"]`),
+					Check:  testAccWaitForFirstCheck(t, "fivenines_uptime_monitor.test"),
+				},
 				{
 					Config: https(name, `  ip_families = ["ipv4"]`),
 					Check: resource.ComposeAggregateTestCheckFunc(

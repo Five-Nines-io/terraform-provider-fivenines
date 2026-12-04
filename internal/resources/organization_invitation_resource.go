@@ -151,11 +151,13 @@ func (r *organizationInvitationResource) Schema(_ context.Context, _ resource.Sc
 	}
 }
 
-// ModifyPlan refuses a role change on an accepted invitation at PLAN time. The
-// same refusal in Update lands mid-apply, and because it is not self-clearing —
-// the resource stays accepted, the configuration keeps the new role — every
-// later plan and apply fails identically until somebody hand-edits the config.
-// Deciding it here needs no API request: the state already holds the answer.
+// ModifyPlan refuses, at PLAN time, the two changes an accepted invitation can no
+// longer take: a new role, and a new expires_in_hours (which would re-send the
+// invitation to somebody who is already a member). The same refusal in Update
+// lands mid-apply, and because it is not self-clearing (the resource stays
+// accepted, the configuration keeps the new value) every later plan and apply
+// fails identically until somebody hand-edits the config. Deciding it here
+// needs no API request: the state already holds the answer.
 func (r *organizationInvitationResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -182,11 +184,18 @@ func (r *organizationInvitationResource) ModifyPlan(ctx context.Context, req res
 	// the role change below is refused, rather than half way through an apply.
 	if !plan.ExpiresInHours.IsUnknown() && !plan.ExpiresInHours.IsNull() &&
 		!plan.ExpiresInHours.Equal(state.ExpiresInHours) {
+		// State written before the provider knew the attribute holds null, and
+		// an accepted invitation's Read never backfills it: "set it back" is then
+		// no option a configuration can express.
+		way := "Remove expires_in_hours from this invitation's configuration."
+		if !state.ExpiresInHours.IsNull() && !state.ExpiresInHours.IsUnknown() {
+			way = fmt.Sprintf("Remove expires_in_hours from this invitation's configuration, or set it back to %d.",
+				state.ExpiresInHours.ValueInt64())
+		}
 		resp.Diagnostics.AddAttributeError(path.Root("expires_in_hours"),
 			"Invitation has already been accepted",
 			fmt.Sprintf("%s accepted this invitation and is now a member, so it can no longer be re-sent with a "+
-				"new link lifetime.\n\nRemove expires_in_hours from this invitation's configuration, or set it "+
-				"back to the value in state.", state.Email.ValueString()),
+				"new link lifetime.\n\n%s", state.Email.ValueString(), way),
 		)
 		return
 	}
@@ -228,7 +237,7 @@ func (r *organizationInvitationResource) Create(ctx context.Context, req resourc
 	invitation, err := r.client.CreateOrganizationInvitation(ctx, client.CreateOrganizationInvitationInput{
 		Email:          plan.Email.ValueString(),
 		Role:           plan.Role.ValueString(),
-		ExpiresInHours: knownInt64(plan.ExpiresInHours),
+		ExpiresInHours: int64Ptr(plan.ExpiresInHours),
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Error creating organization invitation", err.Error())
@@ -351,7 +360,7 @@ func (r *organizationInvitationResource) Update(ctx context.Context, req resourc
 	invitation, err := r.client.CreateOrganizationInvitation(ctx, client.CreateOrganizationInvitationInput{
 		Email:          plan.Email.ValueString(),
 		Role:           plan.Role.ValueString(),
-		ExpiresInHours: knownInt64(plan.ExpiresInHours),
+		ExpiresInHours: int64Ptr(plan.ExpiresInHours),
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Error updating organization invitation", err.Error())
@@ -446,14 +455,4 @@ func mapInvitationToState(i *client.OrganizationInvitation, state *organizationI
 	state.AcceptedAt = optionalString(i.AcceptedAt)
 	state.CreatedAt = types.StringValue(i.CreatedAt)
 	state.UpdatedAt = types.StringValue(i.UpdatedAt)
-}
-
-// knownInt64 returns a pointer to v's value, or nil when it is null or unknown,
-// so an unset Optional+Computed argument stays off the request.
-func knownInt64(v types.Int64) *int64 {
-	if v.IsNull() || v.IsUnknown() {
-		return nil
-	}
-	n := v.ValueInt64()
-	return &n
 }

@@ -413,7 +413,8 @@ type UpdateTaskInput struct {
 	HostID             *string `json:"host_id"`
 }
 
-// Workflow represents an automation definition.
+// Workflow represents an automation definition. ManagedBy is what manages it
+// from outside the dashboard: "terraform" (ManagedByTerraform) or null.
 type Workflow struct {
 	ID                 int64             `json:"id"`
 	Name               string            `json:"name"`
@@ -423,6 +424,7 @@ type Workflow struct {
 	TriggerType        *string           `json:"trigger_type"`
 	TriggerTypeLabel   *string           `json:"trigger_type_label"`
 	PublishedVersionID *int64            `json:"published_version_id"`
+	ManagedBy          *string           `json:"managed_by"`
 	NextEvaluationAt   *string           `json:"next_evaluation_at"`
 	LastEvaluationAt   *string           `json:"last_evaluation_at"`
 	CreatedAt          string            `json:"created_at"`
@@ -450,6 +452,8 @@ type CreateWorkflowInput struct {
 	// that said "" — an inconsistent-result abort on every apply.
 	Description     *string `json:"description,omitempty"`
 	IntervalSeconds *int64  `json:"interval_seconds,omitempty"`
+	// ManagedBy marks the workflow as Terraform's (TerraformManaged).
+	ManagedBy *string `json:"managed_by,omitempty"`
 }
 
 // UpdateWorkflowInput is the request body for updating a workflow.
@@ -457,6 +461,25 @@ type UpdateWorkflowInput struct {
 	Name            *string `json:"name,omitempty"`
 	Description     *string `json:"description,omitempty"`
 	IntervalSeconds *int64  `json:"interval_seconds,omitempty"`
+	// ManagedBy is omitted when nil, which keeps the workflow's mark as it is:
+	// only an explicit null clears it, and the provider never sends one.
+	ManagedBy *string `json:"managed_by,omitempty"`
+}
+
+// ManagedByTerraform is the `managed_by` value that marks an alert (a
+// workflow) as Terraform's: the dashboard shows "Managed by Terraform" on it
+// and asks before an edit, since the next apply overwrites that edit. A label,
+// never a permission. The server takes it on POST and PATCH /workflows (inside
+// `workflow`) and on PUT /workflows/{id}/alert (at the top level); omitted, the
+// mark stays as it is, and an explicit null clears it.
+const ManagedByTerraform = "terraform"
+
+// TerraformManaged is the `managed_by` every write of a Terraform resource that
+// owns an alert sends, on create and on every update, so the mark is set
+// whichever way the alert was first written.
+func TerraformManaged() *string {
+	v := ManagedByTerraform
+	return &v
 }
 
 // WorkflowListOptions holds the server-side filters accepted by the workflows

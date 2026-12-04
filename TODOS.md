@@ -62,17 +62,17 @@
   `acceptance-failure` issue, and `cmd/tf-acc-sweep` removes crashed runs'
   leftovers. CLAUDE.md, "Acceptance suite", has the operating notes
 
-### Workflow: an archived workflow still reads as live
-- DELETE archives a workflow and GET keeps answering 200 for it, so `Read`
-  keeps an archived workflow in state (`active = false`, status `archived`)
-  instead of removing it. A workflow deleted in the dashboard shows no drift
-  under `active = false`; under `active = true` the next apply PATCHes it and
-  `reconcileActive` calls /activate on it, reviving it rather than creating a
-  fresh one
-- Fix: `resp.State.RemoveResource` in `Read` when the status is `archived` (the
-  acceptance suite's destroy check already treats archived as destroyed), with
-  a plan test for both `active` values
-- Predates #74; found by its /ship state-machines review, 2026-12-03
+### Workflow: archived between plan and apply is reactivated
+- Since #65, `Read` drops an archived workflow, so a refresh plans a fresh
+  create. The window left is a workflow archived (deleted in the dashboard)
+  after the plan and before its apply (`terraform plan -out`, or
+  `-refresh=false`): `Update` PATCHes it and, under `active = true`,
+  `reconcileActive` calls /activate, whose `Workflow#activate!` has no
+  archived guard on the server, so the deleted alert runs again
+- Fix: `reconcileActive` refuses a workflow whose status reads `archived`
+  with an error asking for a new plan, with a plan test that archives the fake
+  between plan and apply
+- Found by: #65's /ship state-machines review, 2026-12-04
 
 ### Workflow: publishing activates a draft even under `active = false`
 - POST /workflows/:id/publish runs `Workflows::Publisher` with its default
@@ -83,6 +83,8 @@
 - Fix (server first): accept an `activate` parameter on the publish endpoint
   and forward it to the Publisher; the provider then publishes with
   `activate = active` and drops the pause
+- Server issue: Five-Nines-io/fivenines_server#2786. The provider behaviour
+  stays as it is until that ships
 - Found by: #74's /ship state-machines review, 2026-12-03
 
 ### Uptime monitor update costs a round trip it cannot use

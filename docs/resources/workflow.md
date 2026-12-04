@@ -72,9 +72,10 @@ resource "fivenines_workflow" "from_template" {
 - `created_at` (String) Creation timestamp.
 - `id` (Number) Unique identifier.
 - `last_evaluation_at` (String) Last evaluation time.
+- `managed_by` (String) What manages this alert from outside the dashboard: always "terraform" once applied. The provider sends it on create and on every update, so the dashboard marks the alert "Managed by Terraform" and asks before an edit there (the next apply overwrites it). An alert that is not marked yet (created by an earlier provider version, imported, or cleared through the API) plans a one-time in-place update that marks it, which needs a token allowed to update that alert. A label, never a permission.
 - `next_evaluation_at` (String) Next scheduled evaluation time.
 - `published_version_id` (Number) ID of the currently published version.
-- `status` (String) Current status (draft, active, paused, archived).
+- `status` (String) Current status: normally draft, active or paused. A workflow archived outside Terraform (deleted in the dashboard) leaves the state at the next refresh, and the next apply creates a new one.
 - `trigger_type` (String) Type of trigger (derived from the execution graph).
 - `trigger_type_label` (String) Human-readable trigger type.
 - `updated_at` (String) Last update timestamp.

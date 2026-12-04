@@ -95,6 +95,26 @@ func TestIntegrationValidateConfig_Valid(t *testing.T) {
 			"user_key":  str("uk_1"),
 			"app_token": str("at_1"),
 		},
+		"mattermost": {
+			"type": str("mattermost"),
+			"name": str("#ops-alerts"),
+			"url":  str(testMattermostURL),
+		},
+		"mattermost under a subpath, trailing slash, upper-case host": {
+			"type": str("mattermost"),
+			"name": str("Ops"),
+			"url":  str("HTTPS://Chat.Example.com/mattermost/hooks/" + testMattermostHookID + "/"),
+		},
+		"mattermost with a url known only at apply": {
+			"type": str("mattermost"),
+			"name": str("Ops"),
+			"url":  tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+		},
+		"mattermost name of exactly 80 characters": {
+			"type": str("mattermost"),
+			"name": str(strings.Repeat("é", 80)),
+			"url":  str(testMattermostURL),
+		},
 		"unknown type defers to apply": {
 			"type": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
 		},
@@ -129,6 +149,14 @@ func TestIntegrationValidateConfig_MissingRequired(t *testing.T) {
 		"pushover without app_token": {
 			attrs: map[string]tftypes.Value{"type": str("pushover"), "name": str("On-call"), "user_key": str("uk_1")},
 			want:  `"pushover" integrations require "app_token"`,
+		},
+		"mattermost without name": {
+			attrs: map[string]tftypes.Value{"type": str("mattermost"), "url": str(testMattermostURL)},
+			want:  `"mattermost" integrations require "name"`,
+		},
+		"mattermost without url": {
+			attrs: map[string]tftypes.Value{"type": str("mattermost"), "name": str("Ops")},
+			want:  `"mattermost" integrations require "url"`,
 		},
 	}
 
@@ -172,6 +200,18 @@ func TestIntegrationValidateConfig_ArgumentFromAnotherType(t *testing.T) {
 			},
 			want: `"webhook" integrations do not use "app_token"`,
 		},
+		"secret on mattermost": {
+			attrs: map[string]tftypes.Value{
+				"type": str("mattermost"), "name": str("Ops"), "url": str(testMattermostURL), "secret": str("s"),
+			},
+			want: `"mattermost" integrations do not use "secret"`,
+		},
+		"verify_webhook on mattermost": {
+			attrs: map[string]tftypes.Value{
+				"type": str("mattermost"), "name": str("Ops"), "url": str(testMattermostURL), "verify_webhook": boolean(true),
+			},
+			want: `"mattermost" integrations do not use "verify_webhook"`,
+		},
 	}
 
 	for name, tc := range cases {
@@ -204,6 +244,86 @@ func TestIntegrationValidateConfig_UncreatableTypes(t *testing.T) {
 				t.Errorf("expected error to mention %q, got %q", want, errs[0])
 			}
 		})
+	}
+}
+
+const (
+	testMattermostHookID = "abcdefghij0123456789klmnop"
+	testMattermostURL    = "https://chat.example.com/hooks/" + testMattermostHookID
+)
+
+// The server's own checks, MattermostIntegration's validations, moved to the
+// plan. Each would be a 422 in the middle of the apply otherwise.
+func TestIntegrationValidateConfig_MattermostURLAndName(t *testing.T) {
+	notAHook := "Not a Mattermost incoming webhook URL"
+	cases := map[string]struct {
+		name, url, want string
+	}{
+		"the server's address":          {"Ops", "https://chat.example.com", notAHook},
+		"a slash command":               {"Ops", "https://chat.example.com/api/v4/commands/" + testMattermostHookID, notAHook},
+		"an id that is too short":       {"Ops", "https://chat.example.com/hooks/abc123", notAHook},
+		"an upper-case id":              {"Ops", "https://chat.example.com/hooks/ABCDEFGHIJ0123456789KLMNOP", notAHook},
+		"a query":                       {"Ops", testMattermostURL + "?channel=ops", notAHook},
+		"a fragment":                    {"Ops", testMattermostURL + "#ops", notAHook},
+		"credentials":                   {"Ops", "https://bot:pw@chat.example.com/hooks/" + testMattermostHookID, notAHook},
+		"not http":                      {"Ops", "ftp://chat.example.com/hooks/" + testMattermostHookID, notAHook},
+		"no scheme":                     {"Ops", "chat.example.com/hooks/" + testMattermostHookID, notAHook},
+		"a name holding the hook id":    {"ops " + testMattermostHookID, testMattermostURL, "hook id"},
+		"a name over 80 characters":     {strings.Repeat("x", 81), testMattermostURL, "at most 80 characters"},
+		"a blank name":                  {"   ", testMattermostURL, "The name is blank"},
+		"a name with surrounding space": {" Ops ", testMattermostURL, `Use "Ops"`},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			errs := validateIntegrationConfig(t, map[string]tftypes.Value{
+				"type": str("mattermost"), "name": str(tc.name), "url": str(tc.url),
+			})
+			if !containsSubstring(errs, tc.want) {
+				t.Errorf("expected an error containing %q, got %v", tc.want, errs)
+			}
+			// The URL is the credential: a diagnostic must never print it.
+			for _, e := range errs {
+				if strings.Contains(e, testMattermostHookID) {
+					t.Errorf("a diagnostic printed the hook id: %q", e)
+				}
+			}
+		})
+	}
+}
+
+// Every type's create strips the name, so a padded or blank one never matches
+// what the read returns and fails the apply as an inconsistent result.
+func TestIntegrationValidateConfig_NameTheAPIWouldRewrite(t *testing.T) {
+	cases := map[string]struct {
+		attrs map[string]tftypes.Value
+		want  string
+	}{
+		"blank webhook name, which would fall back to the url": {
+			attrs: map[string]tftypes.Value{"type": str("webhook"), "url": str("https://example.com/h"), "name": str("")},
+			want:  "The name is blank",
+		},
+		"pagerduty name with a trailing newline": {
+			attrs: map[string]tftypes.Value{"type": str("pagerduty"), "routing_key": str("k"), "name": str("Ops\n")},
+			want:  `Use "Ops"`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			errs := validateIntegrationConfig(t, tc.attrs)
+			if !containsSubstring(errs, tc.want) {
+				t.Errorf("expected an error containing %q, got %v", tc.want, errs)
+			}
+		})
+	}
+
+	// Ruby's strip leaves a no-break space alone, so the server keeps it and the
+	// provider must accept it.
+	errs := validateIntegrationConfig(t, map[string]tftypes.Value{
+		"type": str("pagerduty"), "routing_key": str("k"), "name": str("\u00a0Ops"),
+	})
+	if len(errs) > 0 {
+		t.Errorf("expected a name Ruby's strip keeps to pass, got %v", errs)
 	}
 }
 
@@ -327,6 +447,9 @@ func TestTypesAccepting(t *testing.T) {
 	if got := typesAccepting("secret"); got != `"webhook"` {
 		t.Errorf(`expected "webhook", got %s`, got)
 	}
+	if got := typesAccepting("url"); got != `"mattermost", "webhook"` {
+		t.Errorf(`expected "mattermost", "webhook", got %s`, got)
+	}
 }
 
 func TestCreateErrorDetail(t *testing.T) {
@@ -344,6 +467,27 @@ func TestCreateErrorDetail(t *testing.T) {
 	detail = createErrorDetail("webhook", &client.APIError{StatusCode: 422, Message: "url is invalid"})
 	if strings.Contains(detail, "retry") {
 		t.Errorf("expected a plain 422 message, got %q", detail)
+	}
+}
+
+func TestCreateErrorDetail_Mattermost(t *testing.T) {
+	refused := createErrorDetail("mattermost", &client.APIError{StatusCode: 422, Message: "Mattermost refused the webhook (HTTP 400: Invalid webhook)."})
+	for _, want := range []string{"Mattermost refused the webhook", "No channel was created", "System Console", "MattermostIntegration"} {
+		if !strings.Contains(refused, want) {
+			t.Errorf("expected the 422 detail to contain %q, got %q", want, refused)
+		}
+	}
+
+	unreachable := createErrorDetail("mattermost", &client.APIError{StatusCode: 502, Message: "Could not reach chat.example.com"})
+	for _, want := range []string{"Could not reach chat.example.com", "not a verdict on the URL", "reachable from the internet"} {
+		if !strings.Contains(unreachable, want) {
+			t.Errorf("expected the 502 detail to contain %q, got %q", want, unreachable)
+		}
+	}
+
+	gated := createErrorDetail("mattermost", &client.APIError{StatusCode: 403, Message: "Mattermost alerts are not available on your plan"})
+	if !strings.Contains(gated, "plan has to include mattermost alerts") {
+		t.Errorf("expected the 403 hint to name the plan gate, got %q", gated)
 	}
 }
 
@@ -585,6 +729,59 @@ func TestIntegrationCreate_PagerdutyResolvesWebhookAttributesToNull(t *testing.T
 	}
 }
 
+// Mattermost: the create body carries exactly type, name and url; the channel
+// comes back verified (the connect post is the proof), with no webhook block,
+// and the URL, which no read returns, stays as configured.
+func TestIntegrationCreate_Mattermost(t *testing.T) {
+	var body map[string]map[string]interface{}
+	state, diags := createIntegration(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/integrations" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"integration": map[string]interface{}{
+				"id": 9, "type": "MattermostIntegration", "name": "#ops-alerts",
+				"provider": "Mattermost", "enabled": true, "verified": true,
+				"created_at": "2026-12-04T00:00:00Z", "updated_at": "2026-12-04T00:00:00Z",
+			},
+		})
+	}, map[string]tftypes.Value{
+		"type": str("mattermost"),
+		"name": str("#ops-alerts"),
+		"url":  str(testMattermostURL),
+	})
+	if diags.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", diags.Errors())
+	}
+
+	want := map[string]interface{}{"type": "mattermost", "name": "#ops-alerts", "url": testMattermostURL}
+	if len(body["integration"]) != len(want) {
+		t.Errorf("expected exactly %v in the body, got %v", want, body["integration"])
+	}
+	for k, v := range want {
+		if body["integration"][k] != v {
+			t.Errorf("body %s: expected %v, got %v", k, v, body["integration"][k])
+		}
+	}
+
+	if state.ID.ValueInt64() != 9 || !state.Verified.ValueBool() || state.Name.ValueString() != "#ops-alerts" {
+		t.Errorf("unexpected state: id %d, verified %v, name %q", state.ID.ValueInt64(), state.Verified, state.Name.ValueString())
+	}
+	if state.URL.ValueString() != testMattermostURL {
+		t.Errorf("expected the configured url in state, got %q", state.URL.ValueString())
+	}
+	for name, value := range map[string]types.String{
+		"webhook_signing_secret":     state.WebhookSigningSecret,
+		"webhook_verification_token": state.WebhookVerificationToken,
+	} {
+		if value.IsUnknown() || !value.IsNull() {
+			t.Errorf("expected %s to be null on a mattermost channel, got %v", name, value)
+		}
+	}
+}
+
 // A 202 means the API mailed a verification code and created nothing. The
 // resource never sends `email`, but a nil integration must fail loudly rather
 // than panic on the next dereference.
@@ -815,5 +1012,17 @@ func TestIntegrationUpdate_IsUnreachable(t *testing.T) {
 	(&integrationResource{}).Update(context.Background(), resource.UpdateRequest{}, resp)
 	if !resp.Diagnostics.HasError() {
 		t.Fatal("expected Update to report that integrations cannot be updated")
+	}
+}
+
+// A Mattermost incoming webhook URL is the credential: whoever holds it posts
+// to the channel. Plans and logs must not print it.
+func TestIntegrationSchema_URLIsSensitive(t *testing.T) {
+	attr, ok := integrationSchema(t).Attributes["url"]
+	if !ok {
+		t.Fatal("url attribute missing")
+	}
+	if !attr.IsSensitive() {
+		t.Error("expected url to be Sensitive")
 	}
 }

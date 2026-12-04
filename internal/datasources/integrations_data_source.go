@@ -53,7 +53,7 @@ func (d *integrationsDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 		Attributes: map[string]schema.Attribute{
 			"type": schema.StringAttribute{
 				Description: "Only channels of this type. This is the backing class name the `type` field returns, not the short key used to create one: send `SlackIntegration`, not `slack`. " +
-					"One of `SlackIntegration`, `TelegramIntegration`, `DiscordIntegration`, `TeamsIntegration`, `EmailIntegration`, `WebhookIntegration`, `PushoverIntegration`, `PagerdutyIntegration`.",
+					"One of `SlackIntegration`, `TelegramIntegration`, `DiscordIntegration`, `TeamsIntegration`, `EmailIntegration`, `WebhookIntegration`, `PushoverIntegration`, `PagerdutyIntegration`, `MattermostIntegration`.",
 				Optional: true,
 				Validators: []validator.String{
 					stringvalidator.OneOf(
@@ -65,6 +65,7 @@ func (d *integrationsDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 						"WebhookIntegration",
 						"PushoverIntegration",
 						"PagerdutyIntegration",
+						"MattermostIntegration",
 					),
 				},
 			},

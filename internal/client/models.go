@@ -918,7 +918,7 @@ type IntegrationListOptions struct {
 type CreateIntegrationInput struct {
 	Type       string `json:"type"`
 	Name       string `json:"name,omitempty"`
-	URL        string `json:"url,omitempty"`         // webhook
+	URL        string `json:"url,omitempty"`         // webhook, mattermost
 	Secret     string `json:"secret,omitempty"`      // webhook
 	RoutingKey string `json:"routing_key,omitempty"` // pagerduty
 	UserKey    string `json:"user_key,omitempty"`    // pushover

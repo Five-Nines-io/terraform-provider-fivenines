@@ -3,7 +3,7 @@
 page_title: "fivenines_integration Resource - terraform-provider-fivenines"
 subcategory: ""
 description: |-
-  Manages a FiveNines integration (notification channel). Create and delete only: the API has no update endpoint, so every argument forces replacement. Only the webhook, pagerduty and pushover types can be created over the API.
+  Manages a FiveNines integration (notification channel). Create and delete only: the API has no update endpoint, so every argument forces replacement. Only the webhook, pagerduty, pushover and mattermost types can be created over the API.
 ---
 
 # fivenines_integration (Resource)
@@ -24,18 +24,43 @@ new signing secret and a new verification token.
 | `webhook` | yes | Requires `url`. Stays unverified until your endpoint echoes the verification token — see `verify_webhook`. |
 | `pagerduty` | yes | Requires `name` and `routing_key`. The key is proved with a live trigger/resolve round-trip at create, so PagerDuty receives a test alert. Needs a plan that includes PagerDuty alerts. |
 | `pushover` | yes | Requires `name`, `user_key` and `app_token`. Bring your own Pushover application; the dashboard's Quick Connect has no headless equivalent. |
-| `email` | no | Two-step: creating one mails a 6-digit code that must be exchanged within 15 minutes. There is no way to type a code into an apply. |
+| `mattermost` | yes | Requires `name` and `url`, the channel's incoming webhook URL. FiveNines posts a short message to the channel to prove the URL, and creates the channel, verified, only when Mattermost accepts it. Needs a plan that includes Mattermost alerts. |
+| `email` | no | Two-step: creating one mails a 6-digit code that must be sent back within 15 minutes, and the channel exists only after that. Only someone reading the mailbox has the code, so there is no way to complete it within an apply. |
 | `slack`, `discord`, `teams`, `telegram` | no | Interactive OAuth / app installs. |
 
 Connect the unsupported types from **Settings > Integrations** in the dashboard,
 then look them up with the [`fivenines_integrations`](../data-sources/integrations.md)
 data source. The provider rejects them at plan time with a message saying so.
 
+## Connecting a Mattermost channel
+
+In Mattermost, a system admin enables incoming webhooks in the System Console;
+then, under **Integrations > Incoming Webhooks**, add one, pick the channel, and
+copy its URL (`https://chat.example.com/hooks/<id>`, the id being 26 lower-case
+letters and digits). Pass it as `url`, with the channel's `name`: the URL does
+not say which channel it posts to.
+
+The apply posts a short "connected" message to the channel, and the channel is
+created, already verified, only when Mattermost accepts that post:
+
+- A URL that is not an incoming webhook's, a name that contains the hook id, or
+  a name over 80 characters is refused at plan time.
+- Mattermost refusing the post (a deleted hook, incoming webhooks disabled), a
+  private or internal host, or a URL already connected in the organization fails
+  the apply with the API's `422` and its reason, and creates nothing.
+- A Mattermost server that does not answer fails the apply with a `502`. That is
+  not a verdict on the URL: check the server is reachable from the internet, then
+  apply again.
+
+The webhook URL is the credential (whoever holds it can post to the channel), so
+`url` is sensitive: keep it in a sensitive variable rather than in the
+configuration itself.
+
 ## Secrets are write-once
 
-The API never serializes an integration's metadata — webhook URLs and signing
-secrets, verification tokens, PagerDuty routing keys are absent from every read.
-So:
+The API never serializes an integration's metadata: webhook and Mattermost URLs,
+signing secrets, verification tokens, PagerDuty routing keys are absent from
+every read. So:
 
 - Terraform cannot detect drift on any of them. If someone rotates a routing key
   in the dashboard, the plan stays empty.
@@ -114,15 +139,25 @@ resource "fivenines_integration" "pushover" {
   app_token = var.pushover_app_token
 }
 
+# Mattermost: the channel's incoming webhook URL (Integrations > Incoming
+# Webhooks in Mattermost) and a name, since the URL does not say which channel
+# it posts to. Applying this posts a short "connected" message to the channel,
+# and only a URL Mattermost accepts creates it. The URL is the credential, so
+# keep it in a sensitive variable.
+resource "fivenines_integration" "mattermost" {
+  type = "mattermost"
+  name = "#ops-alerts"
+  url  = var.mattermost_webhook_url
+}
+
 # Slack, Discord, Teams, Telegram and email cannot be created over the API.
-# Connect them from Settings > Integrations, then look them up by name.
-data "fivenines_integrations" "all" {}
+# Connect them from Settings > Integrations, then look them up by type.
+data "fivenines_integrations" "slack" {
+  type = "SlackIntegration"
+}
 
 locals {
-  slack_id = one([
-    for i in data.fivenines_integrations.all.integrations :
-    i.id if i.provider == "slack"
-  ])
+  slack_id = one(data.fivenines_integrations.slack.integrations[*].id)
 }
 ```
 
@@ -131,15 +166,15 @@ locals {
 
 ### Required
 
-- `type` (String) Channel to connect: webhook, pagerduty or pushover. The email, slack, discord, teams and telegram types cannot be created over the API — connect them in the dashboard and reference them with the fivenines_integrations data source.
+- `type` (String) Channel to connect: webhook, pagerduty, pushover or mattermost. The email, slack, discord, teams and telegram types cannot be created over the API: email is verified with a code mailed to the address, and the others are interactive OAuth or app installs. Connect them in the dashboard and reference them with the fivenines_integrations data source.
 
 ### Optional
 
 - `app_token` (String, Sensitive) pushover only. API token of your own Pushover application (https://pushover.net/apps/build). Write-only: never returned by the API.
-- `name` (String) Display name. Required for pagerduty and pushover; optional for webhook, which falls back to the URL (cut to 40 characters, ending in "..." when longer).
+- `name` (String) Display name. Required for pagerduty, pushover and mattermost (for mattermost, the channel's name: the URL does not say which channel it posts to, and the name may not contain the URL's hook id; at most 80 characters); optional for webhook, which falls back to the URL (cut to 40 characters, ending in "..." when longer). Must not be blank or start or end with whitespace: the API strips it.
 - `routing_key` (String, Sensitive) pagerduty only. Events API v2 integration key. Write-only: never returned by the API.
 - `secret` (String, Sensitive) webhook only. HMAC-SHA256 key used to sign every delivery. One is generated for you if omitted; either way the effective key is exported as webhook_signing_secret. Write-only: never returned by the API.
-- `url` (String) webhook only. HTTP(S) endpoint to deliver to. Must be publicly reachable — private and internal addresses are rejected — and HTTPS is required in production. Write-only: never returned by the API.
+- `url` (String, Sensitive) webhook and mattermost. For webhook, the HTTP(S) endpoint to deliver to. For mattermost, the channel's incoming webhook URL, `https://<server>[/subpath]/hooks/<id>` (Mattermost: Integrations > Incoming Webhooks); FiveNines posts a short message to the channel to prove it, and only a URL Mattermost accepts creates the channel. Must be publicly reachable (private and internal addresses are rejected) and HTTPS is required in production. Sensitive, since whoever holds a webhook URL can post to it. Write-only: never returned by the API.
 - `user_key` (String, Sensitive) pushover only. Pushover user or group key. Write-only: never returned by the API.
 - `verify_webhook` (Boolean) webhook only. Verify endpoint ownership as part of the apply. FiveNines sends a GET to the URL and expects a 200 echoing webhook_verification_token in the X-Fivenines-Verification header; the apply fails if it does not. Your endpoint must already be serving that header when you apply. Defaults to false, which leaves the webhook unverified — workflow notification nodes refuse to deliver to it until it is verified here or from the dashboard.
 

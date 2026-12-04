@@ -1699,6 +1699,7 @@ func (c *Client) DeleteStatusPage(ctx context.Context, id int64) error {
 //	webhook    URL (Name and Secret optional)
 //	pagerduty  Name + RoutingKey — proved with a live trigger/resolve round-trip
 //	pushover   Name + UserKey + AppToken
+//	mattermost Name + URL (the incoming webhook's): proved by posting a message to the channel
 //	email      Email — returns 202 with an EmailVerification and creates no channel
 //
 // slack, discord, teams and telegram are interactive OAuth/app installs with no

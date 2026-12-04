@@ -10,7 +10,10 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
 func testAccCheckUptimeMonitorDestroyed() resource.TestCheckFunc {
@@ -134,27 +137,32 @@ resource "fivenines_uptime_monitor" "test" {
 
 // dns_expected_records is the array version of the same bug: the API normalises
 // an emptied list to null, and `omitempty` meant the provider could never send
-// the empty list that gets it there.
+// the empty list that gets it there. Since #108 the attribute is
+// Optional+Computed: removing it keeps the records the monitor holds, and []
+// is the clear.
 //
-// Step 1 waits for the monitor's first check before step 2 clears the list
+// Step 1 waits for the monitor's first check before step 3 clears the list
 // (#104). The server auto-seeds the list from the first successful check when
 // it finds it empty and the monitor has no DNS record event yet, so a clear
 // that lands before that check is processed gets re-seeded with the live
-// records, and the refresh after step 2 plans to remove them.
+// records, and the refresh after step 3 plans to clear them again.
 func TestAccUptimeMonitor_clearsDNSExpectedRecords(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-monitor")
 
 	dnsConfig := func(records string) string {
 		return fmt.Sprintf(providerConfig+`
 resource "fivenines_uptime_monitor" "test" {
-  name                 = %[1]q
-  protocol             = "dns"
-  hostname             = "example.com"
-  dns_record_type      = "A"
-  dns_expected_records = %[2]s
+  name            = %[1]q
+  protocol        = "dns"
+  hostname        = "example.com"
+  dns_record_type = "A"
+%[2]s
 }
 `, name, records)
 	}
+	pinned := dnsConfig(`  dns_expected_records = ["93.184.216.34"]`)
+	cleared := dnsConfig(`  dns_expected_records = []`)
+	unset := dnsConfig("")
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -162,7 +170,7 @@ resource "fivenines_uptime_monitor" "test" {
 		CheckDestroy:             testAccCheckUptimeMonitorDestroyed(),
 		Steps: []resource.TestStep{
 			{
-				Config: dnsConfig(`["93.184.216.34"]`),
+				Config: pinned,
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "dns_expected_records.#", "1"),
 					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "dns_expected_records.0", "93.184.216.34"),
@@ -170,22 +178,135 @@ resource "fivenines_uptime_monitor" "test" {
 				),
 			},
 			{
-				Config: dnsConfig(`[]`),
+				// Removed from the configuration, the pin stays: no change.
+				Config: unset,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "dns_expected_records.0", "93.184.216.34"),
+			},
+			{
+				Config: cleared,
 				Check:  resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "dns_expected_records.#", "0"),
+			},
+			{
+				// And once cleared, removing the attribute keeps them cleared.
+				Config: unset,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "dns_expected_records.#", "0"),
 			},
 		},
 	})
 }
 
-// firstCheckTimeout bounds testAccWaitForFirstCheck. The first check runs
-// about a second after the monitor is created; this leaves room for a missed
-// first round and the next one, a little over a minute later.
+// #108, the issue's case against the live API: a dns monitor whose
+// configuration leaves dns_expected_records out adopts the records the server
+// seeds from its first successful check. Before, the refresh after the seed
+// planned their removal ("-> null"), and applying it cleared the baseline for
+// good. The first step waits for the seed (bounded, and logged), then the plan
+// is empty, and an unrelated update keeps the seeded records.
+func TestAccUptimeMonitor_dnsAdoptsTheSeededRecords(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-monitor")
+	addr := "fivenines_uptime_monitor.test"
+
+	dnsConfig := func(name string) string {
+		return fmt.Sprintf(providerConfig+`
+resource "fivenines_uptime_monitor" "test" {
+  name            = %[1]q
+  protocol        = "dns"
+  hostname        = "example.com"
+  dns_record_type = "A"
+}
+`, name)
+	}
+	seeded := resource.TestCheckResourceAttrWith(addr, "dns_expected_records.#", func(v string) error {
+		if v == "0" {
+			return fmt.Errorf("expected the seeded records in state, got none")
+		}
+		return nil
+	})
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckUptimeMonitorDestroyed(),
+		Steps: []resource.TestStep{
+			{
+				Config: dnsConfig(name),
+				Check:  testAccWaitForDNSSeed(t, addr),
+			},
+			{
+				// The refresh reads the seed, and nothing is planned.
+				Config: dnsConfig(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: seeded,
+			},
+			{
+				Config: dnsConfig(name + "-renamed"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(addr, tfjsonpath.New("dns_expected_records"), knownvalue.NotNull()),
+					},
+				},
+				Check: seeded,
+			},
+		},
+	})
+}
+
+// testAccWaitForDNSSeed polls a dns monitor until the server has seeded its
+// dns_expected_records from the first successful check, bounded by
+// firstCheckTimeout, and logs how long that took.
+func testAccWaitForDNSSeed(t *testing.T, addr string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return fmt.Errorf("%s is not in state", addr)
+		}
+		id := rs.Primary.ID
+		start := time.Now()
+		for {
+			m, _, err := testAccClient().GetUptimeMonitor(context.Background(), id)
+			if err != nil {
+				return fmt.Errorf("reading %s (%s) while waiting for its dns seed: %w", addr, id, err)
+			}
+			if len(m.DNSExpectedRecords) > 0 {
+				t.Logf("%s: dns_expected_records seeded after waiting %s (%v; in state after the create: %s)",
+					addr, time.Since(start).Round(time.Millisecond), m.DNSExpectedRecords,
+					rs.Primary.Attributes["dns_expected_records.#"])
+				return nil
+			}
+			if time.Since(start) > firstCheckTimeout {
+				return fmt.Errorf("%s (%s): dns_expected_records not seeded within %s (last_check_at %v, last_error %v)",
+					addr, id, firstCheckTimeout, deref(m.LastCheckAt), deref(m.LastError))
+			}
+			time.Sleep(time.Second)
+		}
+	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return "null"
+	}
+	return strconv.Quote(*s)
+}
+
+// firstCheckTimeout bounds testAccWaitForFirstCheck and testAccWaitForDNSSeed.
+// The first check runs about a second after the monitor is created; this
+// leaves room for a missed first round and the next one, a little over a
+// minute later.
 const firstCheckTimeout = 3 * time.Minute
 
 // testAccWaitForFirstCheck polls the monitor until its first successful check
 // has been processed: last_check_at set and last_error still null. A step
-// that clears a dns monitor's pinned dns_expected_records (on purpose, or by
-// moving it out of dns) needs it on the step before.
+// that clears a dns monitor's pinned dns_expected_records with [] needs it on
+// the step before.
 //
 // That is the point after which the server never auto-seeds
 // dns_expected_records again (Uptime::ResultProcessorJob). Each result is
@@ -415,14 +536,12 @@ resource "fivenines_uptime_monitor" "test" {
 // reach: the plan test covers that), and a move out of dns with an unchanged
 // ip_families plans with a warning, sends no list and converges.
 //
-// The dns configuration pins dns_expected_records (#104): left out, the
-// server auto-seeds it from the monitor's first check, about a second after
-// the create or the move into dns, and a refresh that lands after the seed
-// plans to remove the seeded records, failing the empty plan after the step.
-// The move out of dns clears the pin (the provider sends [] for an https
-// monitor), and the server still processes a dns result checked before the
-// move, seeding the records onto the https monitor if that result is its
-// first, so that subtest waits for the first check before moving.
+// The dns configuration pins dns_expected_records (#104), so the records
+// never depend on when the server auto-seeds them from the monitor's first
+// check. Since #108 a configuration that leaves them out sends nothing, so the
+// move out of dns keeps the pin on the https monitor, and a dns result checked
+// before the move but processed after it finds the pin and does not seed: the
+// subtest no longer waits for the first check before moving.
 func TestAccUptimeMonitor_dnsMovesWithPinnedIPVersions(t *testing.T) {
 	https := func(name, ip string) string {
 		return fmt.Sprintf(providerConfig+`
@@ -474,14 +593,12 @@ resource "fivenines_uptime_monitor" "test" {
 			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 			CheckDestroy:             testAccCheckUptimeMonitorDestroyed(),
 			Steps: []resource.TestStep{
-				{
-					Config: dns(name, `  ip_families = ["ipv4"]`),
-					Check:  testAccWaitForFirstCheck(t, "fivenines_uptime_monitor.test"),
-				},
+				{Config: dns(name, `  ip_families = ["ipv4"]`)},
 				{
 					Config: https(name, `  ip_families = ["ipv4"]`),
 					Check: resource.ComposeAggregateTestCheckFunc(
 						resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "protocol", "https"),
+						resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "dns_expected_records.0", "93.184.216.34"),
 						resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "ip_families.#", "1"),
 						resource.TestCheckTypeSetElemAttr("fivenines_uptime_monitor.test", "ip_families.*", "ipv4"),
 					),

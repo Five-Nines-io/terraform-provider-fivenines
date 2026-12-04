@@ -119,6 +119,18 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		target := movesToIPv4Literal(attrs)
+		// The API's literal_target_keeps_its_version: on a monitor that checks
+		// each version separately, a move to an IPv4 address may not ask for
+		// IPv6 (or leave IPv4 off), and the whole write is refused.
+		if target && f.familyMode {
+			if sent, ok := attrs["ip_families"].([]interface{}); ok && slices.Contains(sent, interface{}("ipv6")) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				json.NewEncoder(w).Encode(map[string]interface{}{"errors": []string{
+					"The target is an IP address of one version: keep that version on, the other cannot be checked.",
+				}})
+				return
+			}
+		}
 		for k, v := range attrs {
 			if k == "ip_version" || k == "ip_families" {
 				continue
@@ -139,8 +151,9 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if target && f.familyMode {
+			// IPv6 goes off as no_record. ip_version keeps "auto", which on such
+			// a monitor names every version it can check: here IPv4 alone.
 			f.mon["ip_families"] = []interface{}{"ipv4"}
-			f.mon["ip_version"] = "ipv4"
 		}
 	case r.Method != http.MethodGet:
 		f.t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -504,11 +517,127 @@ func TestUptimeMonitorPlan_TargetMoveLeavesIPVersionsUnknown(t *testing.T) {
 					checkWrite(fake, "ip_families", nil),
 					checkWrite(fake, "ip_version", nil),
 					resource.TestCheckResourceAttr(monitorAddr, "ip_families.#", "1"),
-					resource.TestCheckResourceAttr(monitorAddr, "ip_version", "ipv4"),
+					resource.TestCheckResourceAttr(monitorAddr, "ip_version", "auto"),
 					resource.TestCheckResourceAttr(monitorAddr, "families.1.enabled", "false"),
 				),
 			},
 			{Config: moved, PlanOnly: true},
+		},
+	})
+}
+
+// The other two ways a target moves: a tcp monitor's hostname, and a url only
+// known at apply (another resource's output). Either leaves both IP attributes
+// unknown, since either may turn a version off.
+func TestUptimeMonitorPlan_HostnameAndUnknownTargetMoves(t *testing.T) {
+	ipVersionsUnknown := resource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{
+			plancheck.ExpectUnknownValue(monitorAddr, tfjsonpath.New("ip_families")),
+			plancheck.ExpectUnknownValue(monitorAddr, tfjsonpath.New("ip_version")),
+		},
+	}
+
+	t.Run("hostname", func(t *testing.T) {
+		fake := newUptimeFake(t)
+		fake.familyMode = true
+		planTest(t, fake.handler)
+
+		tcp := func(hostname string) string {
+			return providerConfig + `
+resource "fivenines_uptime_monitor" "test" {
+  name     = "TCP"
+  protocol = "tcp"
+  hostname = "` + hostname + `"
+  port     = 443
+}`
+		}
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{Config: tcp("example.com")},
+				{
+					Config:           tcp("192.0.2.10"),
+					ConfigPlanChecks: ipVersionsUnknown,
+					Check: resource.ComposeAggregateTestCheckFunc(
+						checkWrite(fake, "ip_families", nil),
+						resource.TestCheckResourceAttr(monitorAddr, "ip_families.#", "1"),
+					),
+				},
+				{Config: tcp("192.0.2.10"), PlanOnly: true},
+			},
+		})
+	})
+
+	t.Run("url unknown until apply", func(t *testing.T) {
+		fake := newUptimeFake(t)
+		fake.familyMode = true
+		planTest(t, fake.handler)
+
+		fromData := func(url string) string {
+			return providerConfig + `
+resource "terraform_data" "target" {
+  input = "` + url + `"
+}
+
+resource "fivenines_uptime_monitor" "test" {
+  name     = "API Health"
+  protocol = "https"
+  url      = terraform_data.target.output
+}`
+		}
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{Config: fromData("https://example.com/health")},
+				{
+					Config:           fromData("https://192.0.2.10/health"),
+					ConfigPlanChecks: ipVersionsUnknown,
+					Check:            resource.TestCheckResourceAttr(monitorAddr, "ip_families.#", "1"),
+				},
+				{Config: fromData("https://192.0.2.10/health"), PlanOnly: true},
+			},
+		})
+	})
+}
+
+// The same move with the configuration pinning both versions. The list equals
+// the stored one, but it still goes with the move: left home, the server would
+// turn IPv6 off anyway and the apply would fail as an inconsistent result after
+// the target had moved. Sent, the API refuses the move with its reason and
+// nothing changes. Pinned to IPv4 alone, the move goes through.
+func TestUptimeMonitorPlan_TargetMoveSendsPinnedIPFamilies(t *testing.T) {
+	fake := newUptimeFake(t)
+	fake.familyMode = true
+	planTest(t, fake.handler)
+
+	both := monitorConfig(`  ip_families = ["ipv4", "ipv6"]`)
+	ipv4 := monitorConfig(`  ip_families = ["ipv4"]`)
+	toLiteral := func(config string) string {
+		return strings.Replace(config, "https://example.com/health", "https://192.0.2.10/health", 1)
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: both},
+			{
+				Config:      toLiteral(both),
+				ExpectError: regexp.MustCompile(`keep that version\s+on`),
+			},
+			{
+				Config: both,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(monitorAddr, "url", "https://example.com/health"),
+					resource.TestCheckResourceAttr(monitorAddr, "ip_families.#", "2"),
+				),
+			},
+			{
+				Config: toLiteral(ipv4),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					func(_ *terraform.State) error { return sentSet(fake, "ip_families", "ipv4") },
+					resource.TestCheckResourceAttr(monitorAddr, "ip_families.#", "1"),
+				),
+			},
+			{Config: toLiteral(ipv4), PlanOnly: true},
 		},
 	})
 }

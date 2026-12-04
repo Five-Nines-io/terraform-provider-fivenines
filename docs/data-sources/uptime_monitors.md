@@ -35,6 +35,10 @@ data "fivenines_uptime_monitors" "recently_changed" {
 }
 
 # The monitors linked to an instance (through their host_ids).
+resource "fivenines_instance" "db" {
+  display_name = "db-1"
+}
+
 data "fivenines_uptime_monitors" "for_db" {
   host_id = fivenines_instance.db.id
 }

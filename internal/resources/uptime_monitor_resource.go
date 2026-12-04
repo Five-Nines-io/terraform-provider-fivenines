@@ -215,7 +215,9 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					`"ipv4" or "ipv6" (that one alone). Sent only when the configuration changes it, never ` +
 					`beside ip_families (the two conflict). Left out, the monitor keeps the server's value ` +
 					`and this attribute reads it back: the API reads back the word last written while it ` +
-					`still names the versions on, else a word derived from them.`,
+					`still names the versions on, else a word derived from them. Configuration generated ` +
+					`at import (terraform plan -generate-config-out) writes both attributes: delete ` +
+					`ip_version from it.`,
 				DeprecationMessage: "Use ip_families instead. ip_version is the API's deprecated alias of it, " +
 					"and on a monitor that checks IPv4 and IPv6 separately \"auto\" does not turn back on a " +
 					"version whose rollout trial failed. Remove ip_version from the configuration (the " +
@@ -885,8 +887,25 @@ func (r *uptimeMonitorResource) Update(ctx context.Context, req resource.UpdateR
 		v := plan.IPVersion.ValueString()
 		input.IPVersion = &v
 	}
-	if families, ok := knownStrings(plan.IPFamilies); ok && !plan.IPFamilies.Equal(state.IPFamilies) {
+	// A configured list also goes with a target move, unchanged or not. On a
+	// monitor that checks each version separately, moving the target to an IP
+	// address turns the other version off server-side, so a list naming both
+	// that stayed home would read back shorter than planned ("inconsistent
+	// result after apply", after the move landed). Sent, the API refuses the
+	// move with the reason instead. The move is read from the configuration,
+	// as the plan modifier reads it: the plan holds unknowns for the computed
+	// hostname. A list the configuration leaves out is unknown in such a plan
+	// (ipVersionsFollowState), so it is never sent here. Nor beside a move
+	// into or out of dns: a dns monitor has no literal move, and the API
+	// refuses any list in the request that takes a monitor out of dns.
+	dnsInvolved := plan.Protocol.ValueString() == "dns" || state.Protocol.ValueString() == "dns"
+	if families, ok := knownStrings(plan.IPFamilies); ok &&
+		(!plan.IPFamilies.Equal(state.IPFamilies) ||
+			(!dnsInvolved && ipVersionsMayMove(ctx, req.Config, req.State, &resp.Diagnostics))) {
 		input.IPFamilies = &families
+	}
+	if resp.Diagnostics.HasError() {
+		return
 	}
 	if hostIDs, ok := knownStrings(plan.HostIDs); ok && !plan.HostIDs.Equal(state.HostIDs) {
 		// knownStrings returns a non-nil slice, so host_ids = [] travels as the

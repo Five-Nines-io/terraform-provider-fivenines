@@ -308,6 +308,8 @@ func TestUptimeMonitorResource_IPVersionsAndLinksBodies(t *testing.T) {
 		name  string
 		plan  map[string]tftypes.Value
 		state map[string]tftypes.Value
+		// config defaults to plan: what the configuration sets, the plan holds.
+		config map[string]tftypes.Value
 		// want: key -> expected JSON (as fmt would print it), or "" for omitted.
 		want map[string]string
 	}{
@@ -330,6 +332,25 @@ func TestUptimeMonitorResource_IPVersionsAndLinksBodies(t *testing.T) {
 			want:  map[string]string{"ip_version": "auto", "ip_families": ""},
 		},
 		{
+			// On a monitor that checks each version separately the move turns
+			// the other version off: the list goes, for the API to refuse a
+			// pair the address cannot have, rather than read back shorter.
+			name:   "a configured list goes with a target move, unchanged or not",
+			plan:   map[string]tftypes.Value{"url": str("https://192.0.2.10/health"), "ip_version": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "ip_families": strSet("ipv4", "ipv6")},
+			state:  map[string]tftypes.Value{"url": str("https://example.com/health"), "ip_version": str("auto"), "ip_families": strSet("ipv4", "ipv6")},
+			config: map[string]tftypes.Value{"url": str("https://192.0.2.10/health"), "ip_version": tftypes.NewValue(tftypes.String, nil), "ip_families": strSet("ipv4", "ipv6")},
+			want:   map[string]string{"ip_version": "", "ip_families": "[ipv4 ipv6]"},
+		},
+		{
+			// The API refuses any list in the request that takes a monitor out
+			// of dns ("in two requests"), and a dns monitor has no literal move.
+			name:   "an unchanged list stays home on a move out of dns",
+			plan:   map[string]tftypes.Value{"protocol": str("https"), "url": str("https://example.com/health"), "hostname": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "ip_version": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "ip_families": strSet("ipv4", "ipv6")},
+			state:  map[string]tftypes.Value{"protocol": str("dns"), "hostname": str("example.com"), "ip_version": str("auto"), "ip_families": strSet("ipv4", "ipv6")},
+			config: map[string]tftypes.Value{"protocol": str("https"), "url": str("https://example.com/health"), "ip_version": tftypes.NewValue(tftypes.String, nil), "ip_families": strSet("ipv4", "ipv6")},
+			want:   map[string]string{"ip_version": "", "ip_families": ""},
+		},
+		{
 			name:  "an emptied host_ids is sent as []",
 			plan:  map[string]tftypes.Value{"host_ids": strSet()},
 			state: map[string]tftypes.Value{"host_ids": strSet("x", "y")},
@@ -345,10 +366,15 @@ func TestUptimeMonitorResource_IPVersionsAndLinksBodies(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r, body := capture(t)
+			config := tt.config
+			if config == nil {
+				config = tt.plan
+			}
 			resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, nil)}}
 			r.Update(ctx, resource.UpdateRequest{
-				Plan:  tfsdk.Plan{Schema: s, Raw: with(tt.plan)},
-				State: tfsdk.State{Schema: s, Raw: with(tt.state)},
+				Config: tfsdk.Config{Schema: s, Raw: with(config)},
+				Plan:   tfsdk.Plan{Schema: s, Raw: with(tt.plan)},
+				State:  tfsdk.State{Schema: s, Raw: with(tt.state)},
 			}, resp)
 			if resp.Diagnostics.HasError() {
 				t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)

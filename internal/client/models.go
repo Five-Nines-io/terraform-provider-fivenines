@@ -532,7 +532,7 @@ type CreateWorkflowVersionInput struct {
 
 // StatusPaused is the status both tasks and uptime monitors report while their
 // checks are suspended. Uptime monitors report one of: unknown, up, down,
-// paused, recovering.
+// paused, recovering, degraded.
 const StatusPaused = "paused"
 
 // UptimeMonitor represents an uptime monitoring check.
@@ -788,7 +788,7 @@ type UptimeMonitorStatusFamily struct {
 // ListUptimeMonitorsOptions holds the index filters accepted by
 // GET /api/v1/uptime_monitors. Zero-valued fields are not sent.
 type ListUptimeMonitorsOptions struct {
-	// Status filters by current status: unknown, up, down, paused or recovering.
+	// Status filters by current status: unknown, up, down, paused, recovering or degraded.
 	Status string
 	// Protocol filters by protocol: https, tcp, icmp or dns.
 	Protocol string

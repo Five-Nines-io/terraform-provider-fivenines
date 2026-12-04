@@ -496,7 +496,10 @@ several. The API retired its host group endpoints, so v0.29.0 removes
 the state fails the plan ("does not support resource type
 \"fivenines_host_group\"", or "no schema available for
 fivenines_host_group.<name>"): nothing is destroyed. Move each host group with
-one of the two ways below, or stay on `~> 0.28.0` until you do.
+one of the two ways below. Do not stay on v0.28.x instead: once the API's host
+group endpoints are gone, a v0.28.x refresh reads every host group as deleted
+outside Terraform and drops it from the state, which leaves the `moved` block
+nothing to move. If that happened, import the service by its UUID.
 
 On Terraform 1.8 and later, a `moved` block adopts the existing service with no
 destroy and no create, straight from a v0.27.x or v0.28.x state:

@@ -103,7 +103,7 @@ On Terraform before 1.6, run `terraform import fivenines_service.production <uui
 instead. A `removed` block from `fivenines_host_group` does not work with this
 provider version: Terraform reads a state entry before it forgets it, and
 cannot without the provider's schema for its type. Run it with v0.28.x before
-upgrading, or use `terraform state rm`.
+upgrading, while the API still serves host groups, or use `terraform state rm`.
 
 {{ if .HasExample -}}
 ## Example Usage

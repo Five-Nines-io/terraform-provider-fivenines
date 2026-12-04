@@ -880,8 +880,8 @@ func (c *Client) CreateWorkflow(ctx context.Context, input CreateWorkflowInput) 
 	return &result.Workflow, nil
 }
 
-// UpdateWorkflow patches a workflow. Unlike instances, tasks and monitors, the
-// workflow endpoints do not support If-Match, so there is no ETag to pass.
+// UpdateWorkflow patches a workflow unconditionally (no If-Match), as
+// fivenines_workflow does; UpdateWorkflowIfMatch is the conditional form.
 func (c *Client) UpdateWorkflow(ctx context.Context, id int64, input UpdateWorkflowInput) (*Workflow, error) {
 	body := map[string]interface{}{"workflow": input}
 	resp, err := c.doRequest(ctx, "PATCH", "/api/v1/workflows/"+strconv.FormatInt(id, 10), body, nil)
@@ -984,6 +984,67 @@ func (c *Client) GetWorkflowVersion(ctx context.Context, workflowID, versionID i
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
 	return &version, nil
+}
+
+// WriteWorkflowAlert sends PUT /api/v1/workflows/{id}/alert: the server
+// compiles the alert with the alert page's grammar and publishes it as a new
+// version in one step. etag, when set, is sent as If-Match, which the server
+// compares up front and again under the workflow's row lock: a stale tag is a
+// 412 and publishes nothing. It returns the workflow, the published version
+// (its `alert` read back) and the workflow's new ETag.
+//
+// A 422 carries `errors`, one reason each ("Not kept as sent: <path>" when a
+// value sent would not read back unchanged).
+func (c *Client) WriteWorkflowAlert(ctx context.Context, id int64, etag string, input WriteAlertInput) (*Workflow, *WorkflowVersion, string, error) {
+	headers := map[string]string{}
+	if etag != "" {
+		headers["If-Match"] = etag
+	}
+	resp, err := c.doRequest(ctx, "PUT", fmt.Sprintf("/api/v1/workflows/%d/alert", id), input, headers)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil, "", parseError(resp)
+	}
+
+	newETag := sanitizeETag(resp.Header.Get("ETag"))
+	var result struct {
+		Workflow Workflow        `json:"workflow"`
+		Version  WorkflowVersion `json:"version"`
+	}
+	if err := decodeResponse(resp, &result); err != nil {
+		return nil, nil, "", fmt.Errorf("decoding response: %w", err)
+	}
+	return &result.Workflow, &result.Version, newETag, nil
+}
+
+// UpdateWorkflowIfMatch patches a workflow's metadata conditionally: etag, when
+// set, is sent as If-Match (PATCH /workflows/{id} compares it, a stale one is a
+// 412). It returns the workflow and its new ETag, which a write that follows
+// in the same apply sends as its own If-Match.
+func (c *Client) UpdateWorkflowIfMatch(ctx context.Context, id int64, etag string, input UpdateWorkflowInput) (*Workflow, string, error) {
+	headers := map[string]string{}
+	if etag != "" {
+		headers["If-Match"] = etag
+	}
+	body := map[string]interface{}{"workflow": input}
+	resp, err := c.doRequest(ctx, "PATCH", "/api/v1/workflows/"+strconv.FormatInt(id, 10), body, headers)
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", parseError(resp)
+	}
+
+	newETag := sanitizeETag(resp.Header.Get("ETag"))
+	var result struct {
+		Workflow Workflow `json:"workflow"`
+	}
+	if err := decodeResponse(resp, &result); err != nil {
+		return nil, "", fmt.Errorf("decoding response: %w", err)
+	}
+	return &result.Workflow, newETag, nil
 }
 
 // --- Workflow Templates ---

@@ -23,8 +23,9 @@ resource "fivenines_mqtt_broker" "factory" {
 
   # Write-only: the API never returns either one, so `username_set` and
   # `password_set` are what report that a credential is stored. Dropping either
-  # from this configuration leaves the stored value alone — clear one from the
-  # dashboard.
+  # from this configuration leaves the stored value alone, except on a change to
+  # host, port or tls: the API then requires both again. Neither Terraform nor
+  # the dashboard can clear a stored credential.
   username = var.mqtt_username
   password = var.mqtt_password
 

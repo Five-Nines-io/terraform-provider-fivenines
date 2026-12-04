@@ -777,7 +777,9 @@ the API never returns either, so they stay stored server-side and out of Terrafo
 view. `username_set` and `password_set` report that a credential exists. Like the
 SNMP secrets on `fivenines_network_device`, they are write-only and preserve on
 omission — setting one rotates it, dropping it from the configuration leaves the
-stored value alone. Clear a credential in the dashboard.
+stored value alone, except on a change to `host`, `port` or `tls`, where the API
+requires each stored one again. Neither Terraform nor the dashboard can clear a
+stored MQTT credential: only an API request that sends it as null does.
 
 An instance imports its whole monitoring configuration, but not its eleven collector
 credentials: `redis_password`, `postgresql_password`, `mysql_password`,

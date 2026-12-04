@@ -502,7 +502,11 @@ records. It keeps the server's value. To clear them, write
 - On a monitor whose first successful check has not run yet, that check still
   seeds the records once, even over `[]` (the server stores `[]` as no records,
   the same as never set). The next plan clears them again, and from then on
-  they stay cleared: the seed is written only before a monitor's first check.
+  they stay cleared: the seed is written only before a monitor's first
+  successful check, and only once.
+- The seed is not written again when the monitor's `hostname` or
+  `dns_record_type` changes: a monitor without the attribute keeps the old
+  answer as its expectation. Set the new records, or `[]`, in the same change.
 - A monitor moved out of dns keeps its records (only dns checks read them), and
   they apply again if it moves back. To drop them, apply
   `dns_expected_records = []` while it is still a dns monitor, then change the

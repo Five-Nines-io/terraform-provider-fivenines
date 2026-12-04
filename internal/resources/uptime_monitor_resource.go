@@ -407,7 +407,9 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					"from its first successful check, and removing the attribute later keeps the current " +
 					"records. Set it to [] to clear the records. On a monitor whose first successful " +
 					"check has not run yet, that check still seeds them once (the server cannot tell [] " +
-					"from never set), so the next plan clears them again and they stay cleared. Monitors " +
+					"from never set), so the next plan clears them again and they stay cleared. The seed " +
+					"is written once per monitor: after a change of hostname or dns_record_type the " +
+					"records still hold the old answer, so set the new records, or [], in that change. Monitors " +
 					"of other protocols keep the records they held as dns monitors (only dns checks read " +
 					"them): clear them with [] before the protocol change.",
 				Optional:    true,
@@ -956,7 +958,7 @@ func (r *uptimeMonitorResource) Create(ctx context.Context, req resource.CreateR
 	// Known only when the configuration sets it (Optional+Computed, #108): an
 	// omitted list is unknown on create and sends nothing, so the probe's first
 	// check can seed it. [] goes as [], which the API stores as no records.
-	if records, ok := knownStringList(plan.DNSExpectedRecords); ok {
+	if records, ok := knownStrings(plan.DNSExpectedRecords); ok {
 		input.DNSExpectedRecords = &records
 	}
 	if !plan.CustomHeaders.IsNull() && !plan.CustomHeaders.IsUnknown() {
@@ -1193,7 +1195,7 @@ func (r *uptimeMonitorResource) Update(ctx context.Context, req resource.UpdateR
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if records, ok := knownStringList(configRecords); ok {
+	if records, ok := knownStrings(configRecords); ok {
 		input.DNSExpectedRecords = &records
 	}
 	// custom_headers never sends a JSON null, unlike the scalars above.

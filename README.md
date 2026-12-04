@@ -654,7 +654,11 @@ Migrate each monitor that sets it, in one apply:
 - To pin the versions, replace the line with `ip_families`: `"auto"` becomes
   `["ipv4", "ipv6"]`, `"ipv4"` becomes `["ipv4"]`. On a monitor that checks
   IPv4 and IPv6 separately the list is strict: `["ipv4", "ipv6"]` turns back on
-  a version whose rollout trial failed, which `"auto"` leaves off.
+  a version whose rollout trial failed, which `"auto"` leaves off. It is refused
+  (`422`, at every apply) when it names a version the target cannot have: IPv6 on
+  a host with no AAAA record, or the other version of an IP-address target, both
+  of which `"auto"` leaves off. On such a monitor list only the versions it checks
+  (its `families` attribute shows which are on), or delete the line.
 - To keep the server's setting (and whatever the dashboard switches), delete the
   line. Nothing is sent, so the monitor keeps its versions.
 
@@ -681,7 +685,8 @@ regions than it checks from. The plan now refuses that, naming both attributes
 and the fix (lower `confirmation_count`, or keep more regions), where the apply
 used to fail with the API's `422`. A region list known only at apply (another
 resource's output) is not checked: the API refuses it with a `422` on an update,
-and lowers the count on a create, which fails the apply. A plan that replaces
+and lowers a configured count on a create, which fails the apply (an omitted one
+is set to the region count). A plan that replaces
 the monitor (`-replace`, `replace_triggered_by`) is checked against the stored
 count too, so set `confirmation_count` in a replacement that also narrows the
 regions.

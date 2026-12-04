@@ -303,7 +303,7 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					"out later, the stored value is kept: it is not recomputed when probe_region_ids " +
 					"changes, so a smaller region list can make it too large, which the plan refuses. A " +
 					"region list known only at apply is not checked: the API refuses a value above it with a " +
-					"422 on an update, and lowers it on a create, which fails the apply. A plan that replaces " +
+					"422 on an update, and lowers a configured one on a create, which fails the apply. A plan that replaces " +
 					"the monitor (-replace, replace_triggered_by) is checked against the stored value too, " +
 					"before Terraform plans the replacement: set confirmation_count in such a plan if it also " +
 					"narrows the regions. Monitors created by " +
@@ -742,7 +742,9 @@ func checkQuorumWithinRegions(plan, config uptimeMonitorModel, state *uptimeMoni
 	distinct := map[int64]bool{}
 	for _, elem := range regions.Elements() {
 		v, ok := elem.(types.Int64)
-		if !ok || v.IsUnknown() {
+		// A null element is no region id (read as one it would be id 0): the
+		// request is the API's to refuse, not a list to count.
+		if !ok || v.IsUnknown() || v.IsNull() {
 			return
 		}
 		distinct[v.ValueInt64()] = true
@@ -802,7 +804,9 @@ func warnIPVersionsOnMoveOutOfDNS(config uptimeMonitorModel, state *uptimeMonito
 			"versions the monitor checks once it leaves dns differ from it, this apply ends with an "+
 			"inconsistent-result error and the next one sends the value. To move in two clean steps, "+
 			"remove %[2]s from the configuration for this apply (the monitor keeps its IP versions), then "+
-			"set it again and apply once more.", config.Protocol.ValueString(), name),
+			"set it again and apply once more. A plan that replaces the monitor (-replace, "+
+			"replace_triggered_by) creates it with %[2]s at once and needs neither step.",
+			config.Protocol.ValueString(), name),
 	)
 }
 

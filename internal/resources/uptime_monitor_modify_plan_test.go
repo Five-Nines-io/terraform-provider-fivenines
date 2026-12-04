@@ -125,6 +125,12 @@ func TestUptimeMonitorModifyPlan(t *testing.T) {
 			plan: with(https, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "confirmation_count": num(3), "probe_region_ids": tftypes.NewValue(tftypes.List{ElementType: tftypes.Number}, []tftypes.Value{num(1), unknownNum, unknownNum})}),
 		},
 		{
+			// A null element is no region id: read as id 0 it would be
+			// counted, and the refusal would name a region that is not there.
+			name: "a region list with a null element is left to the server",
+			plan: with(https, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "confirmation_count": num(3), "probe_region_ids": tftypes.NewValue(tftypes.List{ElementType: tftypes.Number}, []tftypes.Value{num(1), tftypes.NewValue(tftypes.Number, nil)})}),
+		},
+		{
 			// An empty list sets no limit on an update (the server's
 			// validation skips it) and means every region on a create.
 			name:   "an empty region list is left to the server",

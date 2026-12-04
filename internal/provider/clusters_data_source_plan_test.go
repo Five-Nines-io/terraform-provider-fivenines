@@ -199,8 +199,46 @@ output "pending_count" {
 				resource.TestCheckResourceAttr("data.fivenines_instance_capability_status.test", "reported", "false"),
 				resource.TestCheckOutput("docker_ready", "false"),
 				resource.TestCheckOutput("pending_count", "0"),
+				// No sensors block in the payload: null, not two empty strings.
+				resource.TestCheckNoResourceAttr("data.fivenines_instance_capability_status.test", "sensors.temperatures"),
 			),
 		}},
+	})
+}
+
+// A VM has no readable sensor, so the agent keeps listing temperatures and fans
+// as pending for good; `sensors` reads that for what it means.
+func TestInstanceCapabilityStatusPlan_SensorsReadForWhatTheyMean(t *testing.T) {
+	planTest(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"capability_status": map[string]interface{}{
+				"capabilities": map[string]bool{"temperatures": false, "fans": false, "docker": true},
+				"pending":      []string{"temperatures", "fans"},
+				"reasons":      map[string]string{},
+				"sensors":      map[string]string{"temperatures": "none_readable", "fans": "not_reported"},
+				"updated_at":   "2026-02-01T00:00:00Z",
+			},
+		})
+	})
+
+	const ds = "data.fivenines_instance_capability_status.vm"
+	cfg := providerConfig + `
+data "fivenines_instance_capability_status" "vm" {
+  instance_id = "3cac0e44-0000-4000-8000-000000000001"
+}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(ds, "sensors.temperatures", "none_readable"),
+					resource.TestCheckResourceAttr(ds, "sensors.fans", "not_reported"),
+					resource.TestCheckResourceAttr(ds, "pending.#", "2"),
+				),
+			},
+			{Config: cfg, PlanOnly: true},
+		},
 	})
 }
 
@@ -279,6 +317,9 @@ func TestClusterDetailDataSourcesPlan_EmbeddedModelRoundTrips(t *testing.T) {
 					"stale": false, "reporter_count": 1, "fresh_reporter_count": 1,
 					"unreachable_reporter_count": 0, "nodes_total": 3, "nodes_online": 3,
 					"guests_total": 42, "guests_running": 40, "storage_total": 6, "storage_active": 6,
+					// One shared pool on three nodes counts once here.
+					"storage_distinct_total": 4, "storage_distinct_active": 2,
+					"storage_distinct_disabled": 1, "storage_distinct_unknown": 0,
 					"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
 					"reporters": []map[string]interface{}{{
 						"host_id": "host-a", "host_name": "pve1", "fresh": true, "authoritative": true,
@@ -330,6 +371,10 @@ output "ceph_reporter" {
 				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "nodes_online", "3"),
 				resource.TestCheckNoResourceAttr("data.fivenines_proxmox_cluster.one", "version"),
 				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "reporters.0.quorate_seen", "true"),
+				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "storage_distinct_total", "4"),
+				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "storage_distinct_active", "2"),
+				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "storage_distinct_disabled", "1"),
+				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "storage_distinct_unknown", "0"),
 				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "id", "3cac0e44-0000-4000-8000-000000000001"),
 			),
 		}},

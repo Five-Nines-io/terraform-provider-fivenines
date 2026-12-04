@@ -20,6 +20,8 @@ func incidentsPlanHandler(w http.ResponseWriter, r *http.Request) {
 		"incidents": []map[string]interface{}{{
 			"id": 1, "title": "High CPU", "summary": "over 90%", "status": "open",
 			"public":            true,
+			"announcement":      false,
+			"published_at":      "2026-01-01T00:05:00Z",
 			"host_id":           "3cac0e44-0000-4000-8000-000000000001",
 			"uptime_monitor_id": "3cac0e44-0000-4000-8000-000000000003",
 			"workflow_id":       7,
@@ -68,6 +70,9 @@ output "public_titles" {
 				resource.TestCheckResourceAttr("data.fivenines_incidents.test", "incidents.0.public", "true"),
 				resource.TestCheckResourceAttr("data.fivenines_incidents.test", "incidents.0.uptime_monitor_id", "3cac0e44-0000-4000-8000-000000000003"),
 				resource.TestCheckResourceAttr("data.fivenines_incidents.test", "incidents.0.duration_seconds", "3600"),
+				// The two fields #70 added.
+				resource.TestCheckResourceAttr("data.fivenines_incidents.test", "incidents.0.announcement", "false"),
+				resource.TestCheckResourceAttr("data.fivenines_incidents.test", "incidents.0.published_at", "2026-01-01T00:05:00Z"),
 				resource.TestCheckOutput("public_titles", "High CPU"),
 			),
 		}},

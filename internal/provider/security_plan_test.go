@@ -147,6 +147,62 @@ data "fivenines_vulnerabilities" "image" {
 	})
 }
 
+// A scanned image's findings name the hosts running it (capped, with the flag
+// that says so) and carry the vendor's end-of-life verdict per finding. The CI
+// organisation runs no container images, so this fake is the coverage.
+func TestVulnerabilitiesPlan_ImageFindingsNameRunningHostsAndEOL(t *testing.T) {
+	planTest(t, func(w http.ResponseWriter, r *http.Request) {
+		finding := criticalFinding()
+		delete(finding, "host_id")
+		delete(finding, "host_name")
+		delete(finding, "ecosystem")
+		finding["docker_image_id"], finding["image_name"] = "image-uuid", "nginx:1.27"
+		finding["fix_state"], finding["patchable"], finding["vendor_release_eol"] = "not_affected", false, true
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"docker_image": map[string]interface{}{
+				"id": "image-uuid", "organization_id": 42,
+				"image_id": "sha256:1f2e3d", "short_digest": "1f2e3d4c5b6a",
+				"display_name": "nginx:1.27", "tags": []string{"nginx:1.27"},
+				"repo_digests": []string{}, "state": "scanned", "countable": true,
+				"vulnerability_count": 1, "critical_vulnerability_count": 1,
+				"packages_truncated": false, "finding_count_is_floor": false,
+				"running_host_count": 40,
+				"running_hosts": []map[string]string{
+					{"id": "3cac0e44-0000-4000-8000-000000000001", "name": "web-01"},
+					{"id": "3cac0e44-0000-4000-8000-000000000002", "name": "web-02"},
+				},
+				"running_hosts_truncated": true,
+				"created_at":              "2026-08-30T12:00:00Z", "updated_at": "2026-08-30T12:00:00Z",
+			},
+			"vulnerabilities": []map[string]interface{}{finding},
+			"meta":            fullPage(),
+		})
+	})
+
+	const ds = "data.fivenines_vulnerabilities.image"
+	cfg := providerConfig + `
+data "fivenines_vulnerabilities" "image" {
+  docker_image_id = "image-uuid"
+}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(ds, "docker_image.running_host_count", "40"),
+					resource.TestCheckResourceAttr(ds, "docker_image.running_hosts.#", "2"),
+					resource.TestCheckResourceAttr(ds, "docker_image.running_hosts.1.name", "web-02"),
+					resource.TestCheckResourceAttr(ds, "docker_image.running_hosts_truncated", "true"),
+					resource.TestCheckResourceAttr(ds, "vulnerabilities.0.fix_state", "not_affected"),
+					resource.TestCheckResourceAttr(ds, "vulnerabilities.0.vendor_release_eol", "true"),
+				),
+			},
+			{Config: cfg, PlanOnly: true},
+		},
+	})
+}
+
 // --- Filters ---
 
 // A filter silently dropped reaches the API as an unfiltered list the

@@ -67,12 +67,14 @@ output "published_incidents" {
 
 Read-Only:
 
+- `announcement` (Boolean) Whether this is an ORGANIZATION-WIDE announcement: an incident opened by hand with no resource linked to it, shown on EVERY public status page of the organization once it is public. The API refuses to publish one unless the request confirms it.
 - `created_at` (String) Creation timestamp.
 - `duration_seconds` (Number) Duration of the incident in whole seconds. For an open incident this is the elapsed time so far.
 - `ended_at` (String) When the incident ended.
 - `host_id` (String) Associated host ID.
 - `id` (String) Unique identifier.
 - `public` (Boolean) Whether the incident is shown on the organization's public status pages.
+- `published_at` (String) When the incident FIRST became public. Null if it never was. The first publication emails the status page subscribers; a later one does not.
 - `started_at` (String) When the incident started.
 - `status` (String) Current status (unknown, warning, resolved, open, muted, acknowledged).
 - `summary` (String) Incident summary.

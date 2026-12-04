@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -44,15 +45,16 @@ type organizationInvitationResource struct {
 }
 
 type organizationInvitationModel struct {
-	ID         types.Int64  `tfsdk:"id"`
-	Email      types.String `tfsdk:"email"`
-	Role       types.String `tfsdk:"role"`
-	Status     types.String `tfsdk:"status"`
-	InvitedBy  types.String `tfsdk:"invited_by"`
-	ExpiresAt  types.String `tfsdk:"expires_at"`
-	AcceptedAt types.String `tfsdk:"accepted_at"`
-	CreatedAt  types.String `tfsdk:"created_at"`
-	UpdatedAt  types.String `tfsdk:"updated_at"`
+	ID             types.Int64  `tfsdk:"id"`
+	Email          types.String `tfsdk:"email"`
+	Role           types.String `tfsdk:"role"`
+	Status         types.String `tfsdk:"status"`
+	InvitedBy      types.String `tfsdk:"invited_by"`
+	ExpiresAt      types.String `tfsdk:"expires_at"`
+	ExpiresInHours types.Int64  `tfsdk:"expires_in_hours"`
+	AcceptedAt     types.String `tfsdk:"accepted_at"`
+	CreatedAt      types.String `tfsdk:"created_at"`
+	UpdatedAt      types.String `tfsdk:"updated_at"`
 }
 
 func NewOrganizationInvitationResource() resource.Resource {
@@ -72,9 +74,12 @@ func (r *organizationInvitationResource) Schema(_ context.Context, _ resource.Sc
 			"a later destroy is a no-op, and offboarding is the job of `fivenines_organization_member`. An " +
 			"invitation that disappears without being accepted was revoked outside Terraform, and the next apply " +
 			"re-sends it.\n\n" +
-			"Invitations last 7 days, after which `status` reads `expired`. Re-sending is an action rather than a " +
-			"state, so it is not modelled here — run `terraform apply -replace` on the resource to issue a fresh " +
-			"invitation and a fresh link.\n\n" +
+			"An invitation lasts `expires_in_hours` (7 days unless set), after which `status` reads `expired`. " +
+			"Re-sending is an action rather than a state, so it is not modelled here. Changing `role` or " +
+			"`expires_in_hours` re-sends the pending invitation in place; to re-send it unchanged, use Resend in " +
+			"the dashboard. Avoid `terraform apply -replace` for this: it revokes the live link before sending a " +
+			"new one, and the API limits how many invitations one address can receive in 24 hours, so the new " +
+			"send can be refused after the old link is already gone.\n\n" +
 			"Requires the `admin` or `owner` role on a plan that includes team features.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{
@@ -109,8 +114,31 @@ func (r *organizationInvitationResource) Schema(_ context.Context, _ resource.Sc
 				Computed:    true,
 			},
 			"expires_at": schema.StringAttribute{
-				Description: "When the invitation lapses. Invitations last 7 days.",
+				Description: "When the invitation lapses: `expires_in_hours` after it was last sent.",
 				Computed:    true,
+			},
+			"expires_in_hours": schema.Int64Attribute{
+				Description: "How long the invitation link lasts, in whole hours, from 1 to 336 (14 days). The API " +
+					"uses 168 (7 days) when this is unset, and that is what an invitation reads when it was sent " +
+					"without one. Changing it re-sends the pending invitation in place with a new link of that " +
+					"lifetime (a new email, and the old link stops working), the way changing `role` does; if " +
+					"the API refuses the re-send, the invitation already sent stays as it was. Leaving it unset " +
+					"never plans a change, whatever the invitation was sent with, and a role change keeps the " +
+					"lifetime the invitation has. An accepted invitation cannot take a new lifetime.",
+				Optional: true,
+				Computed: true,
+				Validators: []validator.Int64{
+					int64validator.Between(1, 336),
+				},
+				PlanModifiers: []planmodifier.Int64{
+					// Unset keeps what the invitation has. A new value is an
+					// in-place re-send, not a replace: the create endpoint is
+					// an upsert that regenerates the pending row with the new
+					// lifetime, and a refused upsert leaves the old link alive,
+					// where a replace would revoke it first and then often hit
+					// the per-recipient send budget (429).
+					int64planmodifier.UseStateForUnknown(),
+				},
 			},
 			"accepted_at": schema.StringAttribute{
 				Description: "When the invitation was accepted, if it was.",
@@ -132,11 +160,13 @@ func (r *organizationInvitationResource) Schema(_ context.Context, _ resource.Sc
 	}
 }
 
-// ModifyPlan refuses a role change on an accepted invitation at PLAN time. The
-// same refusal in Update lands mid-apply, and because it is not self-clearing —
-// the resource stays accepted, the configuration keeps the new role — every
-// later plan and apply fails identically until somebody hand-edits the config.
-// Deciding it here needs no API request: the state already holds the answer.
+// ModifyPlan refuses, at PLAN time, the two changes an accepted invitation can no
+// longer take: a new role, and a new expires_in_hours (which would re-send the
+// invitation to somebody who is already a member). The same refusal in Update
+// lands mid-apply, and because it is not self-clearing (the resource stays
+// accepted, the configuration keeps the new value) every later plan and apply
+// fails identically until somebody hand-edits the config. Deciding it here
+// needs no API request: the state already holds the answer.
 func (r *organizationInvitationResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -157,6 +187,28 @@ func (r *organizationInvitationResource) ModifyPlan(ctx context.Context, req res
 	if plan.Email.IsUnknown() || !strings.EqualFold(plan.Email.ValueString(), state.Email.ValueString()) {
 		return
 	}
+
+	// A new link lifetime re-sends the invitation, which for an accepted one
+	// means inviting somebody who is already a member. Refuse it here, as
+	// the role change below is refused, rather than half way through an apply.
+	if !plan.ExpiresInHours.IsUnknown() && !plan.ExpiresInHours.IsNull() &&
+		!plan.ExpiresInHours.Equal(state.ExpiresInHours) {
+		// State written before the provider knew the attribute holds null, and
+		// an accepted invitation's Read never backfills it: "set it back" is then
+		// no option a configuration can express.
+		way := "Remove expires_in_hours from this invitation's configuration."
+		if !state.ExpiresInHours.IsNull() && !state.ExpiresInHours.IsUnknown() {
+			way = fmt.Sprintf("Remove expires_in_hours from this invitation's configuration, or set it back to %d.",
+				state.ExpiresInHours.ValueInt64())
+		}
+		resp.Diagnostics.AddAttributeError(path.Root("expires_in_hours"),
+			"Invitation has already been accepted",
+			fmt.Sprintf("%s accepted this invitation and is now a member, so it can no longer be re-sent with a "+
+				"new link lifetime.\n\n%s", state.Email.ValueString(), way),
+		)
+		return
+	}
+
 	if plan.Role.IsUnknown() || plan.Role.ValueString() == state.Role.ValueString() {
 		return
 	}
@@ -192,8 +244,9 @@ func (r *organizationInvitationResource) Create(ctx context.Context, req resourc
 	tflog.Debug(ctx, "Creating organization invitation", map[string]interface{}{"email": plan.Email.ValueString()})
 
 	invitation, err := r.client.CreateOrganizationInvitation(ctx, client.CreateOrganizationInvitationInput{
-		Email: plan.Email.ValueString(),
-		Role:  plan.Role.ValueString(),
+		Email:          plan.Email.ValueString(),
+		Role:           plan.Role.ValueString(),
+		ExpiresInHours: int64Ptr(plan.ExpiresInHours),
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Error creating organization invitation", err.Error())
@@ -266,9 +319,11 @@ func (r *organizationInvitationResource) Read(ctx context.Context, req resource.
 	resp.State.RemoveResource(ctx)
 }
 
-// Update re-sends the invitation with the new role. The create endpoint is an
-// upsert, so this refreshes the existing row rather than colliding with it —
-// which does mean a new email and a new acceptance link.
+// Update re-sends the invitation with the new role or link lifetime. The create
+// endpoint is an upsert, so this refreshes the existing row rather than
+// colliding with it, which does mean a new email and a new acceptance link. A
+// refused upsert writes nothing, so on an error the invitation already sent
+// (and the state recording it) stays as it was.
 func (r *organizationInvitationResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan organizationInvitationModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -282,11 +337,13 @@ func (r *organizationInvitationResource) Update(ctx context.Context, req resourc
 		return
 	}
 
-	// Nothing to send: only the role can change without replacing the resource,
-	// so an unchanged role means this is a cosmetic edit. This has to precede the
-	// accepted refusal below, or re-casing the address of an accepted invitation
-	// fails forever.
-	if plan.Role.ValueString() == state.Role.ValueString() {
+	// Nothing to send: only the role and the link lifetime change without
+	// replacing the resource, so when neither changed this is a cosmetic edit.
+	// This has to precede the accepted refusal below, or re-casing the address
+	// of an accepted invitation fails forever.
+	lifetimeChanged := !plan.ExpiresInHours.IsNull() && !plan.ExpiresInHours.IsUnknown() &&
+		!plan.ExpiresInHours.Equal(state.ExpiresInHours)
+	if plan.Role.ValueString() == state.Role.ValueString() && !lifetimeChanged {
 		state.Email = plan.Email
 		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 		return
@@ -295,9 +352,9 @@ func (r *organizationInvitationResource) Update(ctx context.Context, req resourc
 	if state.Status.ValueString() == statusAccepted {
 		resp.Diagnostics.AddError(
 			"Invitation has already been accepted",
-			fmt.Sprintf("%s accepted this invitation and is now a member, so their role can no longer be changed "+
-				"through it.\n\nManage the role with a fivenines_organization_member resource instead, and remove "+
-				"this invitation from the configuration (destroying it is a no-op).", state.Email.ValueString()),
+			fmt.Sprintf("%s accepted this invitation and is now a member, so it can no longer be re-sent with a "+
+				"new role or link lifetime.\n\nManage the role with a fivenines_organization_member resource instead, "+
+				"and remove this invitation from the configuration (destroying it is a no-op).", state.Email.ValueString()),
 		)
 		return
 	}
@@ -306,13 +363,20 @@ func (r *organizationInvitationResource) Update(ctx context.Context, req resourc
 	// link, which is why the cosmetic-edit branch above returns before reaching
 	// this point.
 	tflog.Debug(ctx, "Re-issuing organization invitation", map[string]interface{}{
-		"email": plan.Email.ValueString(),
-		"role":  plan.Role.ValueString(),
+		"email":            plan.Email.ValueString(),
+		"role":             plan.Role.ValueString(),
+		"expires_in_hours": plan.ExpiresInHours.String(),
 	})
 
+	// Every re-send carries the plan's lifetime: the new one, or for a role
+	// change the one the invitation already has (unset in the configuration,
+	// the plan keeps the state's value). Omitting it would let the upsert reset
+	// the lifetime to 168 hours, so it is left off only when the plan has no
+	// value to send.
 	invitation, err := r.client.CreateOrganizationInvitation(ctx, client.CreateOrganizationInvitationInput{
-		Email: plan.Email.ValueString(),
-		Role:  plan.Role.ValueString(),
+		Email:          plan.Email.ValueString(),
+		Role:           plan.Role.ValueString(),
+		ExpiresInHours: int64Ptr(plan.ExpiresInHours),
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Error updating organization invitation", err.Error())
@@ -397,6 +461,13 @@ func mapInvitationToState(i *client.OrganizationInvitation, state *organizationI
 	state.Status = types.StringValue(i.Status)
 	state.InvitedBy = optionalString(i.InvitedBy)
 	state.ExpiresAt = types.StringValue(i.ExpiresAt)
+	// A response without the field keeps what state holds: an unknown left by a
+	// create is resolved to null, never carried out of the apply.
+	if i.ExpiresInHours != nil {
+		state.ExpiresInHours = types.Int64Value(*i.ExpiresInHours)
+	} else if state.ExpiresInHours.IsUnknown() {
+		state.ExpiresInHours = types.Int64Null()
+	}
 	state.AcceptedAt = optionalString(i.AcceptedAt)
 	state.CreatedAt = types.StringValue(i.CreatedAt)
 	state.UpdatedAt = types.StringValue(i.UpdatedAt)

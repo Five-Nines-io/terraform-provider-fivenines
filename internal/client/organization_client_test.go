@@ -70,6 +70,48 @@ func TestClient_GetOrganization_NullFields(t *testing.T) {
 	}
 }
 
+// The accounting the read carries beside the identity: what is used, what the
+// plan allows, and which plan-gated features it grants.
+func TestClient_GetOrganization_Accounting(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"organization": {
+			"id": 42, "slug": "acme-corp", "restriction_reason": "payment_uncollectible",
+			"monitors_used": 48, "monitors_limit": 50, "monitors_remaining": 2,
+			"monitors_by_type": {"servers": 20, "tasks": 5, "uptime": 10, "network_devices": 3,
+			                     "mqtt_topic_monitors": 8, "odoo_databases": 2},
+			"status_pages_used": 1, "status_pages_limit": null, "status_pages_remaining": null,
+			"uptime_min_interval_seconds": 60, "data_retention_months": 24,
+			"features": {"email_alerts": true, "saml_sso": false}
+		}}`))
+	})
+
+	org, _, err := c.GetOrganization(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if org.RestrictionReason == nil || *org.RestrictionReason != "payment_uncollectible" {
+		t.Errorf("unexpected restriction_reason %v", org.RestrictionReason)
+	}
+	if org.MonitorsUsed != 48 || derefOr(org.MonitorsLimit, -1) != 50 || derefOr(org.MonitorsRemaining, -1) != 2 {
+		t.Errorf("unexpected monitor accounting: used %d, limit %v, remaining %v",
+			org.MonitorsUsed, org.MonitorsLimit, org.MonitorsRemaining)
+	}
+	m := org.MonitorsByType
+	if m == nil || derefOr(m.Servers, -1) != 20 || derefOr(m.MQTTTopicMonitors, -1) != 8 || derefOr(m.OdooDatabases, -1) != 2 {
+		t.Errorf("unexpected monitors_by_type %+v", m)
+	}
+	// A null limit is "none enforced", never zero.
+	if org.StatusPagesLimit != nil || org.StatusPagesRemaining != nil {
+		t.Errorf("expected null status page limit and remainder, got %v / %v", org.StatusPagesLimit, org.StatusPagesRemaining)
+	}
+	if derefOr(org.UptimeMinIntervalSeconds, -1) != 60 || org.DataRetentionMonths != 24 {
+		t.Errorf("unexpected uptime floor %v or retention %d", org.UptimeMinIntervalSeconds, org.DataRetentionMonths)
+	}
+	if len(org.Features) != 2 || !org.Features["email_alerts"] || org.Features["saml_sso"] {
+		t.Errorf("unexpected features %v", org.Features)
+	}
+}
+
 func TestClient_UpdateOrganization(t *testing.T) {
 	var gotIfMatch string
 	var gotBody map[string]map[string]interface{}
@@ -487,5 +529,50 @@ func TestClient_GetOrganizationSAML_Configured(t *testing.T) {
 	}
 	if len(saml.Domains) != 2 {
 		t.Errorf("expected 2 domains, got %v", saml.Domains)
+	}
+}
+
+// expires_in_hours is sent only when set (the server uses 168 otherwise) and
+// read back from every invitation.
+func TestClient_CreateOrganizationInvitation_ExpiresInHours(t *testing.T) {
+	var bodies []map[string]map[string]interface{}
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]map[string]interface{}
+		json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		hours := 168.0
+		if v, ok := body["invitation"]["expires_in_hours"].(float64); ok {
+			hours = v
+		}
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(map[string]interface{}{"invitation": map[string]interface{}{
+			"id": 12, "email": "newhire@acme.com", "role": "member", "status": "pending",
+			"expires_at": "2026-09-04T00:00:00Z", "expires_in_hours": hours,
+		}})
+	})
+
+	hours := int64(72)
+	inv, err := c.CreateOrganizationInvitation(context.Background(), CreateOrganizationInvitationInput{
+		Email: "newhire@acme.com", ExpiresInHours: &hours,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := bodies[0]["invitation"]["expires_in_hours"]; got != float64(72) {
+		t.Errorf("expected expires_in_hours 72 in the body, got %v", got)
+	}
+	if inv.ExpiresInHours == nil || *inv.ExpiresInHours != 72 {
+		t.Errorf("expected 72 read back, got %v", inv.ExpiresInHours)
+	}
+
+	inv, err = c.CreateOrganizationInvitation(context.Background(), CreateOrganizationInvitationInput{Email: "newhire@acme.com"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, sent := bodies[1]["invitation"]["expires_in_hours"]; sent {
+		t.Errorf("an unset expires_in_hours must stay out of the body, got %v", bodies[1])
+	}
+	if inv.ExpiresInHours == nil || *inv.ExpiresInHours != 168 {
+		t.Errorf("expected the server's 168 read back, got %v", inv.ExpiresInHours)
 	}
 }

@@ -112,6 +112,68 @@ func TestWorkflowNodeTypesDataSource_Read(t *testing.T) {
 	}
 }
 
+// The catalogue as the server serializes it today (Workflows::NodeTypeCatalog):
+// type, category, schema and available, and no name or description. The
+// schema arrives as a JSON string, availability as a bool, and the two
+// deprecated attributes stay the empty strings they have always read.
+func TestWorkflowNodeTypesDataSource_SchemaAndAvailability(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"node_types": [
+			{"type": "host_status", "category": "trigger",
+			 "schema": {"type": "object", "required": ["status"]}, "available": true},
+			{"type": "mqtt_topic_stale", "category": "trigger", "schema": null, "available": false}
+		]}`))
+	})
+
+	d := &workflowNodeTypesDataSource{client: c}
+	var state workflowNodeTypesModel
+	readCatalogue(t, d, &state)
+
+	if len(state.NodeTypes) != 2 {
+		t.Fatalf("expected 2 node types, got %d", len(state.NodeTypes))
+	}
+	first, second := state.NodeTypes[0], state.NodeTypes[1]
+	var schemaDoc map[string]interface{}
+	if err := json.Unmarshal([]byte(first.SchemaJSON.ValueString()), &schemaDoc); err != nil {
+		t.Fatalf("schema_json must be decodable JSON: %v (%q)", err, first.SchemaJSON.ValueString())
+	}
+	if schemaDoc["type"] != "object" {
+		t.Errorf("expected the node's JSON Schema, got %v", schemaDoc)
+	}
+	if !first.Available.ValueBool() || second.Available.ValueBool() || second.Available.IsNull() {
+		t.Errorf("expected available true then false, got %v and %v", first.Available, second.Available)
+	}
+	if !second.SchemaJSON.IsNull() {
+		t.Errorf("a JSON null schema must read as null, got %q", second.SchemaJSON.ValueString())
+	}
+	if first.Name.ValueString() != "" || first.Description.ValueString() != "" {
+		t.Errorf("the deprecated name/description must stay empty strings, got %q / %q",
+			first.Name.ValueString(), first.Description.ValueString())
+	}
+}
+
+func TestWorkflowTemplatesDataSource_Icon(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"templates": [
+			{"slug": "cpu-usage-alert", "name": "CPU", "description": "", "category": "Instance Metrics",
+			 "icon": "cpu", "trigger_type": "metric_threshold"},
+			{"slug": "disk", "name": "Disk", "description": "", "category": "Instance Metrics",
+			 "icon": null, "trigger_type": "metric_threshold"}
+		]}`))
+	})
+
+	d := &workflowTemplatesDataSource{client: c}
+	var state workflowTemplatesModel
+	readCatalogue(t, d, &state)
+
+	if got := state.Templates[0].Icon; got.ValueString() != "cpu" {
+		t.Errorf("expected icon cpu, got %v", got)
+	}
+	if got := state.Templates[1].Icon; !got.IsNull() {
+		t.Errorf("a null icon must read as null, got %q", got.ValueString())
+	}
+}
+
 // An empty catalogue is a legal answer and must not read as an error.
 func TestWorkflowTemplatesDataSource_EmptyCatalogue(t *testing.T) {
 	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {

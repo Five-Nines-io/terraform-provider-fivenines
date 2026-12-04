@@ -6,6 +6,7 @@ description: |-
   Manages a FiveNines enrollment token: the credential an agent presents to self-enroll a host, so cloud-init, Ansible or an image build can onboard a machine without a human copying a secret out of the dashboard.
   The value is returned by the API exactly once, in the create response, and is stored in Terraform state from there — treat your state as a secret. Nothing can fetch it back, so an imported token has no value and never will.
   Revoking a token outside Terraform drops it from state and the next plan mints a replacement, the same rule fivenines_api_token follows: a revoked token enrolls nothing and cannot be reactivated, so recreating it is the only heal. Hosts it already enrolled keep reporting and stay attributed to it.
+  The organization's default token can be imported but never destroyed by Terraform. Every organization has one (default = true): the dashboard's Add instance command enrolls through it. The API never deletes it, and revoking it would stop every new agent install in the organization until somebody asks the dashboard for a new one, so a plan that would destroy it, or replace it for a new name, fails instead. A replacement Terraform forces on its own (-replace, a tainted resource, replace_triggered_by) is not visible to the provider at plan time: the apply fails when it reaches this token's destroy instead, which never deletes or revokes it (with create_before_destroy, the new token has been created by then and stays). To stop managing an imported default token, use a removed block with lifecycle { destroy = false } (Terraform 1.7+) or terraform state rm.
 ---
 
 # fivenines_enrollment_token (Resource)
@@ -15,6 +16,8 @@ Manages a FiveNines enrollment token: the credential an agent presents to self-e
 The value is returned by the API exactly once, in the create response, and is stored in Terraform state from there — treat your state as a secret. Nothing can fetch it back, so an imported token has no value and never will.
 
 Revoking a token outside Terraform drops it from state and the next plan mints a replacement, the same rule `fivenines_api_token` follows: a revoked token enrolls nothing and cannot be reactivated, so recreating it is the only heal. Hosts it already enrolled keep reporting and stay attributed to it.
+
+**The organization's default token can be imported but never destroyed by Terraform.** Every organization has one (`default = true`): the dashboard's Add instance command enrolls through it. The API never deletes it, and revoking it would stop every new agent install in the organization until somebody asks the dashboard for a new one, so a plan that would destroy it, or replace it for a new `name`, fails instead. A replacement Terraform forces on its own (`-replace`, a tainted resource, `replace_triggered_by`) is not visible to the provider at plan time: the apply fails when it reaches this token's destroy instead, which never deletes or revokes it (with `create_before_destroy`, the new token has been created by then and stays). To stop managing an imported default token, use a `removed` block with `lifecycle { destroy = false }` (Terraform 1.7+) or `terraform state rm`.
 
 ## Example Usage
 
@@ -101,7 +104,8 @@ output "web_fleet_enrollment_token" {
 ### Read-Only
 
 - `created_at` (String) Creation timestamp.
-- `hosts_registered_count` (Number) Number of hosts that have enrolled through this token. Once this is above zero the API refuses to delete the token, so destroying the resource revokes it instead.
+- `default` (Boolean) Whether this is the organization's default token, the one the dashboard's Add instance hands out. Only an imported token can be the default: a token Terraform creates never is. Terraform refuses to destroy or replace the default token (see above).
+- `hosts_registered_count` (Number) Number of hosts that have enrolled through this token. Once this is above zero the API refuses to delete the token, so destroying the resource revokes it instead (never the default token, which Terraform does not destroy at all).
 - `id` (Number) Unique identifier.
 - `install_command` (String, Sensitive) Ready-to-run one-liner that installs the agent and enrolls the host with this token. It embeds the value, so it is equally sensitive and equally null on an imported token.
 - `last_used_at` (String) Last time an agent enrolled through this token.
@@ -121,4 +125,11 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 # `install_command` are null on an imported resource and stay null. Import to
 # manage a token's lifecycle — not to recover a secret you have lost.
 terraform import fivenines_enrollment_token.web_fleet 42
+
+# The organization's default token (the one the dashboard's Add instance hands
+# out) can be imported too, and reads `default = true`. Terraform never destroys
+# or replaces it: revoking it would stop every new agent install. To stop
+# managing it, use a `removed` block with `lifecycle { destroy = false }`
+# (Terraform 1.7+) or `terraform state rm fivenines_enrollment_token.default`.
+terraform import fivenines_enrollment_token.default 1
 ```

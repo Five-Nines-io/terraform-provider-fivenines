@@ -112,8 +112,16 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 		return nil, fmt.Errorf("executing request: %w", err)
 	}
 
-	// Retry on 429 Too Many Requests with exponential backoff
+	// Retry on 429 Too Many Requests with exponential backoff, but only on the
+	// request-rate limit. A 429 whose body names a `scope` is a per-action
+	// budget (an invitation's send budget, an uptime monitor's manual checks)
+	// whose Retry-After can be most of a day: sleeping it out would hang the
+	// apply over one resource, so it goes straight back to the caller, as does
+	// a 429 whose body cannot be read to tell which kind it is.
 	for attempt := 0; resp.StatusCode == http.StatusTooManyRequests && attempt < 5; attempt++ {
+		if !retryableRateLimit(resp) {
+			break
+		}
 		resp.Body.Close()
 
 		// Parse Retry-After header (seconds) or use exponential backoff
@@ -155,6 +163,35 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 	}
 
 	return resp, nil
+}
+
+// maxRateLimitBody bounds how much of a 429's body is read to classify it. The
+// API's refusals are a few hundred bytes; anything past this is not one of them.
+const maxRateLimitBody = 64 << 10
+
+// retryableRateLimit reports whether a 429 is the request-rate limit, the one
+// worth waiting out. It is not when the body names a `scope` (the API sets one on
+// its per-action budgets and never on the request-rate limit), and it is not when
+// the body cannot be read whole within maxRateLimitBody: a truncated or oversized
+// answer may be a budget refusal whose Retry-After is most of a day. A body that
+// reads fine but is not JSON (a proxy's page) is retried, as before. What was read
+// is put back in front of the rest, so the caller can still parse the refusal.
+func retryableRateLimit(resp *http.Response) bool {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRateLimitBody+1))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(raw), resp.Body), resp.Body}
+	if err != nil || len(raw) > maxRateLimitBody {
+		return false
+	}
+	var body struct {
+		Scope string `json:"scope"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return true
+	}
+	return body.Scope == ""
 }
 
 // dryRunHeaderValue is the token sent for X-Dry-Run. The server parses the
@@ -2700,10 +2737,10 @@ func (c *Client) RevokeEnrollmentToken(ctx context.Context, id int64) (*Enrollme
 }
 
 // DeleteEnrollmentToken permanently deletes a token. Unlike RevokeAPIToken, this
-// really is a delete — but only for a token that has never registered a host.
-// Once one has, the API refuses with 422 rather than orphan the hosts, and
-// IsTokenHasRegisteredHosts identifies that refusal so the caller can revoke
-// instead.
+// really is a delete, but only for a token that has never registered a host and
+// is not the organization's default token. The API refuses both with the same
+// 422 (IsTokenHasRegisteredHosts), so a caller that would revoke instead must
+// first rule out the default token, which must never be revoked by accident.
 func (c *Client) DeleteEnrollmentToken(ctx context.Context, id int64) error {
 	resp, err := c.doRequest(ctx, "DELETE", "/api/v1/enrollment_tokens/"+strconv.FormatInt(id, 10), nil, nil)
 	if err != nil {
@@ -2717,12 +2754,14 @@ func (c *Client) DeleteEnrollmentToken(ctx context.Context, id int64) error {
 }
 
 // IsTokenHasRegisteredHosts reports whether err is the enrollment token DELETE
-// refusing because the token has registered hosts.
+// refusing with 422, which the API answers for a token that has registered
+// hosts (or Odoo databases) AND for the organization's default token.
 //
 // The public API envelope drops the machine-readable `code` the controller
-// passes to render_error, so status is all there is to match on. It is enough
-// here: destroy answers 403, 404 or this one 422, and the other two are already
-// handled by the time this is asked.
+// passes to render_error, so status is all there is to match on, and status
+// cannot tell those refusals apart. A caller about to revoke on the strength
+// of this must first make sure the token is not the default one: revoking the
+// default stops every new agent install in the organization.
 func IsTokenHasRegisteredHosts(err error) bool {
 	apiErr, ok := err.(*APIError)
 	return ok && apiErr.StatusCode == http.StatusUnprocessableEntity

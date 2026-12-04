@@ -34,11 +34,12 @@ Manage your [FiveNines](https://fivenines.io) monitoring infrastructure as code.
 | Data Source | Description |
 |-------------|-------------|
 | `fivenines_probe_regions` | Available probe regions for uptime monitors |
+| `fivenines_agent_releases` | Published agent releases with their notes, and what upgrading an instance from its `client_version` would deliver |
 | `fivenines_integrations` | Notification integrations, filterable by type, enabled flag, name and update time |
 | `fivenines_workflow_runs` | Workflow execution history (run headers), filterable by status and update time |
 | `fivenines_workflow_run` | A single workflow run with its per-step detail |
 | `fivenines_workflow_templates` | Prebuilt workflow templates, instantiable by slug |
-| `fivenines_workflow_node_types` | Node types available to workflow execution graphs |
+| `fivenines_workflow_node_types` | Node types available to workflow execution graphs, with each one's data JSON Schema and availability |
 | `fivenines_incidents` | Incidents, filterable by status, subject, active window and update time |
 | `fivenines_uptime_monitors` | Uptime monitors, filterable by status, protocol, name, update time and linked instance |
 | `fivenines_tasks` | Cron & heartbeat tasks, filterable by status, schedule type, name and update time, with a `limit` |
@@ -49,12 +50,13 @@ Manage your [FiveNines](https://fivenines.io) monitoring infrastructure as code.
 | `fivenines_service` | One service, by ID or by name |
 | `fivenines_host_groups` | Deprecated: use `fivenines_services` |
 | `fivenines_status_page_subscribers` | A status page's email subscribers (PII: needs the `status_pages: update` permission) |
-| `fivenines_organization` | Organization identity, effective plan and seat accounting |
+| `fivenines_organization` | Organization identity, effective plan, seat, monitor and status page accounting, plan features, and why the organization is locked |
 | `fivenines_organization_members` | Member roster with per-person two-factor state |
 | `fivenines_organization_security` | Two-factor policy and enrollment counters (read-only by design) |
 | `fivenines_organization_saml` | SAML SSO posture and IdP certificate expiry (read-only by design) |
 | `fivenines_vulnerabilities` | CVE findings org-wide, or scoped to one instance or container image |
 | `fivenines_organization_docker_images` | Org-wide container image inventory, scan posture and blast radius |
+| `fivenines_organization_qemu_vms` | Every QEMU/KVM VM in the organization, across every instance with the QEMU collector on, vanished ones included |
 | `fivenines_uptime` | Availability over a window — the SLA number |
 | `fivenines_ssl_status` | Days until each monitored TLS certificate expires |
 | `fivenines_metric_query` | Any metric in the catalogue, for instances, monitors and network devices |
@@ -410,6 +412,11 @@ enterprise 2400). The provider retries a `429` automatically, honouring
 `Retry-After`. **The budget is shared with the FiveNines MCP server** — one
 counter serves both — so a busy MCP client competes with a Terraform run on the
 same organization. Lower `-parallelism` if you hit sustained 429s.
+
+A `429` that names a per-action budget instead (an invitation's send budget, an
+uptime monitor's manual checks) is not retried: its `Retry-After` can be most of
+a day, so the apply fails at once with the API's refusal rather than waiting it
+out.
 
 A second, tighter ceiling sits underneath it: `/api/v1/*` is **also throttled per
 IP, at 20 requests/minute**, on every plan. From a single CI runner that is the

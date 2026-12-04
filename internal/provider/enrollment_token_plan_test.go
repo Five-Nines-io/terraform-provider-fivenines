@@ -33,21 +33,39 @@ import (
 //     points at revoke.
 //   - revoke keeps the row and flips active to false.
 //   - there is no show endpoint, matching the real API — Read walks the index.
+//   - the organization's default token (seeded, never created through the API)
+//     is refused by DELETE with the same 422 status, whatever its host count.
 func enrollmentTokenHandler() func(http.ResponseWriter, *http.Request) {
+	return enrollmentTokenHandlerWith(nil)
+}
+
+// defaultEnrollmentToken seeds the fake with the organization's default token,
+// as every organization has one from the start.
+type defaultEnrollmentToken struct {
+	id    int64
+	hosts int64
+}
+
+func enrollmentTokenHandlerWith(seed *defaultEnrollmentToken) func(http.ResponseWriter, *http.Request) {
 	var mu sync.Mutex
 	type stored struct {
-		id       int64
-		name     string
-		revoked  bool
-		hosts    int64
-		lastUsed interface{}
+		id        int64
+		name      string
+		revoked   bool
+		isDefault bool
+		hosts     int64
+		lastUsed  interface{}
 	}
 	tokens := map[int64]*stored{}
 	var nextID int64
+	if seed != nil {
+		tokens[seed.id] = &stored{id: seed.id, name: "Default", isDefault: true, hosts: seed.hosts}
+		nextID = seed.id
+	}
 
 	render := func(t *stored, raw string) map[string]interface{} {
 		out := map[string]interface{}{
-			"id": t.id, "name": t.name, "active": !t.revoked,
+			"id": t.id, "name": t.name, "active": !t.revoked, "default": t.isDefault,
 			"hosts_registered_count": t.hosts, "last_used_at": t.lastUsed,
 			"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
 		}
@@ -81,6 +99,15 @@ func enrollmentTokenHandler() func(http.ResponseWriter, *http.Request) {
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
 				json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
+				return
+			}
+			// The default token is never deleted (EnrollmentToken#destroy_refusal
+			// checks it first), and the public envelope carries no code.
+			if t.isDefault {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				json.NewEncoder(w).Encode(map[string]string{
+					"error": "The default enrollment token cannot be deleted. Revoke it instead.",
+				})
 				return
 			}
 			// hosts.dependent: :nullify — deleting a used token would orphan the
@@ -557,6 +584,132 @@ resource "fivenines_enrollment_token" "test" {
 				),
 			},
 			{Config: cfg, PlanOnly: true},
+		},
+	})
+}
+
+// The organization's default token (server #1879) can be imported, and reads
+// default = true without planning anything afterwards. It is the one token
+// Terraform never destroys: the API refuses DELETE on it, and the revoke
+// fallback a used token gets would stop every new agent install in the
+// organization. So a plan that destroys it, or replaces it through a rename,
+// fails before anything is applied, with or without enrolled hosts, and the
+// documented way out (a removed block that does not destroy) works. Not one
+// DELETE or revoke reaches the API along the way.
+func TestEnrollmentTokenPlan_DefaultTokenIsNeverDestroyed(t *testing.T) {
+	for _, hosts := range []int64{0, 5} {
+		t.Run(fmt.Sprintf("%d hosts", hosts), func(t *testing.T) {
+			var writes atomic.Int32
+			inner := enrollmentTokenHandlerWith(&defaultEnrollmentToken{id: 1, hosts: hosts})
+			planTest(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete || strings.HasSuffix(r.URL.Path, "/revoke") {
+					writes.Add(1)
+				}
+				inner(w, r)
+			})
+			// Not CheckDestroy: the last step forgets the token, so the state
+			// is empty and terraform-plugin-testing skips the post-test destroy
+			// and CheckDestroy with it. Cleanup always runs.
+			t.Cleanup(func() {
+				if n := writes.Load(); n != 0 {
+					t.Errorf("the default token received %d DELETE or revoke request(s); it must receive none", n)
+				}
+			})
+
+			adopted := providerConfig + `
+import {
+  to = fivenines_enrollment_token.default
+  id = "1"
+}
+
+resource "fivenines_enrollment_token" "default" {
+  name = "Default"
+}`
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{
+						Config: adopted,
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr("fivenines_enrollment_token.default", "default", "true"),
+							resource.TestCheckResourceAttr("fivenines_enrollment_token.default", "hosts_registered_count",
+								fmt.Sprint(hosts)),
+						),
+					},
+					{Config: adopted, PlanOnly: true},
+					// Dropping the block plans a destroy, refused at plan time:
+					// PlanOnly, so Delete's own refusal cannot stand in for it.
+					{
+						Config:      providerConfig,
+						PlanOnly:    true,
+						ExpectError: regexp.MustCompile(`(?s)default enrollment token cannot be destroyed.*would\s+destroy.*removed.*terraform\s+state\s+rm`),
+					},
+					// A rename would replace it: a destroy too.
+					{
+						Config: providerConfig + `
+resource "fivenines_enrollment_token" "default" {
+  name = "Renamed"
+}`,
+						PlanOnly:    true,
+						ExpectError: regexp.MustCompile(`(?s)default enrollment token cannot be destroyed.*would\s+replace`),
+					},
+					// A replacement Terraform forces by itself (taint, -replace)
+					// plans with the plan equal to state, so ModifyPlan cannot
+					// see it; Delete stops the apply before any request.
+					{
+						Config:      adopted,
+						Taint:       []string{"fivenines_enrollment_token.default"},
+						ExpectError: regexp.MustCompile(`(?s)default enrollment token cannot be destroyed.*would\s+destroy`),
+					},
+					// The way out: forget it without destroying it.
+					{
+						Config: providerConfig + `
+removed {
+  from = fivenines_enrollment_token.default
+  lifecycle {
+    destroy = false
+  }
+}`,
+					},
+				},
+			})
+		})
+	}
+}
+
+// A token Terraform created is never the default, so the destroy keeps its
+// existing shape: a plain DELETE when nothing enrolled through it.
+func TestEnrollmentTokenPlan_CreatedTokenIsNotTheDefaultAndDestroys(t *testing.T) {
+	var deleted atomic.Bool
+	inner := enrollmentTokenHandlerWith(&defaultEnrollmentToken{id: 1, hosts: 3})
+	planTest(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/2") {
+			deleted.Store(true)
+		}
+		inner(w, r)
+	})
+
+	cfg := providerConfig + `
+resource "fivenines_enrollment_token" "test" {
+  name = "web fleet"
+}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_enrollment_token.test", "id", "2"),
+					resource.TestCheckResourceAttr("fivenines_enrollment_token.test", "default", "false"),
+				),
+			},
+			{Config: cfg, PlanOnly: true},
+		},
+		CheckDestroy: func(*terraform.State) error {
+			if !deleted.Load() {
+				return fmt.Errorf("destroy never deleted the token Terraform created")
+			}
+			return nil
 		},
 	})
 }

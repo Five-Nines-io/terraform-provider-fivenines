@@ -566,6 +566,8 @@ type WorkflowTemplate struct {
 	Description string `json:"description"`
 	Category    string `json:"category"`
 	TriggerType string `json:"trigger_type"`
+	// Icon is the catalogue's icon name, null when the template has none.
+	Icon *string `json:"icon"`
 
 	// Raw is the untouched API object, exposed so callers can reach fields the
 	// provider does not model yet.
@@ -574,9 +576,18 @@ type WorkflowTemplate struct {
 
 // NodeType describes a node kind available to execution graphs.
 type NodeType struct {
-	Type        string `json:"type"`
+	Type     string `json:"type"`
+	Category string `json:"category"`
+	// Schema is the JSON Schema of the node's data fields, kept as the raw
+	// bytes the API sent.
+	Schema json.RawMessage `json:"schema"`
+	// Available is whether the calling organization may use the type (some
+	// are gated on a plan or rollout flag). Nil when the API does not say.
+	Available *bool `json:"available"`
+	// Name and Description are no longer returned by the API (the catalogue
+	// serializes type, category, schema and available only), so both decode
+	// to "". Kept for the deprecated data source attributes that read them.
 	Name        string `json:"name"`
-	Category    string `json:"category"`
 	Description string `json:"description"`
 
 	// Raw is the untouched API object, which carries the node's configuration
@@ -1048,7 +1059,14 @@ type Incident struct {
 	Status  string `json:"status"`
 	// Public is whether the incident is shown on the organization's public
 	// status pages. Set with PATCH /api/v1/incidents/{id}/visibility.
-	Public          bool    `json:"public"`
+	Public bool `json:"public"`
+	// Announcement marks an organization-wide incident: opened by hand with no
+	// resource linked, shown on EVERY public status page of the organization.
+	Announcement *bool `json:"announcement"`
+	// PublishedAt is when the incident FIRST became public, null if never. The
+	// first publication emails the status page subscribers; a later one does
+	// not.
+	PublishedAt     *string `json:"published_at"`
 	HostID          *string `json:"host_id"`
 	WorkflowID      *int64  `json:"workflow_id"`
 	TaskID          *string `json:"task_id"`
@@ -1077,10 +1095,14 @@ type NetworkDevice struct {
 	SNMPPrivProtocol  *string `json:"snmp_priv_protocol"`
 	MaintenanceMode   bool    `json:"maintenance_mode"`
 	Status            *string `json:"status"`
-	Vendor            *string `json:"vendor"`
-	Model             *string `json:"model"`
-	SysName           *string `json:"sys_name"`
-	LastPolledAt      *string `json:"last_polled_at"`
+	// NotPolledReason says why nothing is polling the device right now, null
+	// while it is being polled. When it is set, Status is the last poll's
+	// result and stale.
+	NotPolledReason *string `json:"not_polled_reason"`
+	Vendor          *string `json:"vendor"`
+	Model           *string `json:"model"`
+	SysName         *string `json:"sys_name"`
+	LastPolledAt    *string `json:"last_polled_at"`
 	// Reachability. ConsecutiveFailures counts failed polls in a row and resets
 	// on success; Status flips to "unreachable" at 3. LastErrorType/Message are
 	// cleared on the next successful poll (message truncated at 500 chars).
@@ -1517,9 +1539,14 @@ type CreateAPITokenInput struct {
 // EnrollmentToken represents a bootstrap credential an agent presents to
 // /collect to self-enroll a host.
 type EnrollmentToken struct {
-	ID                   int64   `json:"id"`
-	Name                 string  `json:"name"`
-	Active               bool    `json:"active"`
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Active bool   `json:"active"`
+	// Default marks the organization's default token, the one the dashboard's
+	// Add instance hands out. The API never deletes it (DELETE answers 422,
+	// the same status as a used token) and a revoked former default keeps the
+	// flag. It is set when the token is created and never changes afterwards.
+	Default              bool    `json:"default"`
 	HostsRegisteredCount int64   `json:"hosts_registered_count"`
 	LastUsedAt           *string `json:"last_used_at"`
 	CreatedAt            string  `json:"created_at"`
@@ -1892,6 +1919,44 @@ type Organization struct {
 	PendingInvitationsCount int64   `json:"pending_invitations_count"`
 	CreatedAt               string  `json:"created_at"`
 	UpdatedAt               string  `json:"updated_at"`
+
+	// RestrictionReason says why the organization is locked, null when it is
+	// not: suspended, trial_expired, canceled or payment_uncollectible. One
+	// reason even when several apply, most specific first.
+	RestrictionReason *string `json:"restriction_reason"`
+
+	// The monitor and status page accounting. A nil limit is "no limit
+	// enforced" (the app fails open), never zero, and the matching remaining
+	// count is nil with it. These move on their own as monitors come and go,
+	// which is why only the data source exposes them.
+	MonitorsUsed         int64                 `json:"monitors_used"`
+	MonitorsLimit        *int64                `json:"monitors_limit"`
+	MonitorsRemaining    *int64                `json:"monitors_remaining"`
+	MonitorsByType       *OrganizationMonitors `json:"monitors_by_type"`
+	StatusPagesUsed      int64                 `json:"status_pages_used"`
+	StatusPagesLimit     *int64                `json:"status_pages_limit"`
+	StatusPagesRemaining *int64                `json:"status_pages_remaining"`
+
+	// UptimeMinIntervalSeconds is the floor on an uptime monitor's check
+	// interval, not a quota. Null on legacy plans, which set none.
+	UptimeMinIntervalSeconds *int64 `json:"uptime_min_interval_seconds"`
+	DataRetentionMonths      int64  `json:"data_retention_months"`
+
+	// Features is every plan-gated feature and whether the calling user's
+	// organization has it, keyed by the flag the app gates on.
+	Features map[string]bool `json:"features"`
+}
+
+// OrganizationMonitors is `monitors_used` broken out by what produced it; the
+// six counts sum to it. A pointer per kind, so a kind a server does not report
+// reads as null rather than as a zero that would understate the total.
+type OrganizationMonitors struct {
+	Servers           *int64 `json:"servers"`
+	Tasks             *int64 `json:"tasks"`
+	Uptime            *int64 `json:"uptime"`
+	NetworkDevices    *int64 `json:"network_devices"`
+	MQTTTopicMonitors *int64 `json:"mqtt_topic_monitors"`
+	OdooDatabases     *int64 `json:"odoo_databases"`
 }
 
 // UpdateOrganizationInput renames the organization. Name is Required on the
@@ -1924,15 +1989,19 @@ type UpdateOrganizationMemberInput struct {
 // acceptance token is never serialized by the API: holding it is enough to join
 // the organization.
 type OrganizationInvitation struct {
-	ID         int64   `json:"id"`
-	Email      string  `json:"email"`
-	Role       string  `json:"role"`
-	Status     string  `json:"status"`
-	InvitedBy  *string `json:"invited_by"`
-	ExpiresAt  string  `json:"expires_at"`
-	AcceptedAt *string `json:"accepted_at"`
-	CreatedAt  string  `json:"created_at"`
-	UpdatedAt  string  `json:"updated_at"`
+	ID        int64   `json:"id"`
+	Email     string  `json:"email"`
+	Role      string  `json:"role"`
+	Status    string  `json:"status"`
+	InvitedBy *string `json:"invited_by"`
+	ExpiresAt string  `json:"expires_at"`
+	// ExpiresInHours is how long the link lasts as it was sent, in whole
+	// hours: what the invite asked for, 168 (7 days) by default. A resend gives
+	// the new link the same lifetime.
+	ExpiresInHours *int64  `json:"expires_in_hours"`
+	AcceptedAt     *string `json:"accepted_at"`
+	CreatedAt      string  `json:"created_at"`
+	UpdatedAt      string  `json:"updated_at"`
 }
 
 // CreateOrganizationInvitationInput invites an address. The endpoint is an
@@ -1944,6 +2013,11 @@ type CreateOrganizationInvitationInput struct {
 	// a value and the zero string never reaches the tag. There is nothing to
 	// clear on an invitation that does not exist yet.
 	Role string `json:"role,omitempty"`
+	// ExpiresInHours is the link's lifetime, 1 to 336. Omitted, the server
+	// uses 168. The endpoint is an upsert that re-sends the invitation, so a
+	// re-send for a role change must carry the current value or the link's
+	// lifetime silently falls back to the default.
+	ExpiresInHours *int64 `json:"expires_in_hours,omitempty"`
 }
 
 // SecurityPolicy is the organization's sign-in policy. Read-only over the API:

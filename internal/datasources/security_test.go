@@ -99,12 +99,31 @@ func TestVulnerabilities_StateRoundTrip(t *testing.T) {
 		CVSSScore:     secPtr(9.8),
 		CVEIDs:        []string{"CVE-2024-2511"},
 	})}
-	image := mapDockerImage(client.DockerImage{ID: "image-uuid", State: "scanned"})
-	model.DockerImage = &image
+	truncated := true
+	model.DockerImage = mapDockerImageDetail(client.DockerImage{
+		ID: "image-uuid", State: "scanned",
+		RunningHosts:          []client.DockerImageHost{{ID: "host-uuid", Name: "web-01"}},
+		RunningHostsTruncated: &truncated,
+	})
 	model.Scan = &vulnerabilityScan{}
 
 	if diags := state.Set(ctx, &model); diags.HasError() {
 		t.Fatalf("setting state: %v", diags)
+	}
+
+	var hostName types.String
+	if diags := state.GetAttribute(ctx, path.Root("docker_image").AtName("running_hosts").AtListIndex(0).AtName("name"), &hostName); diags.HasError() {
+		t.Fatalf("reading running_hosts: %v", diags)
+	}
+	if hostName.ValueString() != "web-01" {
+		t.Errorf("expected running host web-01, got %q", hostName.ValueString())
+	}
+	var eol types.Bool
+	if diags := state.GetAttribute(ctx, path.Root("vulnerabilities").AtListIndex(0).AtName("vendor_release_eol"), &eol); diags.HasError() {
+		t.Fatalf("reading vendor_release_eol: %v", diags)
+	}
+	if !eol.IsNull() {
+		t.Errorf("a finding without vendor_release_eol must read null, got %v", eol)
 	}
 
 	var severity types.String
@@ -113,6 +132,21 @@ func TestVulnerabilities_StateRoundTrip(t *testing.T) {
 	}
 	if severity.ValueString() != "Critical" {
 		t.Errorf("expected Critical, got %q", severity.ValueString())
+	}
+}
+
+// running_hosts is named on the single-image endpoint only: absent there, the
+// list reads null rather than empty, so "not reported" is not "runs nowhere".
+func TestMapDockerImageDetail_RunningHostsAbsentIsNull(t *testing.T) {
+	detail := mapDockerImageDetail(client.DockerImage{ID: "image-uuid", State: "pending"})
+	if detail.RunningHosts != nil {
+		t.Errorf("expected a nil running_hosts list, got %v", detail.RunningHosts)
+	}
+	if !detail.RunningHostsTruncated.IsNull() {
+		t.Errorf("expected a null running_hosts_truncated, got %v", detail.RunningHostsTruncated)
+	}
+	if detail.ID.ValueString() != "image-uuid" {
+		t.Errorf("the embedded image row was not mapped: %+v", detail.dockerImageModel)
 	}
 }
 

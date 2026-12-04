@@ -334,3 +334,31 @@ func TestClient_DeleteEnrollmentToken_HasRegisteredHosts(t *testing.T) {
 		t.Error("a non-API error is not the registered-hosts refusal")
 	}
 }
+
+// The organization's default token carries `default: true`; every other token
+// reads false. A revoked former default keeps the flag.
+func TestClient_GetEnrollmentToken_DecodesDefault(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"enrollment_tokens": [
+			{"id": 1, "name": "Default", "active": true, "default": true, "hosts_registered_count": 4,
+			 "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"},
+			{"id": 2, "name": "web fleet", "active": true, "default": false, "hosts_registered_count": 0,
+			 "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z"}
+		], "meta": {"current_page": 1, "total_pages": 1, "total_count": 2, "per_page": 100}}`))
+	})
+
+	def, err := c.GetEnrollmentToken(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !def.Default {
+		t.Error("expected token 1 to be the default")
+	}
+	other, err := c.GetEnrollmentToken(context.Background(), 2)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if other.Default {
+		t.Error("expected token 2 not to be the default")
+	}
+}

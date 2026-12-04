@@ -2306,6 +2306,95 @@ func TestClient_RateLimit_Retry(t *testing.T) {
 	}
 }
 
+// A 429 that names a scope is a per-action budget (here an invitation's send
+// budget), not the request-rate limit: its Retry-After can be most of a day, so
+// the client hands it straight back instead of sleeping. The deadline is far
+// shorter than the Retry-After, so a client that waited fails on it.
+func TestClient_RateLimit_ScopedBudgetIsNotRetried(t *testing.T) {
+	var attempts int32
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"error": "This address has had all the invitations it can get today.",
+			"scope": "invitation_send_budget", "retry_after": 3600,
+		})
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := c.CreateOrganizationInvitation(ctx, CreateOrganizationInvitationInput{Email: "newhire@acme.com"})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected the 429 back as an APIError, got %v", err)
+	}
+	if !strings.Contains(apiErr.Message, "all the invitations it can get today") {
+		t.Errorf("expected the server's refusal in the error, got %q", apiErr.Message)
+	}
+	if n := atomic.LoadInt32(&attempts); n != 1 {
+		t.Errorf("expected 1 attempt (no retry on a scoped budget), got %d", n)
+	}
+}
+
+// A 429 whose body cannot be read whole may be a budget refusal with a
+// Retry-After of most of a day, so it is handed back rather than slept out:
+// a body cut short by the connection, and one past the classification bound.
+// A body that reads fine but is not JSON (a proxy's page) is still retried.
+func TestClient_RateLimit_UnreadableBodyIsNotRetried(t *testing.T) {
+	for name, write := range map[string]func(w http.ResponseWriter){
+		"truncated": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Length", "4096")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"error":"Too many invitations","scope":"invitation_se`)
+		},
+		"oversized": func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"error":"`+strings.Repeat("x", maxRateLimitBody)+`"}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var attempts int32
+			_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&attempts, 1)
+				w.Header().Set("Retry-After", "3600")
+				write(w)
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := c.CreateOrganizationInvitation(ctx, CreateOrganizationInvitationInput{Email: "newhire@acme.com"})
+			if err == nil || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected the 429 to fail at once, got %v", err)
+			}
+			if n := atomic.LoadInt32(&attempts); n != 1 {
+				t.Errorf("expected 1 attempt, got %d", n)
+			}
+		})
+	}
+}
+
+func TestClient_RateLimit_NonJSONBodyIsRetried(t *testing.T) {
+	var attempts int32
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&attempts, 1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, "<html><body>429 Too Many Requests</body></html>")
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{"probe_regions": []map[string]interface{}{}})
+	})
+
+	if _, err := c.ListProbeRegions(context.Background()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if n := atomic.LoadInt32(&attempts); n != 2 {
+		t.Errorf("expected 2 attempts (1 retry), got %d", n)
+	}
+}
+
 // --- ETag 412 Precondition Failed ---
 
 func TestClient_IsPreconditionFailed(t *testing.T) {
@@ -3478,6 +3567,36 @@ func TestClient_RevokeAPIToken_RejectionIsAnError(t *testing.T) {
 // allowlisted name, and an unset one is absent rather than sent empty. The
 // exact-count assertion is the half that matters — without it a stray key
 // would ride along unnoticed until the API rejected the whole request.
+
+// An announcement is an organization-wide incident; published_at is null until
+// the incident first goes public, and stays set after that.
+func TestClient_ListIncidents_AnnouncementAndPublishedAt(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"incidents": [
+			{"id": 1, "title": "High CPU", "status": "open", "public": true, "announcement": false,
+			 "published_at": "2026-01-01T00:05:00Z", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"},
+			{"id": 2, "title": "Planned network work", "status": "open", "public": false, "announcement": true,
+			 "published_at": null, "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z"}
+		], "meta": {"current_page": 1, "total_pages": 1, "total_count": 2, "per_page": 100}}`))
+	})
+
+	incidents, err := c.ListIncidents(context.Background(), IncidentListOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if a := incidents[0].Announcement; a == nil || *a {
+		t.Errorf("expected incident 1 not to be an announcement, got %v", a)
+	}
+	if p := incidents[0].PublishedAt; p == nil || *p != "2026-01-01T00:05:00Z" {
+		t.Errorf("expected incident 1's published_at, got %v", p)
+	}
+	if a := incidents[1].Announcement; a == nil || !*a {
+		t.Errorf("expected incident 2 to be an announcement, got %v", a)
+	}
+	if incidents[1].PublishedAt != nil {
+		t.Errorf("a never-published incident must read a nil published_at, got %q", *incidents[1].PublishedAt)
+	}
+}
 
 func TestClient_ListIncidents_Filters(t *testing.T) {
 	var gotQuery url.Values

@@ -96,6 +96,12 @@ The provider retries a `429` automatically — up to 5 attempts, honouring
 `Retry-After` and falling back to exponential backoff — so a brief overshoot is
 usually invisible.
 
+Only that request-rate limit is retried. A `429` whose body names a `scope` is a
+per-action budget instead (an invitation's send budget, an uptime monitor's
+manual checks), and its `Retry-After` can be most of a day, so the provider
+returns it at once and the apply fails with the API's refusal rather than
+waiting it out.
+
 **The budget is shared with the FiveNines MCP server.** One counter serves both
 surfaces, so an active MCP client competes with a Terraform run on the same
 organization. If a large `terraform apply` hits sustained 429s, lower

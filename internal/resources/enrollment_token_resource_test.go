@@ -2,13 +2,20 @@ package resources
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
 func TestEnrollmentTokenResourceSchema(t *testing.T) {
@@ -190,5 +197,121 @@ func TestEnrollmentTokenSchema_EveryConfigurableAttributeReplaces(t *testing.T) 
 				"The API cannot edit an enrollment token, so either give it a RequiresReplace plan modifier "+
 				"or teach Update how to apply it.", name, descriptions)
 		}
+	}
+}
+
+// --- Delete and the organization's default token ---
+
+// enrollmentTokenDelete drives Delete against a fake that refuses the DELETE
+// with the API's bare 422 and lists the token with the given default flag. It
+// returns the diagnostics and how many DELETE and revoke requests reached the
+// fake.
+func enrollmentTokenDelete(t *testing.T, stateDefault tftypes.Value, apiDefault bool) (diag.Diagnostics, int32, int32) {
+	t.Helper()
+	return enrollmentTokenDeleteWith(t, stateDefault, apiDefault, false)
+}
+
+// enrollmentTokenDeleteWith is enrollmentTokenDelete with a read-back that
+// answers 500 when listFails is set.
+func enrollmentTokenDeleteWith(t *testing.T, stateDefault tftypes.Value, apiDefault, listFails bool) (diag.Diagnostics, int32, int32) {
+	t.Helper()
+	ctx := context.Background()
+	var deletes, revokes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodDelete:
+			deletes.Add(1)
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			w.Write([]byte(`{"error": "Revoke it instead."}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revoke"):
+			revokes.Add(1)
+			fmt.Fprintf(w, `{"enrollment_token": {"id": 7, "name": "Default", "active": false, "default": %t,
+				"hosts_registered_count": 3, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z"}}`, apiDefault)
+		case listFails:
+			w.WriteHeader(http.StatusInternalServerError)
+			w.Write([]byte(`{"error": "boom"}`))
+		default:
+			fmt.Fprintf(w, `{"enrollment_tokens": [{"id": 7, "name": "Default", "active": true, "default": %t,
+				"hosts_registered_count": 3, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"}],
+				"meta": {"current_page": 1, "total_pages": 1, "total_count": 1, "per_page": 100}}`, apiDefault)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	r := &enrollmentTokenResource{client: client.NewClient(srv.URL, "k")}
+	schemaResp := &fwresource.SchemaResponse{}
+	r.Schema(ctx, fwresource.SchemaRequest{}, schemaResp)
+	s := schemaResp.Schema
+	objType := s.Type().TerraformType(ctx).(tftypes.Object)
+
+	attrs := map[string]tftypes.Value{}
+	for name, typ := range objType.AttributeTypes {
+		attrs[name] = tftypes.NewValue(typ, nil)
+	}
+	attrs["id"] = tftypes.NewValue(tftypes.Number, 7)
+	attrs["name"] = tftypes.NewValue(tftypes.String, "Default")
+	attrs["hosts_registered_count"] = tftypes.NewValue(tftypes.Number, 3)
+	attrs["default"] = stateDefault
+	state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, attrs)}
+
+	resp := &fwresource.DeleteResponse{State: state}
+	r.Delete(ctx, fwresource.DeleteRequest{State: state}, resp)
+	return resp.Diagnostics, deletes.Load(), revokes.Load()
+}
+
+// State that knows the token is the default never reaches the API: the DELETE
+// would be refused and the fallback to it is a revoke.
+func TestEnrollmentTokenDelete_DefaultInStateIsRefusedWithoutARequest(t *testing.T) {
+	diags, deletes, revokes := enrollmentTokenDelete(t, tftypes.NewValue(tftypes.Bool, true), true)
+	if !diags.HasError() || !strings.Contains(diags.Errors()[0].Summary(), "default enrollment token") {
+		t.Fatalf("expected the default-token refusal, got %v", diags)
+	}
+	if deletes != 0 || revokes != 0 {
+		t.Errorf("expected no request, got %d DELETE and %d revoke", deletes, revokes)
+	}
+	if detail := diags.Errors()[0].Detail(); !strings.Contains(detail, "removed {") || !strings.Contains(detail, "terraform state rm") {
+		t.Errorf("the refusal must name both ways out, got %q", detail)
+	}
+}
+
+// State written before the flag existed reads null. The API's 422 for the
+// default token is indistinguishable from the used-token one, so Delete asks
+// the API before revoking, and refuses when the answer is the default.
+func TestEnrollmentTokenDelete_DefaultUnknownToStateIsCheckedBeforeRevoking(t *testing.T) {
+	diags, deletes, revokes := enrollmentTokenDelete(t, tftypes.NewValue(tftypes.Bool, nil), true)
+	if !diags.HasError() || !strings.Contains(diags.Errors()[0].Summary(), "default enrollment token") {
+		t.Fatalf("expected the default-token refusal, got %v", diags)
+	}
+	if deletes != 1 || revokes != 0 {
+		t.Errorf("expected one refused DELETE and no revoke, got %d DELETE and %d revoke", deletes, revokes)
+	}
+}
+
+// A used token that is not the default keeps the revoke fallback.
+func TestEnrollmentTokenDelete_UsedTokenIsStillRevoked(t *testing.T) {
+	diags, deletes, revokes := enrollmentTokenDelete(t, tftypes.NewValue(tftypes.Bool, false), false)
+	if diags.HasError() {
+		t.Fatalf("unexpected error: %v", diags)
+	}
+	if deletes != 1 || revokes != 1 {
+		t.Errorf("expected one DELETE then one revoke, got %d DELETE and %d revoke", deletes, revokes)
+	}
+	if len(diags.Warnings()) != 1 {
+		t.Errorf("expected the revoked-instead warning, got %v", diags)
+	}
+}
+
+// Value: protects=no revoke when the default-token read-back fails after a 422; fails_when=a GET error falls through to revoke or is swallowed; why_new=the other cases' fake always answers the read-back; seam=none; no_claim=wording of the error
+//
+// The 422 alone cannot tell the default token from a used one, so when the
+// read-back fails too Delete stops with an error instead of guessing.
+func TestEnrollmentTokenDelete_ReadBackFailureDoesNotRevoke(t *testing.T) {
+	diags, deletes, revokes := enrollmentTokenDeleteWith(t, tftypes.NewValue(tftypes.Bool, nil), false, true)
+	if !diags.HasError() || !strings.Contains(diags.Errors()[0].Detail(), "not revoked") {
+		t.Fatalf("expected the read-back failure error, got %v", diags)
+	}
+	if deletes != 1 || revokes != 0 {
+		t.Errorf("expected one refused DELETE and no revoke, got %d DELETE and %d revoke", deletes, revokes)
 	}
 }

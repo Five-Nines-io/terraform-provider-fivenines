@@ -25,6 +25,7 @@ type workflowTemplateItem struct {
 	Description types.String `tfsdk:"description"`
 	Category    types.String `tfsdk:"category"`
 	TriggerType types.String `tfsdk:"trigger_type"`
+	Icon        types.String `tfsdk:"icon"`
 	JSON        types.String `tfsdk:"json"`
 }
 
@@ -65,6 +66,10 @@ func (d *workflowTemplatesDataSource) Schema(_ context.Context, _ datasource.Sch
 							Description: "Trigger type of the template's graph.",
 							Computed:    true,
 						},
+						"icon": schema.StringAttribute{
+							Description: "The icon the template catalogue shows for it. Null when it has none.",
+							Computed:    true,
+						},
 						"json": schema.StringAttribute{
 							Description: "The raw template object as returned by the API, for fields this provider does not model yet. Use jsondecode() to read it.",
 							Computed:    true,
@@ -96,6 +101,7 @@ func (d *workflowTemplatesDataSource) Read(ctx context.Context, _ datasource.Rea
 			Description: types.StringValue(t.Description),
 			Category:    types.StringValue(t.Category),
 			TriggerType: types.StringValue(t.TriggerType),
+			Icon:        optionalString(t.Icon),
 			JSON:        types.StringValue(string(t.Raw)),
 		}
 	}

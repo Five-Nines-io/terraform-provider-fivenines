@@ -50,6 +50,8 @@ func TestAccNetworkDevice_lifecycle(t *testing.T) {
 					// leaves the SNMPv3 fields null on the API side.
 					resource.TestCheckResourceAttr("fivenines_network_device.test", "snmp_security_level", "no_auth_no_priv"),
 					resource.TestCheckNoResourceAttr("fivenines_network_device.test", "polling_host_id"),
+					// With no polling host nothing can poll it, and the API says why.
+					resource.TestCheckResourceAttr("fivenines_network_device.test", "not_polled_reason", "unassigned"),
 				),
 			},
 			{

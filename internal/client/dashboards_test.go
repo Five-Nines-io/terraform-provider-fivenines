@@ -136,11 +136,14 @@ func TestClient_UpdateDashboard_SendsIfMatch(t *testing.T) {
 	}
 }
 
-func TestClient_DeleteDashboard_LastOneRefused(t *testing.T) {
+// A refused DELETE surfaces as an *APIError carrying the status. The API no
+// longer refuses an organization's last dashboard (it used to, with a 422), so
+// the fixture is any refusal, not that one.
+func TestClient_DeleteDashboard_RefusalIsAnAPIError(t *testing.T) {
 	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"error": "You cannot delete your last dashboard",
+			"error": "Dashboard is being imported, try again in a minute",
 		})
 	})
 

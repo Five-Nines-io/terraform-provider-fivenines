@@ -75,6 +75,11 @@ type fakeDashboardAPI struct {
 	// DELETE ("" when absent), and sectionDeletes counts them.
 	sectionDeletePanels string
 	sectionDeletes      int
+
+	// refuseDelete, when set, is the error the next DELETE of the dashboard
+	// itself answers with a 422 (once: the one after it succeeds, so the
+	// test's own teardown can destroy).
+	refuseDelete string
 }
 
 func newFakeDashboardAPI() *fakeDashboardAPI {
@@ -358,6 +363,13 @@ func (f *fakeDashboardAPI) handler() func(http.ResponseWriter, *http.Request) {
 			return
 
 		case r.Method == http.MethodDelete:
+			if f.refuseDelete != "" && !strings.Contains(path, "/sections/") && !strings.Contains(path, "/visualizations/") {
+				msg := f.refuseDelete
+				f.refuseDelete = ""
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				json.NewEncoder(w).Encode(map[string]interface{}{"error": msg})
+				return
+			}
 			if strings.Contains(path, "/sections/") {
 				f.deleteSection(r.URL.Query().Get("panels"))
 			}
@@ -464,6 +476,48 @@ resource "fivenines_dashboard" "test" {
 			Config:   providerConfig + "\nresource \"fivenines_dashboard\" \"test\" {\n  name = \"Fleet health\"\n}",
 			PlanOnly: true,
 		}},
+	})
+}
+
+// A refused destroy shows the API's own message (#82). The provider used to add
+// that the API refuses to delete an organization's last dashboard, which the
+// server stopped doing: the last one is deletable, as on the web, and its
+// DELETE documents no 422 at all. Whatever a 422 says now, it is the API's
+// words that explain it.
+func TestDashboardPlan_RefusedDestroyShowsTheAPIMessage(t *testing.T) {
+	fake := newFakeDashboardAPI()
+	planTest(t, fake.handler())
+
+	config := providerConfig + `
+resource "fivenines_dashboard" "test" {
+  name = "Fleet health"
+}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config},
+			{
+				PreConfig: func() {
+					fake.mu.Lock()
+					defer fake.mu.Unlock()
+					fake.refuseDelete = "Dashboard is being imported, try again in a minute"
+				},
+				Config:      config,
+				Destroy:     true,
+				ExpectError: regexp.MustCompile(`(?s)Error deleting dashboard.*API error 422: Dashboard is being imported`),
+			},
+			{
+				// The stale explanation is gone from the message.
+				PreConfig: func() {
+					fake.mu.Lock()
+					defer fake.mu.Unlock()
+					fake.refuseDelete = "refused"
+				},
+				Config:      config,
+				Destroy:     true,
+				ExpectError: regexp.MustCompile(`API error 422: refused\s*$`),
+			},
+		},
 	})
 }
 

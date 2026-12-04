@@ -3,6 +3,7 @@ package resources
 import (
 	"context"
 	"regexp"
+	"strings"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
@@ -232,12 +233,21 @@ func settingPort(description string) schema.Int64Attribute {
 // instanceSecret is one of the eleven write-only credentials. The API never
 // returns the value — the paired `<name>_set` attribute reports whether one is
 // stored — so the configured value stays in state as written.
-func instanceSecret(description string) schema.StringAttribute {
+//
+// Nothing clears a stored one: the server's shared settings scrub
+// (HostSettingsParams.scrub!) drops a blank or null value for every key of
+// Host::BLANK_MEANS_KEEP_SECRET_PARAM_KEYS on the API, the dashboard form and
+// the setup wizard alike, and no collector toggle's reset touches a
+// credential. `notes` adds what is true of one credential only.
+func instanceSecret(description string, notes ...string) schema.StringAttribute {
 	return schema.StringAttribute{
 		Description: description + " Write-only: the API never returns it; the paired `_set` attribute " +
 			"reports whether one is stored. Setting it rotates the stored value; dropping it from the " +
 			"configuration leaves that value alone rather than wiping a credential Terraform cannot " +
-			"read back. Clear one from the dashboard.",
+			"read back. A stored value can be replaced but not cleared: the API and the dashboard both " +
+			"read an empty or null value as \"keep the stored one\". Turning the collector off stops " +
+			"sending it to the agent but keeps it stored, and turning the collector back on sends it " +
+			"again." + strings.Join(notes, ""),
 		Optional:  true,
 		Sensitive: true,
 		Validators: []validator.String{
@@ -461,7 +471,11 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"mongodb_username": settingStringClearable("MongoDB user (it needs the `clusterMonitor` role on " +
 				"`admin`; `read` on `local` adds the oplog window). A username without a stored password is " +
 				"refused by the API, except under `MONGODB-X509`."),
-			"mongodb_password":       instanceSecret("MongoDB password."),
+			"mongodb_password": instanceSecret("MongoDB password.",
+				" The one exception is the dashboard's \"Enable MongoDB on the other members\" action, on a "+
+					"replica set's page: it copies the source member's MongoDB settings, password included, "+
+					"onto instances whose MongoDB monitoring is off, replacing the stored password, or "+
+					"clearing it when that member stores none."),
 			"mongodb_auth_source":    mongodbAuthSource(),
 			"mongodb_auth_mechanism": mongodbAuthMechanism(),
 			"mongodb_tls":            settingBool("Whether the agent connects to MongoDB over TLS. Required by `MONGODB-X509`."),

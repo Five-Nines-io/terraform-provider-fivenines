@@ -44,7 +44,9 @@ resource "fivenines_instance" "db_server" {
 
   # Write-only: the API never returns a credential, so `postgresql_password_set`
   # is what reports that one is stored. Dropping this attribute later leaves the
-  # stored value alone — clear one from the dashboard.
+  # stored value alone, and neither Terraform nor the dashboard can clear it: set
+  # a new value to replace it. Turning postgresql_enabled off stops sending it to
+  # the agent but keeps it stored.
   postgresql_password = var.postgresql_monitoring_password
 }
 
@@ -105,7 +107,7 @@ resource "fivenines_instance" "mongo_x509" {
 - `enabled` (Boolean) Whether the instance is enabled for monitoring.
 - `fail2ban_enabled` (Boolean) Whether Fail2ban jail monitoring is enabled.
 - `haproxy_enabled` (Boolean) Whether HAProxy monitoring is enabled.
-- `haproxy_password` (String, Sensitive) Password for the HAProxy stats endpoint. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
+- `haproxy_password` (String, Sensitive) Password for the HAProxy stats endpoint. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. A stored value can be replaced but not cleared: the API and the dashboard both read an empty or null value as "keep the stored one". Turning the collector off stops sending it to the agent but keeps it stored, and turning the collector back on sends it again.
 - `haproxy_stats_socket` (String) Path of the HAProxy admin socket.
 - `haproxy_stats_url` (String) URL of the HAProxy stats endpoint (the `;csv` form).
 - `haproxy_username` (String) Username for the HAProxy stats endpoint.
@@ -120,7 +122,7 @@ resource "fivenines_instance" "mongo_x509" {
 - `mongodb_auth_source` (String) The database the MongoDB user was created in. The server stores `admin` until one is set, so a blank value (whitespace only, Unicode spaces included) is refused: omit the attribute instead.
 - `mongodb_enabled` (Boolean) Whether MongoDB monitoring is enabled. Each instance's agent reads its own `mongod` (agent 1.22.0 or later); a replica set's members are merged into one `fivenines_mongodb_deployment`.
 - `mongodb_host` (String) The instance's own `mongod`: a host name, an IP address (an IPv6 one with or without brackets), or an absolute unix socket path ending in `.sock` (at most 107 bytes; the API refuses one on a Windows host). Each agent reads the `mongod` of its own machine. The server stores `127.0.0.1` until one is set, so a blank value is refused: omit the attribute instead.
-- `mongodb_password` (String, Sensitive) MongoDB password. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
+- `mongodb_password` (String, Sensitive) MongoDB password. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. A stored value can be replaced but not cleared: the API and the dashboard both read an empty or null value as "keep the stored one". Turning the collector off stops sending it to the agent but keeps it stored, and turning the collector back on sends it again. The one exception is the dashboard's "Enable MongoDB on the other members" action, on a replica set's page: it copies the source member's MongoDB settings, password included, onto instances whose MongoDB monitoring is off, replacing the stored password, or clearing it when that member stores none.
 - `mongodb_port` (Number) MongoDB port. The server stores `27017` until one is set.
 - `mongodb_tls` (Boolean) Whether the agent connects to MongoDB over TLS. Required by `MONGODB-X509`.
 - `mongodb_tls_allow_invalid_certificates` (Boolean) Whether the agent skips verifying the MongoDB server's TLS certificate. The server stores `false` until it is set.
@@ -130,7 +132,7 @@ resource "fivenines_instance" "mongo_x509" {
 - `mysql_database` (String) MySQL database to connect to.
 - `mysql_enabled` (Boolean) Whether MySQL/MariaDB monitoring is enabled.
 - `mysql_host` (String) MySQL host.
-- `mysql_password` (String, Sensitive) MySQL password. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
+- `mysql_password` (String, Sensitive) MySQL password. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. A stored value can be replaced but not cleared: the API and the dashboard both read an empty or null value as "keep the stored one". Turning the collector off stops sending it to the agent but keeps it stored, and turning the collector back on sends it again.
 - `mysql_port` (Number) MySQL port (usually 3306).
 - `mysql_socket` (String) MySQL Unix socket path (e.g. `/var/run/mysqld/mysqld.sock`).
 - `mysql_user` (String) MySQL user.
@@ -143,29 +145,29 @@ resource "fivenines_instance" "mongo_x509" {
 - `postgresql_database` (String) PostgreSQL database to connect to.
 - `postgresql_enabled` (Boolean) Whether PostgreSQL monitoring is enabled.
 - `postgresql_host` (String) PostgreSQL host.
-- `postgresql_password` (String, Sensitive) PostgreSQL password. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
+- `postgresql_password` (String, Sensitive) PostgreSQL password. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. A stored value can be replaced but not cleared: the API and the dashboard both read an empty or null value as "keep the stored one". Turning the collector off stops sending it to the agent but keeps it stored, and turning the collector back on sends it again.
 - `postgresql_port` (Number) PostgreSQL port (usually 5432).
 - `postgresql_user` (String) PostgreSQL user.
 - `proxmox_enabled` (Boolean) Whether Proxmox VE monitoring is enabled.
 - `proxmox_host` (String) Proxmox API host.
 - `proxmox_port` (Number) Proxmox API port (usually 8006).
 - `proxmox_token_id` (String) Proxmox API token ID (e.g. `monitoring@pve!fivenines`).
-- `proxmox_token_secret` (String, Sensitive) Proxmox API token secret. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
+- `proxmox_token_secret` (String, Sensitive) Proxmox API token secret. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. A stored value can be replaced but not cleared: the API and the dashboard both read an empty or null value as "keep the stored one". Turning the collector off stops sending it to the agent but keeps it stored, and turning the collector back on sends it again.
 - `proxmox_verify_ssl` (Boolean) Whether to verify the Proxmox API TLS certificate.
 - `qemu_enabled` (Boolean) Whether QEMU/libvirt VM monitoring is enabled.
 - `qemu_uri` (String) Libvirt connection URI (e.g. `qemu:///system`).
 - `rabbitmq_enabled` (Boolean) Whether RabbitMQ monitoring is enabled.
 - `rabbitmq_management_url` (String) URL of the RabbitMQ management API.
-- `rabbitmq_password` (String, Sensitive) RabbitMQ management password. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
+- `rabbitmq_password` (String, Sensitive) RabbitMQ management password. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. A stored value can be replaced but not cleared: the API and the dashboard both read an empty or null value as "keep the stored one". Turning the collector off stops sending it to the agent but keeps it stored, and turning the collector back on sends it again.
 - `rabbitmq_username` (String) RabbitMQ management username.
 - `rabbitmq_vhost_filter` (String) Only monitor vhosts matching this filter.
 - `raid_storage_health_enabled` (Boolean) Whether RAID array monitoring is enabled.
 - `redis_enabled` (Boolean) Whether Redis monitoring is enabled.
-- `redis_password` (String, Sensitive) Redis password. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
+- `redis_password` (String, Sensitive) Redis password. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. A stored value can be replaced but not cleared: the API and the dashboard both read an empty or null value as "keep the stored one". Turning the collector off stops sending it to the agent but keeps it stored, and turning the collector back on sends it again.
 - `redis_port` (Number) Redis port (usually 6379).
 - `service_ids` (Set of String) IDs (UUIDs) of the services (`fivenines_service`) this instance belongs to. This is the WHOLE set: setting it replaces the instance's memberships on every apply, and `[]` removes it from every service. Left unset, Terraform does not manage it: it reads back the services the instance is in and never sends it, and removing it from the configuration leaves the memberships as they are rather than emptying them. Only services the API key can reach are written: a service the key cannot reach that already holds the instance is kept. Both doors write a whole set, so they cannot be mixed: while `service_ids` is set, no `fivenines_service` may list this instance in `host_ids`, and no service named here may set `host_ids` at all, or the two resources undo each other's write on every apply.
 - `sglang_auth_header_name` (String) Name of the auth header sent to SGLang.
-- `sglang_auth_header_value` (String, Sensitive) Value of the auth header sent to SGLang. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
+- `sglang_auth_header_value` (String, Sensitive) Value of the auth header sent to SGLang. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. A stored value can be replaced but not cleared: the API and the dashboard both read an empty or null value as "keep the stored one". Turning the collector off stops sending it to the agent but keeps it stored, and turning the collector back on sends it again.
 - `sglang_enabled` (Boolean) Whether SGLang monitoring is enabled.
 - `sglang_metrics_url` (String) Full metrics URL of the SGLang server.
 - `sglang_verify_ssl` (Boolean) Whether to verify SGLang's TLS certificate.
@@ -173,14 +175,14 @@ resource "fivenines_instance" "mongo_x509" {
 - `systemd_enabled` (Boolean) Whether systemd unit monitoring is enabled.
 - `tailscale_enabled` (Boolean) Whether Tailscale monitoring is enabled.
 - `tsdb_auth_header_name` (String) Name of the auth header sent to the TSDB.
-- `tsdb_auth_header_value` (String, Sensitive) Value of the auth header sent to the TSDB. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
-- `tsdb_basic_auth_password` (String, Sensitive) Basic auth password for the TSDB. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
+- `tsdb_auth_header_value` (String, Sensitive) Value of the auth header sent to the TSDB. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. A stored value can be replaced but not cleared: the API and the dashboard both read an empty or null value as "keep the stored one". Turning the collector off stops sending it to the agent but keeps it stored, and turning the collector back on sends it again.
+- `tsdb_basic_auth_password` (String, Sensitive) Basic auth password for the TSDB. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. A stored value can be replaced but not cleared: the API and the dashboard both read an empty or null value as "keep the stored one". Turning the collector off stops sending it to the agent but keeps it stored, and turning the collector back on sends it again.
 - `tsdb_basic_auth_username` (String) Basic auth username for the TSDB.
 - `tsdb_enabled` (Boolean) Whether Prometheus/VictoriaMetrics (TSDB) meta-monitoring is enabled.
 - `tsdb_url` (String) Base URL of the Prometheus / VictoriaMetrics server — the agent appends `/metrics`.
 - `tsdb_verify_ssl` (Boolean) Whether to verify the TSDB's TLS certificate.
 - `vllm_auth_header_name` (String) Name of the auth header sent to vLLM.
-- `vllm_auth_header_value` (String, Sensitive) Value of the auth header sent to vLLM. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
+- `vllm_auth_header_value` (String, Sensitive) Value of the auth header sent to vLLM. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. A stored value can be replaced but not cleared: the API and the dashboard both read an empty or null value as "keep the stored one". Turning the collector off stops sending it to the agent but keeps it stored, and turning the collector back on sends it again.
 - `vllm_enabled` (Boolean) Whether vLLM monitoring is enabled.
 - `vllm_metrics_url` (String) Full metrics URL, not a base — vLLM moves the path with `--root-path`.
 - `vllm_verify_ssl` (Boolean) Whether to verify vLLM's TLS certificate.

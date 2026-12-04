@@ -106,6 +106,46 @@ func TestUptimeMonitorPlan_ConfirmationCountWithinRegions(t *testing.T) {
 		})
 	})
 
+	// A region list from another resource is unknown at plan time, but
+	// Terraform plans the monitor again during the apply with it known, and
+	// the check refuses it there, before any request.
+	t.Run("a region list known only at apply is refused before any request", func(t *testing.T) {
+		fake := newUptimeFake(t)
+		planTest(t, fake.handler)
+		regionsFromAnotherResource := monitorConfig(`  probe_region_ids = terraform_data.regions.output`) + `
+
+resource "terraform_data" "regions" {
+  input = [1]
+}`
+		var before int
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{
+					Config: monitorConfig(""),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr(monitorAddr, "confirmation_count", "3"),
+						func(_ *terraform.State) error {
+							fake.mu.Lock()
+							defer fake.mu.Unlock()
+							before = len(fake.writes)
+							return nil
+						},
+					),
+				},
+				{
+					Config:      regionsFromAnotherResource,
+					ExpectError: regexp.MustCompile(`(?s)confirmation_count is above the number of probe regions.*keeps its\s+stored 3`),
+				},
+			},
+		})
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		if got := len(fake.writes); got != before {
+			t.Errorf("the refused apply must send nothing, it sent %d write(s)", got-before)
+		}
+	})
+
 	t.Run("on create", func(t *testing.T) {
 		fake := newUptimeFake(t)
 		planTest(t, fake.handler)

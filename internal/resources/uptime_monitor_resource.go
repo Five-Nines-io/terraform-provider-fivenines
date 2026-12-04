@@ -302,8 +302,8 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					"sets it to the number of regions the monitor checks from (every one must fail). Left " +
 					"out later, the stored value is kept: it is not recomputed when probe_region_ids " +
 					"changes, so a smaller region list can make it too large, which the plan refuses. A " +
-					"region list known only at apply is not checked: the API refuses a value above it with a " +
-					"422 on an update, and lowers a configured one on a create, which fails the apply. A plan that replaces " +
+					"region list known only at apply (another resource's output) is checked when Terraform " +
+					"plans the monitor again during the apply, which then stops before any request. A plan that replaces " +
 					"the monitor (-replace, replace_triggered_by) is checked against the stored value too, " +
 					"before Terraform plans the replacement: set confirmation_count in such a plan if it also " +
 					"narrows the regions. Monitors created by " +
@@ -724,9 +724,11 @@ func (r *uptimeMonitorResource) ModifyPlan(ctx context.Context, req resource.Mod
 // the stored ones when the configuration leaves them out: Update does not send
 // an omitted list, so the server keeps the stored regions, though the plan
 // shows the computed attribute unknown. Anything unknown (a region list from
-// another resource) is left to the server, as above, as is an empty list (every
-// active region on a create, no limit on an update) and a create that omits the
-// regions (every active region, a number only the server knows).
+// another resource) waits for the apply: Terraform plans the resource again
+// once it is known, and this check refuses it then, before any request. An
+// empty list (every active region on a create, no limit on an update) and a
+// create that omits the regions (every active region, a number only the server
+// knows) are left to the server.
 func checkQuorumWithinRegions(plan, config uptimeMonitorModel, state *uptimeMonitorModel, diags *diag.Diagnostics) {
 	count := plan.ConfirmationCount
 	if count.IsNull() || count.IsUnknown() {

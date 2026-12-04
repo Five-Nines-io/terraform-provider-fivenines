@@ -684,9 +684,8 @@ Because an omitted `confirmation_count` keeps the stored value, narrowing
 regions than it checks from. The plan now refuses that, naming both attributes
 and the fix (lower `confirmation_count`, or keep more regions), where the apply
 used to fail with the API's `422`. A region list known only at apply (another
-resource's output) is not checked: the API refuses it with a `422` on an update,
-and lowers a configured count on a create, which fails the apply (an omitted one
-is set to the region count). A plan that replaces
+resource's output) is checked when the apply plans the monitor again, so the
+apply stops with the same error before any request. A plan that replaces
 the monitor (`-replace`, `replace_triggered_by`) is checked against the stored
 count too, so set `confirmation_count` in a replacement that also narrows the
 regions.

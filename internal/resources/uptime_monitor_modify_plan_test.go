@@ -104,13 +104,13 @@ func TestUptimeMonitorModifyPlan(t *testing.T) {
 			wantError: "confirmation_count is 4, but probe_region_ids names 3 region(s)",
 		},
 		{
-			name:   "regions from another resource are left to the server",
+			name:   "regions from another resource are not checked until the apply knows them",
 			plan:   with(https, map[string]tftypes.Value{"confirmation_count": num(3), "probe_region_ids": unknownRegions}),
 			config: with(https, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, nil), "confirmation_count": nullNum, "probe_region_ids": unknownRegions}),
 			state:  with(https, map[string]tftypes.Value{"confirmation_count": num(3), "probe_region_ids": regions(1, 2, 3)}),
 		},
 		{
-			name:   "a count from another resource is left to the server",
+			name:   "a count from another resource is not checked until the apply knows it",
 			plan:   with(https, map[string]tftypes.Value{"confirmation_count": unknownNum, "probe_region_ids": regions(1)}),
 			config: with(https, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, nil), "confirmation_count": unknownNum, "probe_region_ids": regions(1)}),
 			state:  with(https, map[string]tftypes.Value{"confirmation_count": num(1), "probe_region_ids": regions(1)}),
@@ -121,7 +121,7 @@ func TestUptimeMonitorModifyPlan(t *testing.T) {
 			// counted as region 0, so [1, x, y] reads as 2 regions and a count
 			// of 3 is falsely refused; why_new=the other unknown rows make the
 			// whole list unknown; seam=none; no_claim=that the server accepts it.
-			name: "a region list with elements from another resource is left to the server",
+			name: "a region list with elements from another resource is not checked until the apply knows them",
 			plan: with(https, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "confirmation_count": num(3), "probe_region_ids": tftypes.NewValue(tftypes.List{ElementType: tftypes.Number}, []tftypes.Value{num(1), unknownNum, unknownNum})}),
 		},
 		{

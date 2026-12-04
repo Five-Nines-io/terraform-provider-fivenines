@@ -303,12 +303,12 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					"out later, the stored value is kept: it is not recomputed when probe_region_ids " +
 					"changes, so a smaller region list can make it too large, which the plan refuses. A " +
 					"region list known only at apply (another resource's output) is checked when Terraform " +
-					"plans the monitor again during the apply, which then stops before any request, unless it " +
-					"replaces the monitor destroy-first: the old one is deleted by then, and an apply with a count " +
-					"that fits creates it again. A plan that replaces " +
+					"plans the monitor again during the apply: a refusal there stops an update or a create before " +
+					"its request, and comes after the old monitor is deleted in a destroy-first replacement (an " +
+					"omitted count there takes the server's default and is not refused). A plan that replaces " +
 					"the monitor (-replace, replace_triggered_by) is checked against the stored value too, " +
 					"before Terraform plans the replacement: set confirmation_count in such a plan if it also " +
-					"narrows the regions. Monitors created by " +
+					"narrows a region list known at plan time. Monitors created by " +
 					"provider releases that defaulted it to 1 keep that 1 until you set another value.",
 				Optional: true,
 				Computed: true,

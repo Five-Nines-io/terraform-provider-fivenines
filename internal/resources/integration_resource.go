@@ -317,16 +317,19 @@ func validateName(name types.String, resp *resource.ValidateConfigResponse) {
 		return
 	}
 	value := name.ValueString()
-	switch stripped := strings.Trim(value, rubyStripCutset); {
+	// Neither message quotes the name: one built from a sensitive variable (a
+	// Mattermost or webhook URL, which is a posting credential) would print it,
+	// since Terraform does not redact the text of a provider's diagnostics.
+	switch {
 	// Rails' blank? (behind `presence` and the presence validations) is wider
 	// than strip: a name of only Unicode spaces (NBSP, U+2028) is blank to the
 	// server, and a webhook's falls back to its URL.
 	case strings.TrimFunc(value, unicode.IsSpace) == "":
 		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name",
 			"The name is blank. Set a name, or remove the argument where the type allows it.")
-	case stripped != value:
+	case strings.Trim(value, rubyStripCutset) != value:
 		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name",
-			fmt.Sprintf("The name %q starts or ends with whitespace, which the API strips, so the stored name would never match the configuration. Use %q.", value, stripped))
+			"The name starts or ends with whitespace (a space, tab, newline, carriage return, vertical tab, form feed or NUL), which the API strips, so the stored name would never match the configuration. Remove it, for example with trimspace().")
 	}
 }
 

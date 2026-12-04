@@ -293,7 +293,7 @@ func TestIntegrationValidateConfig_MattermostURLAndName(t *testing.T) {
 		"a name holding the hook id":    {"ops " + testMattermostHookID, testMattermostURL, "hook id"},
 		"a name over 80 characters":     {strings.Repeat("x", 81), testMattermostURL, "at most 80 characters"},
 		"a blank name":                  {"   ", testMattermostURL, "The name is blank"},
-		"a name with surrounding space": {" Ops ", testMattermostURL, `Use "Ops"`},
+		"a name with surrounding space": {" Ops ", testMattermostURL, "starts or ends with whitespace"},
 	}
 
 	for name, tc := range cases {
@@ -332,7 +332,7 @@ func TestIntegrationValidateConfig_NameTheAPIWouldRewrite(t *testing.T) {
 		},
 		"pagerduty name with a trailing newline": {
 			attrs: map[string]tftypes.Value{"type": str("pagerduty"), "routing_key": str("k"), "name": str("Ops\n")},
-			want:  `Use "Ops"`,
+			want:  "starts or ends with whitespace",
 		},
 	}
 	for name, tc := range cases {
@@ -342,6 +342,21 @@ func TestIntegrationValidateConfig_NameTheAPIWouldRewrite(t *testing.T) {
 				t.Errorf("expected an error containing %q, got %v", tc.want, errs)
 			}
 		})
+	}
+
+	// Value: protects=a padded name never prints its value, which can carry a posting credential; fails_when=the whitespace diagnostic quotes the name, so a name built from a sensitive webhook URL leaks it into plan output and CI logs; why_new=no row combined padding with a credential-bearing name; seam=none; no_claim=none beyond protects.
+	for _, typ := range []string{"mattermost", "webhook"} {
+		errs := validateIntegrationConfig(t, map[string]tftypes.Value{
+			"type": str(typ), "url": str(testMattermostURL), "name": str(testMattermostURL + " "),
+		})
+		if !containsSubstring(errs, "starts or ends with whitespace") {
+			t.Errorf("%s: expected the whitespace refusal, got %v", typ, errs)
+		}
+		for _, e := range errs {
+			if strings.Contains(e, testMattermostHookID) {
+				t.Errorf("%s: a diagnostic prints the hook id: %q", typ, e)
+			}
+		}
 	}
 
 	// Ruby's strip leaves a no-break space alone, so the server keeps it and the

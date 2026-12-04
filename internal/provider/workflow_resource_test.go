@@ -65,6 +65,8 @@ func TestAccWorkflow_metadataLifecycle(t *testing.T) {
 					resource.TestCheckResourceAttr("fivenines_workflow.test", "interval_seconds", "60"),
 					resource.TestCheckResourceAttr("fivenines_workflow.test", "active", "false"),
 					resource.TestCheckResourceAttr("fivenines_workflow.test", "status", "draft"),
+					// The create marks it, so the dashboard shows it as Terraform's (#65).
+					resource.TestCheckResourceAttr("fivenines_workflow.test", "managed_by", "terraform"),
 					// A draft has no published version and no derived trigger.
 					resource.TestCheckNoResourceAttr("fivenines_workflow.test", "published_version_id"),
 				),
@@ -131,6 +133,70 @@ resource "fivenines_workflow" "test" {
 			},
 		},
 	})
+}
+
+// A workflow archived outside Terraform (deleted in the dashboard, or by the
+// API as here) leaves state, so the next plan creates a fresh workflow instead
+// of patching the archived one, and under `active = true` reviving it. Both
+// `active` values, since each failed differently before: no drift at all under
+// false, a revival under true.
+func TestAccWorkflow_archivedWorkflowLeavesState(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		t.Run(fmt.Sprintf("active=%t", active), func(t *testing.T) {
+			name := acctest.RandomWithPrefix("tf-acc-workflow")
+			config := fmt.Sprintf(providerConfig+`
+resource "fivenines_workflow" "test" {
+  name                 = %[1]q
+  execution_graph_json = %[2]q
+  active               = %[3]t
+}
+`, name, testAccWorkflowGraph, active)
+			var archivedID string
+
+			resource.Test(t, resource.TestCase{
+				PreCheck:                 func() { testAccPreCheck(t) },
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				CheckDestroy:             testAccCheckWorkflowDestroyed(),
+				Steps: []resource.TestStep{
+					{
+						Config: config,
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr("fivenines_workflow.test", "managed_by", "terraform"),
+							resource.TestCheckResourceAttr("fivenines_workflow.test", "active", fmt.Sprintf("%t", active)),
+							captureAttr("fivenines_workflow.test", "id", &archivedID),
+						),
+					},
+					{
+						PreConfig: func() {
+							id, err := strconv.ParseInt(archivedID, 10, 64)
+							if err != nil {
+								t.Fatalf("parsing the workflow id %q: %v", archivedID, err)
+							}
+							if err := testAccClient().DeleteWorkflow(context.Background(), id); err != nil {
+								t.Fatalf("archiving workflow %d out of band: %v", id, err)
+							}
+						},
+						Config: config,
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: []plancheck.PlanCheck{
+								plancheck.ExpectResourceAction("fivenines_workflow.test", plancheck.ResourceActionCreate),
+							},
+						},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr("fivenines_workflow.test", "active", fmt.Sprintf("%t", active)),
+							func(state *terraform.State) error {
+								rs := state.RootModule().Resources["fivenines_workflow.test"]
+								if rs == nil || rs.Primary.ID == archivedID {
+									return fmt.Errorf("the archived workflow %s is still the one in state", archivedID)
+								}
+								return nil
+							},
+						),
+					},
+				},
+			})
+		})
+	}
 }
 
 // captureAttr records an attribute value so a later step can assert it did not

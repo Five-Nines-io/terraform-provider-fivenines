@@ -1146,6 +1146,69 @@ func TestClient_UpdateWorkflow_SendsNoIfMatch(t *testing.T) {
 	}
 }
 
+// managed_by travels inside `workflow` on POST and PATCH (the server's
+// workflow_params permits it there), and TerraformManaged is what both send.
+func TestClient_CreateAndUpdateWorkflow_SendManagedByInsideWorkflow(t *testing.T) {
+	var bodies []map[string]map[string]interface{}
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decoding %s body: %v", r.Method, err)
+		}
+		bodies = append(bodies, body)
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"workflow": map[string]interface{}{
+				"id": 42, "name": "CPU Alert", "status": "draft", "managed_by": "terraform",
+				"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+			},
+		})
+	})
+
+	created, err := c.CreateWorkflow(context.Background(), CreateWorkflowInput{Name: "CPU Alert", ManagedBy: TerraformManaged()})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := c.UpdateWorkflow(context.Background(), 42, UpdateWorkflowInput{ManagedBy: TerraformManaged()}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(bodies))
+	}
+	for i, body := range bodies {
+		if got := body["workflow"]["managed_by"]; got != "terraform" {
+			t.Errorf("request %d: workflow.managed_by = %v, want \"terraform\"", i, got)
+		}
+	}
+	if created.ManagedBy == nil || *created.ManagedBy != ManagedByTerraform {
+		t.Errorf("the read did not map managed_by: %v", created.ManagedBy)
+	}
+}
+
+// A workflow nobody marked reads managed_by null, which is what makes the
+// resource plan the one-time update that marks it.
+func TestClient_GetWorkflow_UnmarkedReadsNilManagedBy(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"workflow": map[string]interface{}{
+				"id": 42, "name": "CPU Alert", "status": "draft", "managed_by": nil,
+				"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+			},
+		})
+	})
+
+	wf, _, err := c.GetWorkflow(context.Background(), 42)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if wf.ManagedBy != nil {
+		t.Errorf("expected nil managed_by, got %q", *wf.ManagedBy)
+	}
+}
+
 // --- Workflow Templates & Node Types ---
 
 func TestClient_ListWorkflowTemplates(t *testing.T) {

@@ -44,11 +44,16 @@ type workflowModel struct {
 	TriggerType        types.String         `tfsdk:"trigger_type"`
 	TriggerTypeLabel   types.String         `tfsdk:"trigger_type_label"`
 	PublishedVersionID types.Int64          `tfsdk:"published_version_id"`
+	ManagedBy          types.String         `tfsdk:"managed_by"`
 	NextEvaluationAt   types.String         `tfsdk:"next_evaluation_at"`
 	LastEvaluationAt   types.String         `tfsdk:"last_evaluation_at"`
 	CreatedAt          types.String         `tfsdk:"created_at"`
 	UpdatedAt          types.String         `tfsdk:"updated_at"`
 }
+
+// workflowStatusArchived is the status DELETE leaves a workflow in: the row
+// stays, and GET keeps answering 200 for it.
+const workflowStatusArchived = "archived"
 
 func NewWorkflowResource() resource.Resource {
 	return &workflowResource{}
@@ -114,7 +119,7 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Default:     booldefault.StaticBool(false),
 			},
 			"status": schema.StringAttribute{
-				Description: "Current status (draft, active, paused, archived).",
+				Description: "Current status: draft, active or paused. A workflow archived outside Terraform (deleted in the dashboard) leaves the state at the next refresh, and the next apply creates a new one.",
 				Computed:    true,
 			},
 			"trigger_type": schema.StringAttribute{
@@ -129,6 +134,7 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Description: "ID of the currently published version.",
 				Computed:    true,
 			},
+			"managed_by": managedByAttribute(),
 			"next_evaluation_at": schema.StringAttribute{
 				Description: "Next scheduled evaluation time.",
 				Computed:    true,
@@ -221,6 +227,7 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 			Name:            plan.Name.ValueString(),
 			Description:     stringPtr(plan.Description),
 			IntervalSeconds: int64Ptr(plan.IntervalSeconds),
+			ManagedBy:       client.TerraformManaged(),
 		}
 
 		tflog.Debug(ctx, "Creating workflow", map[string]interface{}{"name": input.Name})
@@ -296,6 +303,17 @@ func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, r
 			return
 		}
 		resp.Diagnostics.AddError("Error reading workflow", err.Error())
+		return
+	}
+
+	// DELETE archives a workflow and GET keeps answering 200 for it, so an
+	// archived workflow is a destroyed one: deleted here or in the dashboard.
+	// Kept in state, it showed no drift under `active = false`, and under
+	// `active = true` the next apply patched it and activated it again instead
+	// of creating a fresh one.
+	if workflow.Status == workflowStatusArchived {
+		tflog.Debug(ctx, "Workflow is archived, removing it from state", map[string]interface{}{"id": workflow.ID})
+		resp.State.RemoveResource(ctx)
 		return
 	}
 
@@ -423,6 +441,9 @@ func workflowUpdateInput(plan workflowModel) client.UpdateWorkflowInput {
 		Name:            stringPtr(plan.Name),
 		Description:     stringPtr(plan.Description),
 		IntervalSeconds: int64Ptr(plan.IntervalSeconds),
+		// Sent on every update, the template's patch included: that is what
+		// marks a workflow the provider did not create (managedByAttribute).
+		ManagedBy: client.TerraformManaged(),
 	}
 }
 
@@ -685,6 +706,7 @@ func mapWorkflowToState(w *client.Workflow, state *workflowModel) {
 	state.TriggerType = optionalString(w.TriggerType)
 	state.TriggerTypeLabel = optionalString(w.TriggerTypeLabel)
 	state.PublishedVersionID = optionalInt64(w.PublishedVersionID)
+	state.ManagedBy = optionalString(w.ManagedBy)
 	state.NextEvaluationAt = optionalString(w.NextEvaluationAt)
 	state.LastEvaluationAt = optionalString(w.LastEvaluationAt)
 	state.CreatedAt = types.StringValue(w.CreatedAt)

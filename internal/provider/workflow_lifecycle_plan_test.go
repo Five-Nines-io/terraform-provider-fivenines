@@ -26,14 +26,43 @@ type workflowLifecycleFake struct {
 	actions   []string
 	// failing names an action ("publish" or "pause") the server refuses.
 	failing string
+	// managedBy is the workflow's mark, written only by a POST or PATCH that
+	// sends the key (an explicit null clears it), as WorkflowsController does.
+	// updatedAt moves when a PATCH changes anything, as a Rails save does, so
+	// a plan that promised an unchanged updated_at fails the apply.
+	managedBy any
+	updatedAt string
+	// writes holds the `workflow` object of every POST and PATCH.
+	writes []map[string]any
+}
+
+// write applies a POST or PATCH body the way the server's workflow_params
+// does for `managed_by`: absent keeps the mark, present stores what was sent.
+func (f *workflowLifecycleFake) write(r *http.Request) {
+	var body struct {
+		Workflow map[string]any `json:"workflow"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	f.writes = append(f.writes, body.Workflow)
+	if v, sent := body.Workflow["managed_by"]; sent && v != f.managedBy {
+		f.managedBy = v
+		f.updatedAt = "2026-02-01T00:00:00Z"
+	}
 }
 
 func (f *workflowLifecycleFake) workflow() map[string]any {
 	return map[string]any{
 		"id": 42, "name": "tf-acc-lifecycle", "status": f.status,
-		"published_version_id": f.published,
-		"created_at":           "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+		"published_version_id": f.published, "managed_by": f.managedBy,
+		"created_at": "2026-01-01T00:00:00Z", "updated_at": f.updated(),
 	}
+}
+
+func (f *workflowLifecycleFake) updated() string {
+	if f.updatedAt == "" {
+		return "2026-01-01T00:00:00Z"
+	}
+	return f.updatedAt
 }
 
 func (f *workflowLifecycleFake) serve(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +78,8 @@ func (f *workflowLifecycleFake) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && path == "":
 		f.status = "draft"
+		f.managedBy = nil
+		f.write(r)
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
 	case r.Method == http.MethodPost && path == "/42/versions":
@@ -80,7 +111,10 @@ func (f *workflowLifecycleFake) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"version": map[string]any{
 			"id": f.nextVer, "execution_graph": f.graph, "canvas_data": nil,
 		}})
-	case r.Method == http.MethodPatch && path == "/42", r.Method == http.MethodGet && path == "/42":
+	case r.Method == http.MethodPatch && path == "/42":
+		f.write(r)
+		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
+	case r.Method == http.MethodGet && path == "/42":
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
 	case r.Method == http.MethodDelete && path == "/42":
 		f.actions = append(f.actions, "delete")

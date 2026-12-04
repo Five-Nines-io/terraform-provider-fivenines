@@ -116,9 +116,10 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 	// request-rate limit. A 429 whose body names a `scope` is a per-action
 	// budget (an invitation's send budget, an uptime monitor's manual checks)
 	// whose Retry-After can be most of a day: sleeping it out would hang the
-	// apply over one resource, so it goes straight back to the caller.
+	// apply over one resource, so it goes straight back to the caller, as does
+	// a 429 whose body cannot be read to tell which kind it is.
 	for attempt := 0; resp.StatusCode == http.StatusTooManyRequests && attempt < 5; attempt++ {
-		if isScopedRateLimit(resp) {
+		if !retryableRateLimit(resp) {
 			break
 		}
 		resp.Body.Close()
@@ -164,20 +165,33 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 	return resp, nil
 }
 
-// isScopedRateLimit reports whether a 429 carries a `scope`, which the API sets
-// on its per-action budgets and never on the request-rate limit. It reads the
-// body and puts it back, so the caller can still parse the refusal.
-func isScopedRateLimit(resp *http.Response) bool {
-	raw, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(raw))
-	if err != nil {
+// maxRateLimitBody bounds how much of a 429's body is read to classify it. The
+// API's refusals are a few hundred bytes; anything past this is not one of them.
+const maxRateLimitBody = 64 << 10
+
+// retryableRateLimit reports whether a 429 is the request-rate limit, the one
+// worth waiting out. It is not when the body names a `scope` (the API sets one on
+// its per-action budgets and never on the request-rate limit), and it is not when
+// the body cannot be read whole within maxRateLimitBody: a truncated or oversized
+// answer may be a budget refusal whose Retry-After is most of a day. A body that
+// reads fine but is not JSON (a proxy's page) is retried, as before. What was read
+// is put back in front of the rest, so the caller can still parse the refusal.
+func retryableRateLimit(resp *http.Response) bool {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRateLimitBody+1))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(raw), resp.Body), resp.Body}
+	if err != nil || len(raw) > maxRateLimitBody {
 		return false
 	}
 	var body struct {
 		Scope string `json:"scope"`
 	}
-	return json.Unmarshal(raw, &body) == nil && body.Scope != ""
+	if json.Unmarshal(raw, &body) != nil {
+		return true
+	}
+	return body.Scope == ""
 }
 
 // dryRunHeaderValue is the token sent for X-Dry-Run. The server parses the

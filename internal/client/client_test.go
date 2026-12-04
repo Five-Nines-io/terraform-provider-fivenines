@@ -2337,6 +2337,64 @@ func TestClient_RateLimit_ScopedBudgetIsNotRetried(t *testing.T) {
 	}
 }
 
+// A 429 whose body cannot be read whole may be a budget refusal with a
+// Retry-After of most of a day, so it is handed back rather than slept out:
+// a body cut short by the connection, and one past the classification bound.
+// A body that reads fine but is not JSON (a proxy's page) is still retried.
+func TestClient_RateLimit_UnreadableBodyIsNotRetried(t *testing.T) {
+	for name, write := range map[string]func(w http.ResponseWriter){
+		"truncated": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Length", "4096")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"error":"Too many invitations","scope":"invitation_se`)
+		},
+		"oversized": func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"error":"`+strings.Repeat("x", maxRateLimitBody)+`"}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var attempts int32
+			_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&attempts, 1)
+				w.Header().Set("Retry-After", "3600")
+				write(w)
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := c.CreateOrganizationInvitation(ctx, CreateOrganizationInvitationInput{Email: "newhire@acme.com"})
+			if err == nil || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected the 429 to fail at once, got %v", err)
+			}
+			if n := atomic.LoadInt32(&attempts); n != 1 {
+				t.Errorf("expected 1 attempt, got %d", n)
+			}
+		})
+	}
+}
+
+func TestClient_RateLimit_NonJSONBodyIsRetried(t *testing.T) {
+	var attempts int32
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&attempts, 1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, "<html><body>429 Too Many Requests</body></html>")
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{"probe_regions": []map[string]interface{}{}})
+	})
+
+	if _, err := c.ListProbeRegions(context.Background()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if n := atomic.LoadInt32(&attempts); n != 2 {
+		t.Errorf("expected 2 attempts (1 retry), got %d", n)
+	}
+}
+
 // --- ETag 412 Precondition Failed ---
 
 func TestClient_IsPreconditionFailed(t *testing.T) {

@@ -81,7 +81,8 @@ type kind struct {
 
 // kinds is every resource type the acceptance suite creates, in deletion order:
 // what references something comes before what it references (a page lists
-// monitors, a task and a device point at a host, a host sits in a group).
+// monitors, a task and a device point at a host, a host sits in a service or a
+// group).
 // fivenines_mqtt_topic_monitor is absent on purpose: a topic monitor exists only
 // under its broker and the server destroys it with the broker.
 //
@@ -221,6 +222,22 @@ var kinds = []kind{
 		delete: func(ctx context.Context, c *client.Client, id string) error {
 			_, err := c.DeleteInstance(ctx, id)
 			return err
+		},
+	},
+	// A host group is a service now, so this sweep also removes the suite's
+	// host groups; the host group kind below then finds nothing left of them.
+	{
+		resourceType: "fivenines_service",
+		list: func(ctx context.Context, c *client.Client) ([]Item, error) {
+			services, err := c.ListServices(ctx, nil)
+			items := make([]Item, 0, len(services))
+			for _, s := range services {
+				items = append(items, Item{ID: s.ID, Name: s.Name, CreatedAt: s.CreatedAt})
+			}
+			return items, err
+		},
+		delete: func(ctx context.Context, c *client.Client, id string) error {
+			return c.DeleteService(ctx, id)
 		},
 	},
 	{

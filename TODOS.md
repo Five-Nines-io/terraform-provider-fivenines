@@ -197,19 +197,25 @@
   (`internal/resources/validators.go`), built on `railsBlank`, the package's one
   blank check, and its diagnostic names the attribute, never the value. The
   `mongodb_*` settings use the same validator. The library validators still on
-  Sensitive attributes are `LengthAtLeast` / `LengthAtMost`, which report a
-  length, not the value
+  Sensitive attributes print no value: `LengthAtLeast` / `LengthAtMost` report a
+  length, and `custom_headers`' `KeysAre(RegexMatches(...))` echoes a header
+  NAME, which is not the secret (the value is)
+- Not part of this entry, and still open: `fivenines_mqtt_broker`'s `username` /
+  `password` refuse only `""` (`LengthAtLeast(1)`), while the server's
+  `broker_params` drops any `blank?` credential, so one of only whitespace
+  (Unicode spaces included) passes the plan and is discarded.
+  `notBlankValidator` is the fix
 - `stringvalidator.RegexMatches` (and every library string validator) formats its
   diagnostic through `validatordiag`, which appends `, got: <value>`. Terraform
   does NOT redact a Sensitive attribute inside a provider diagnostic, so any
   Sensitive attribute guarded by one can print a credential to stdout and CI logs
 - #9 fixed the one live instance (`custom_headers`) with `NoControlCharacters`,
   which reports the offending character class and position and never the value
-- Residual: `instanceSecret()` in `internal/resources/instance_resource.go` builds
-  all ten Sensitive write-only instance credentials with `RegexMatches`. Not
-  exploitable today — the pattern only rejects whitespace-only input, so the
-  echoed value can never be a real secret — but tightening that pattern to a
-  format check re-creates the original bug
+- Residual (until #82): `instanceSecret()` in `internal/resources/instance_resource.go`
+  built all the Sensitive write-only instance credentials with `RegexMatches`. Not
+  exploitable, since the pattern only rejected whitespace-only input, so the
+  echoed value could never be a real secret, but tightening that pattern to a
+  format check would have re-created the original bug
 - Fix: a value-free `NotBlank()` in the `NoControlCharacters` style, applied to
   every Sensitive attribute in the provider
 - The class is wider than Sensitive attributes: #66 fixed a diagnostic on the

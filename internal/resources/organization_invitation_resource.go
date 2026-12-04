@@ -352,9 +352,9 @@ func (r *organizationInvitationResource) Update(ctx context.Context, req resourc
 	if state.Status.ValueString() == statusAccepted {
 		resp.Diagnostics.AddError(
 			"Invitation has already been accepted",
-			fmt.Sprintf("%s accepted this invitation and is now a member, so their role can no longer be changed "+
-				"through it.\n\nManage the role with a fivenines_organization_member resource instead, and remove "+
-				"this invitation from the configuration (destroying it is a no-op).", state.Email.ValueString()),
+			fmt.Sprintf("%s accepted this invitation and is now a member, so it can no longer be re-sent with a "+
+				"new role or link lifetime.\n\nManage the role with a fivenines_organization_member resource instead, "+
+				"and remove this invitation from the configuration (destroying it is a no-op).", state.Email.ValueString()),
 		)
 		return
 	}

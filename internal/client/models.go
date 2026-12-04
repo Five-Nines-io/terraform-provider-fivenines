@@ -97,6 +97,19 @@ type Instance struct {
 	MySQLUser          *string `json:"mysql_user"`
 	MySQLDatabase      *string `json:"mysql_database"`
 	MySQLSocket        *string `json:"mysql_socket"`
+	// MongoDB. The server stores these in a side table and normalizes a write:
+	// a blank host reads back as 127.0.0.1 and a blank auth source as admin,
+	// while a blank username, auth mechanism or TLS file reads back as null.
+	MongoDBEnabled                     *bool   `json:"mongodb_enabled"`
+	MongoDBHost                        *string `json:"mongodb_host"`
+	MongoDBPort                        *int64  `json:"mongodb_port"`
+	MongoDBUsername                    *string `json:"mongodb_username"`
+	MongoDBAuthSource                  *string `json:"mongodb_auth_source"`
+	MongoDBAuthMechanism               *string `json:"mongodb_auth_mechanism"`
+	MongoDBTLS                         *bool   `json:"mongodb_tls"`
+	MongoDBTLSCAFile                   *string `json:"mongodb_tls_ca_file"`
+	MongoDBTLSCertificateKeyFile       *string `json:"mongodb_tls_certificate_key_file"`
+	MongoDBTLSAllowInvalidCertificates *bool   `json:"mongodb_tls_allow_invalid_certificates"`
 
 	// Web / application servers
 	NginxEnabled        *bool   `json:"nginx_enabled"`
@@ -136,6 +149,7 @@ type Instance struct {
 	// VPN / host-level collectors
 	WireguardEnabled *bool   `json:"wireguard_enabled"`
 	TailscaleEnabled *bool   `json:"tailscale_enabled"`
+	OpenVPNEnabled   *bool   `json:"openvpn_enabled"`
 	SystemdEnabled   *bool   `json:"systemd_enabled"`
 	Fail2banEnabled  *bool   `json:"fail2ban_enabled"`
 	NvidiaGPUEnabled *bool   `json:"nvidia_gpu_enabled"`
@@ -148,6 +162,7 @@ type Instance struct {
 	RedisPasswordSet         bool `json:"redis_password_set"`
 	PostgreSQLPasswordSet    bool `json:"postgresql_password_set"`
 	MySQLPasswordSet         bool `json:"mysql_password_set"`
+	MongoDBPasswordSet       bool `json:"mongodb_password_set"`
 	RabbitMQPasswordSet      bool `json:"rabbitmq_password_set"`
 	HAProxyPasswordSet       bool `json:"haproxy_password_set"`
 	ProxmoxTokenSecretSet    bool `json:"proxmox_token_secret_set"`
@@ -170,7 +185,7 @@ type Instance struct {
 // deprecated_parameter. Membership is written through service_ids; the legacy
 // group id is read-only, on Instance.
 //
-// The ten secret fields are write-only: the API never returns them and treats
+// The eleven secret fields are write-only: the API never returns them and treats
 // a blank value as "keep the stored secret", so the provider never sends ""
 // — a nil omits the key entirely and a non-empty value rotates the secret.
 type InstanceSettingsInput struct {
@@ -217,6 +232,20 @@ type InstanceSettingsInput struct {
 	MySQLPassword      *string `json:"mysql_password,omitempty"`
 	MySQLDatabase      *string `json:"mysql_database,omitempty"`
 	MySQLSocket        *string `json:"mysql_socket,omitempty"`
+	// A pointer to "" is sent (omitempty only drops a nil pointer): that is
+	// how a configured "" clears the username, the auth mechanism or a TLS
+	// file, which the server then stores as null.
+	MongoDBEnabled                     *bool   `json:"mongodb_enabled,omitempty"`
+	MongoDBHost                        *string `json:"mongodb_host,omitempty"`
+	MongoDBPort                        *int64  `json:"mongodb_port,omitempty"`
+	MongoDBUsername                    *string `json:"mongodb_username,omitempty"`
+	MongoDBPassword                    *string `json:"mongodb_password,omitempty"`
+	MongoDBAuthSource                  *string `json:"mongodb_auth_source,omitempty"`
+	MongoDBAuthMechanism               *string `json:"mongodb_auth_mechanism,omitempty"`
+	MongoDBTLS                         *bool   `json:"mongodb_tls,omitempty"`
+	MongoDBTLSCAFile                   *string `json:"mongodb_tls_ca_file,omitempty"`
+	MongoDBTLSCertificateKeyFile       *string `json:"mongodb_tls_certificate_key_file,omitempty"`
+	MongoDBTLSAllowInvalidCertificates *bool   `json:"mongodb_tls_allow_invalid_certificates,omitempty"`
 
 	// Web / application servers
 	NginxEnabled        *bool   `json:"nginx_enabled,omitempty"`
@@ -262,6 +291,7 @@ type InstanceSettingsInput struct {
 	// VPN / host-level collectors
 	WireguardEnabled *bool   `json:"wireguard_enabled,omitempty"`
 	TailscaleEnabled *bool   `json:"tailscale_enabled,omitempty"`
+	OpenVPNEnabled   *bool   `json:"openvpn_enabled,omitempty"`
 	SystemdEnabled   *bool   `json:"systemd_enabled,omitempty"`
 	Fail2banEnabled  *bool   `json:"fail2ban_enabled,omitempty"`
 	NvidiaGPUEnabled *bool   `json:"nvidia_gpu_enabled,omitempty"`
@@ -271,14 +301,14 @@ type InstanceSettingsInput struct {
 }
 
 // InstanceSecretKeys is the provider-side mirror of the server's
-// Host::BLANK_MEANS_KEEP_SECRET_PARAM_KEYS: the ten write-only credentials on
+// Host::BLANK_MEANS_KEEP_SECRET_PARAM_KEYS: the eleven write-only credentials on
 // InstanceSettingsInput. The API never returns any of them — only a paired
 // `<key>_set` boolean — and reads a blank as "keep the stored secret". Every
-// test that needs the secret list derives it from here, so an eleventh
+// test that needs the secret list derives it from here, so a twelfth
 // credential is added in exactly one place.
 var InstanceSecretKeys = []string{
 	"proxmox_token_secret", "redis_password", "postgresql_password",
-	"mysql_password", "haproxy_password", "rabbitmq_password",
+	"mysql_password", "mongodb_password", "haproxy_password", "rabbitmq_password",
 	"tsdb_auth_header_value", "tsdb_basic_auth_password",
 	"vllm_auth_header_value", "sglang_auth_header_value",
 }

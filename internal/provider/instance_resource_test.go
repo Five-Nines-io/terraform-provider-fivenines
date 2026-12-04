@@ -42,17 +42,33 @@ resource "fivenines_instance" "test" {
   redis_enabled  = true
   redis_port     = 6390
   redis_password = "s3cret"
+
+  mongodb_enabled        = true
+  mongodb_host           = "/var/run/mongodb/mongod.sock"
+  mongodb_port           = 27018
+  mongodb_username       = "tf-acc"
+  mongodb_password       = "s3cret"
+  mongodb_auth_mechanism = "SCRAM-SHA-256"
+  mongodb_tls            = true
+  mongodb_tls_ca_file    = "/etc/ssl/mongodb-ca.pem"
+  openvpn_enabled        = true
 }
 `, name)
 
-	// The credential is gone; docker_enabled is no longer managed. On the
-	// wire: redis_enabled flips, and the rest is simply omitted.
+	// The credentials are gone; docker_enabled and the MongoDB address are no
+	// longer managed. On the wire: redis_enabled and mongodb_enabled flip, the
+	// MongoDB username and mechanism are cleared with "" (the server stores
+	// null), and the rest is simply omitted.
 	trimmed := fmt.Sprintf(providerConfig+`
 resource "fivenines_instance" "test" {
   display_name  = %[1]q
   description   = "managed by terraform"
   cluster_name  = "tf-acc"
   redis_enabled = false
+
+  mongodb_enabled        = false
+  mongodb_username       = ""
+  mongodb_auth_mechanism = ""
 }
 `, name)
 
@@ -70,6 +86,16 @@ resource "fivenines_instance" "test" {
 					resource.TestCheckResourceAttr("fivenines_instance.test", "redis_port", "6390"),
 					resource.TestCheckResourceAttr("fivenines_instance.test", "redis_password_set", "true"),
 					resource.TestCheckResourceAttr("fivenines_instance.test", "mysql_password_set", "false"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_enabled", "true"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_host", "/var/run/mongodb/mongod.sock"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_port", "27018"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_username", "tf-acc"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_auth_source", "admin"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_auth_mechanism", "SCRAM-SHA-256"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_tls", "true"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_tls_ca_file", "/etc/ssl/mongodb-ca.pem"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_password_set", "true"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "openvpn_enabled", "true"),
 				),
 			},
 			{Config: full, PlanOnly: true},
@@ -77,8 +103,8 @@ resource "fivenines_instance" "test" {
 				ResourceName:      "fivenines_instance.test",
 				ImportState:       true,
 				ImportStateVerify: true,
-				// Write-only: an import cannot know the credential.
-				ImportStateVerifyIgnore: []string{"redis_password"},
+				// Write-only: an import cannot know the credentials.
+				ImportStateVerifyIgnore: []string{"redis_password", "mongodb_password"},
 			},
 			{
 				Config: trimmed,
@@ -90,6 +116,13 @@ resource "fivenines_instance" "test" {
 					resource.TestCheckNoResourceAttr("fivenines_instance.test", "redis_password"),
 					resource.TestCheckResourceAttr("fivenines_instance.test", "redis_password_set", "true"),
 					resource.TestCheckResourceAttr("fivenines_instance.test", "docker_enabled", "true"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_enabled", "false"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_username", ""),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_auth_mechanism", ""),
+					resource.TestCheckNoResourceAttr("fivenines_instance.test", "mongodb_password"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_password_set", "true"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_host", "/var/run/mongodb/mongod.sock"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "openvpn_enabled", "true"),
 				),
 			},
 			{Config: trimmed, PlanOnly: true},
@@ -132,6 +165,56 @@ func TestAccInstance_lifecycle(t *testing.T) {
 					resource.TestCheckResourceAttr("fivenines_instance.test", "maintenance_mode", "true"),
 				),
 			},
+		},
+	})
+}
+
+// The #68 data sources against the live API, over what a fresh instance and
+// the empty CI organisation hold: the OpenVPN inventories of an instance with
+// the toggle on (no agent, so no rows, and the collector block says the
+// operator asked for it), and the organisation's MongoDB deployments. The
+// PlanOnly step proves a data source reads the same way twice.
+func TestAccInstance_mongodbAndOpenvpnDataSources(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-instance")
+
+	config := fmt.Sprintf(providerConfig+`
+resource "fivenines_instance" "test" {
+  display_name    = %[1]q
+  openvpn_enabled = true
+}
+
+data "fivenines_openvpn_instances" "test" {
+  instance_id = fivenines_instance.test.id
+  reachable   = false
+}
+
+data "fivenines_openvpn_clients" "test" {
+  instance_id = fivenines_instance.test.id
+  connected   = true
+}
+
+data "fivenines_mongodb_deployments" "test" {
+  kind  = "replica_set"
+  stale = false
+}
+`, name)
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckInstanceDestroyed(),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("data.fivenines_openvpn_instances.test", "openvpn_instances.#", "0"),
+					resource.TestCheckResourceAttr("data.fivenines_openvpn_instances.test", "collector.enabled", "true"),
+					resource.TestCheckResourceAttr("data.fivenines_openvpn_clients.test", "openvpn_clients.#", "0"),
+					resource.TestCheckResourceAttr("data.fivenines_openvpn_clients.test", "connected", "true"),
+					resource.TestCheckResourceAttrSet("data.fivenines_mongodb_deployments.test", "mongodb_deployments.#"),
+				),
+			},
+			{Config: config, PlanOnly: true},
 		},
 	})
 }

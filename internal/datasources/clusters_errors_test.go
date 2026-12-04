@@ -40,6 +40,21 @@ func TestClusterDataSources_Read_ErrorsAreDiagnostics(t *testing.T) {
 			config:      map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "missing")},
 			wantSummary: "Error reading Proxmox cluster",
 		},
+		// Value: protects=a failed MongoDB deployments read is an error with null state;
+		// fails_when=Read swallows the API error and sets an empty or partial list;
+		// why_new=the #68 plan tests only drive successful reads; seam=none;
+		// no_claim=httptest stands in for the API; the 500 body shape is not the contract.
+		{
+			name:        "the mongodb deployment index",
+			build:       func(c *client.Client) datasource.DataSource { return &mongodbDeploymentsDataSource{client: c} },
+			wantSummary: "Error listing MongoDB deployments",
+		},
+		{
+			name:        "a single mongodb deployment",
+			build:       func(c *client.Client) datasource.DataSource { return &mongodbDeploymentDataSource{client: c} },
+			config:      map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "missing")},
+			wantSummary: "Error reading MongoDB deployment",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -83,30 +98,44 @@ func TestStatusPageSubscribersDataSource_Read_NonForbiddenError(t *testing.T) {
 	}
 }
 
-// The Proxmox index has the same empty-list contract the Ceph one is tested for:
-// zero matches is [], never null.
+// The Proxmox and MongoDB indexes have the same empty-list contract the Ceph one
+// is tested for: zero matches is [], never null.
 func TestProxmoxClustersDataSource_Read_EmptyIsAnEmptyList(t *testing.T) {
-	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"proxmox_clusters": []interface{}{},
-			"meta":             map[string]int{"current_page": 1, "total_pages": 1, "total_count": 0, "per_page": 100},
+	for _, tt := range []struct {
+		key   string
+		build func(c *client.Client) datasource.DataSource
+	}{
+		{"proxmox_clusters", func(c *client.Client) datasource.DataSource { return &proxmoxClustersDataSource{client: c} }},
+		// Value: protects=a MongoDB deployments filter matching nothing reads [], not null;
+		// fails_when=Read leaves the list nil when the API returns no rows;
+		// why_new=the #68 plan tests always return rows; seam=none;
+		// no_claim=httptest stands in for the API; a for expression over it is not run.
+		{"mongodb_deployments", func(c *client.Client) datasource.DataSource { return &mongodbDeploymentsDataSource{client: c} }},
+	} {
+		t.Run(tt.key, func(t *testing.T) {
+			_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(map[string]interface{}{
+					tt.key: []interface{}{},
+					"meta": map[string]int{"current_page": 1, "total_pages": 1, "total_count": 0, "per_page": 100},
+				})
+			})
+
+			state, resp := readDataSource(t, tt.build(c), nil)
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
+			}
+
+			var rows types.List
+			if diags := state.GetAttribute(context.Background(), path.Root(tt.key), &rows); diags.HasError() {
+				t.Fatalf("unexpected state diagnostics: %v", diags.Errors())
+			}
+			if rows.IsNull() {
+				t.Error("expected an empty list, got null")
+			}
+			if len(rows.Elements()) != 0 {
+				t.Errorf("expected no rows, got %d", len(rows.Elements()))
+			}
 		})
-	})
-
-	state, resp := readDataSource(t, &proxmoxClustersDataSource{client: c}, nil)
-	if resp.Diagnostics.HasError() {
-		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
-	}
-
-	var clusters types.List
-	if diags := state.GetAttribute(context.Background(), path.Root("proxmox_clusters"), &clusters); diags.HasError() {
-		t.Fatalf("unexpected state diagnostics: %v", diags.Errors())
-	}
-	if clusters.IsNull() {
-		t.Error("expected an empty list, got null")
-	}
-	if len(clusters.Elements()) != 0 {
-		t.Errorf("expected no clusters, got %d", len(clusters.Elements()))
 	}
 }
 
@@ -120,6 +149,8 @@ func TestClusterDataSources_Read_MissingReportersAreAnEmptyList(t *testing.T) {
 		body   map[string]interface{}
 		build  func(c *client.Client) datasource.DataSource
 		config map[string]tftypes.Value
+		// alsoEmpty names further nested lists the show route omits.
+		alsoEmpty []string
 	}{
 		{
 			name: "ceph",
@@ -143,6 +174,22 @@ func TestClusterDataSources_Read_MissingReportersAreAnEmptyList(t *testing.T) {
 			build:  func(c *client.Client) datasource.DataSource { return &proxmoxClusterDataSource{client: c} },
 			config: map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "cluster-uuid")},
 		},
+		// Value: protects=a stale standalone MongoDB deployment reads members and reporters as [];
+		// fails_when=Read appends to a nil slice, so an omitted key plans as a null list;
+		// why_new=the #68 plan tests always send both arrays; seam=none;
+		// no_claim=httptest stands in for the show route; for_each is not run.
+		{
+			name: "mongodb",
+			key:  "mongodb_deployment",
+			body: map[string]interface{}{
+				"id": "dep-uuid", "name": "Standalone (web-1)", "kind": "standalone",
+				"status": "stale", "has_primary": nil, "stale": true,
+				"reporter_count": 0, "fresh_reporter_count": 0,
+			},
+			build:     func(c *client.Client) datasource.DataSource { return &mongodbDeploymentDataSource{client: c} },
+			config:    map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, "dep-uuid")},
+			alsoEmpty: []string{"members"},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -154,15 +201,17 @@ func TestClusterDataSources_Read_MissingReportersAreAnEmptyList(t *testing.T) {
 				t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
 			}
 
-			var reporters types.List
-			if diags := state.GetAttribute(context.Background(), path.Root("reporters"), &reporters); diags.HasError() {
-				t.Fatalf("unexpected state diagnostics: %v", diags.Errors())
-			}
-			if reporters.IsNull() {
-				t.Fatal("expected an empty reporters list, got null")
-			}
-			if len(reporters.Elements()) != 0 {
-				t.Errorf("expected no reporters, got %d", len(reporters.Elements()))
+			for _, name := range append([]string{"reporters"}, tt.alsoEmpty...) {
+				var list types.List
+				if diags := state.GetAttribute(context.Background(), path.Root(name), &list); diags.HasError() {
+					t.Fatalf("unexpected state diagnostics: %v", diags.Errors())
+				}
+				if list.IsNull() {
+					t.Fatalf("expected an empty %s list, got null", name)
+				}
+				if len(list.Elements()) != 0 {
+					t.Errorf("expected no %s, got %d", name, len(list.Elements()))
+				}
 			}
 
 			// A cluster nobody reports still publishes its "we are not

@@ -16,7 +16,7 @@ import (
 // Instance plan tests: real Terraform against a fake API, like the MQTT ones.
 // The instance resource has two hazards the unit tests cannot see:
 //
-//   - Ten write-only credentials that the API never returns, each paired with
+//   - Eleven write-only credentials that the API never returns, each paired with
 //     a Computed `<name>_set` boolean. Get the pairing wrong and the failure
 //     is "inconsistent result after apply", which only plan validation hits.
 //   - Sixty-odd Optional+Computed settings with server-owned defaults. On
@@ -54,7 +54,13 @@ func freshInstanceBody() map[string]interface{} {
 		"postgresql_user": "postgres", "postgresql_database": "postgres",
 		"mysql_enabled": false, "mysql_host": "localhost", "mysql_port": 3306,
 		"mysql_user": "root", "mysql_database": nil, "mysql_socket": nil,
-		"nginx_enabled": false, "nginx_status_page_url": nil,
+		// HostMongodbSetting's column defaults, which a host that never had
+		// MongoDB monitoring reads.
+		"mongodb_enabled": false, "mongodb_host": "127.0.0.1", "mongodb_port": 27017,
+		"mongodb_username": nil, "mongodb_auth_source": "admin", "mongodb_auth_mechanism": nil,
+		"mongodb_tls": false, "mongodb_tls_ca_file": nil, "mongodb_tls_certificate_key_file": nil,
+		"mongodb_tls_allow_invalid_certificates": false,
+		"nginx_enabled":                          false, "nginx_status_page_url": nil,
 		"apache_enabled": false, "apache_status_page_url": nil,
 		"caddy_enabled": false, "caddy_admin_api_url": "http://localhost:2019",
 		"php_fpm_enabled": false, "php_fpm_status_page_url": nil,
@@ -68,12 +74,12 @@ func freshInstanceBody() map[string]interface{} {
 		"vllm_auth_header_name": nil, "vllm_verify_ssl": true,
 		"sglang_enabled": false, "sglang_metrics_url": "http://127.0.0.1:30000/metrics",
 		"sglang_auth_header_name": nil, "sglang_verify_ssl": true,
-		"wireguard_enabled": false, "tailscale_enabled": false, "systemd_enabled": false,
+		"wireguard_enabled": false, "tailscale_enabled": false, "openvpn_enabled": false, "systemd_enabled": false,
 		"fail2ban_enabled": false, "nvidia_gpu_enabled": false, "ipv6_enabled": nil,
 		"logs_enabled": false, "logs_units_csv": nil,
 
 		"redis_password_set": false, "postgresql_password_set": false,
-		"mysql_password_set": false, "rabbitmq_password_set": false,
+		"mysql_password_set": false, "mongodb_password_set": false, "rabbitmq_password_set": false,
 		"haproxy_password_set": false, "proxmox_token_secret_set": false,
 		"tsdb_auth_header_value_set": false, "tsdb_basic_auth_password_set": false,
 		"vllm_auth_header_value_set": false, "sglang_auth_header_value_set": false,
@@ -237,6 +243,13 @@ resource "fivenines_instance" "test" {
 					resource.TestCheckNoResourceAttr("fivenines_instance.test", "ipv6_enabled"),
 					resource.TestCheckResourceAttr("fivenines_instance.test", "redis_password_set", "false"),
 					resource.TestCheckNoResourceAttr("fivenines_instance.test", "redis_password"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_host", "127.0.0.1"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_port", "27017"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_auth_source", "admin"),
+					resource.TestCheckNoResourceAttr("fivenines_instance.test", "mongodb_username"),
+					resource.TestCheckNoResourceAttr("fivenines_instance.test", "mongodb_auth_mechanism"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "mongodb_password_set", "false"),
+					resource.TestCheckResourceAttr("fivenines_instance.test", "openvpn_enabled", "false"),
 				),
 			},
 			{Config: cfg, PlanOnly: true},

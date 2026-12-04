@@ -13,7 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
-// fieldValue and nullValue were written for the twenty per-instance collectors
+// fieldValue and nullValue were written for the per-instance collectors
 // and are now the row mapper for the four Proxmox data sources too. Their type
 // guards are the only thing between a server that changes a column's type and a
 // silently wrong value in state, and every one of them was unreachable from the

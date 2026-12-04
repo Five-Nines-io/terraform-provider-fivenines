@@ -19,8 +19,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 )
 
-// The twenty per-instance collector inventories share one shape: a row list, a
-// pagination envelope and a `collector` block. Rather than twenty near-identical
+// The twenty-two per-instance collector inventories share one shape: a row list, a
+// pagination envelope and a `collector` block. Rather than twenty-two near-identical
 // files, they are declared as a table in inventory_collectors.go and served by
 // the generic data source below.
 
@@ -329,7 +329,7 @@ func nullValue(f inventoryField) attr.Value {
 	}
 }
 
-// --- The collector block, identical on all twenty data sources ---
+// --- The collector block, identical on every one of these data sources ---
 
 func collectorAttributes() map[string]schema.Attribute {
 	return map[string]schema.Attribute{

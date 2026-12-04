@@ -91,6 +91,8 @@ off" (which deletes the rows) from "this agent is too old to report them".
 | `fivenines_haproxy_backends` | Per-backend status and member tallies |
 | `fivenines_haproxy_servers` | Per-member status and health-check verdicts |
 | `fivenines_wireguard_peers` | Per-peer tunnel state and handshake age |
+| `fivenines_openvpn_instances` | OpenVPN 2.x daemons, keyed by management socket, and whether the agent can read them |
+| `fivenines_openvpn_clients` | OpenVPN clients, connected and dropped (rows persist after a disconnect) |
 | `fivenines_qemu_vms` | libvirt domains, including vanished tombstones |
 | `fivenines_proxmox_guests` | Cluster guests and their current node |
 | `fivenines_proxmox_nodes` | Cluster nodes the cluster can no longer see |
@@ -118,7 +120,7 @@ checked, a null `vulnerability_count` means never scanned, a null
 QEMU tombstones, stale Proxmox rows, loopback sockets — are returned and
 flagged rather than filtered out.
 
-### Ceph and Proxmox cluster inventory
+### Ceph, Proxmox and MongoDB cluster inventory
 
 Clusters are organization-owned, not host-owned: one cluster has one set of
 nodes, guests and storages however many hosts report it, because only the
@@ -135,6 +137,8 @@ reach a cluster *through a host you already know*; these enumerate the fleet.
 | `fivenines_proxmox_cluster_guests` | One cluster's VMs and containers |
 | `fivenines_proxmox_cluster_storages` | One cluster's storages, keyed per node |
 | `fivenines_organization_proxmox_guests` | Every guest in the fleet, across every cluster |
+| `fivenines_mongodb_deployments` | MongoDB replica sets and standalone mongods, with the derived status |
+| `fivenines_mongodb_deployment` | One deployment by id, with its members and the per-instance reporters |
 
 **The verdict always travels with its provenance, and you need all of it.**
 Both `health` and `quorate` are recomputed at read from the *fresh* reporters —
@@ -466,7 +470,7 @@ What ends up there:
 | `fivenines_task.ping_key` / `ping_url` | Server-generated; the API returns the key on every read, and `ping_url` embeds it. This is what you feed to the job that pings the task, so it has to be readable as an output. |
 | `data.fivenines_tasks.<name>.tasks[*].ping_key` / `ping_url` | The same secret, for every task the filters matched — including tasks this configuration does not manage. Narrow the filters if you only need one. |
 | `fivenines_network_device.snmp_community`, `snmp_auth_password`, `snmp_priv_password` | Write-only — never returned by the API, so state holds the value you configured. |
-| `fivenines_instance.redis_password`, `postgresql_password`, `mysql_password`, `rabbitmq_password`, `haproxy_password`, `proxmox_token_secret`, `tsdb_auth_header_value`, `tsdb_basic_auth_password`, `vllm_auth_header_value`, `sglang_auth_header_value` | Write-only — the API never returns a collector credential, so state holds the value you configured. The paired `_set` booleans report whether the server holds one. |
+| `fivenines_instance.redis_password`, `postgresql_password`, `mysql_password`, `mongodb_password`, `rabbitmq_password`, `haproxy_password`, `proxmox_token_secret`, `tsdb_auth_header_value`, `tsdb_basic_auth_password`, `vllm_auth_header_value`, `sglang_auth_header_value` | Write-only: the API never returns a collector credential, so state holds the value you configured. The paired `_set` booleans report whether the server holds one. |
 | `fivenines_integration.url`, `secret`, `routing_key`, `user_key`, `app_token` | Write-only — the API never serializes an integration's metadata, so state holds the value you configured. |
 | `fivenines_integration.webhook_signing_secret`, `webhook_verification_token` | Returned once, by the create call, and never readable again. State is the **only** copy: lose it and the signing key has to be rotated by replacing the channel. |
 | `fivenines_api_token.token` | Returned once, by the create call. The server keeps only a SHA-256 digest, so state is the **only** copy — and unlike the rows above, it is a key to the API itself. Anyone who can read the state file can act as that token, up to its scopes. An imported token has no value here at all. |
@@ -662,9 +666,9 @@ SNMP secrets on `fivenines_network_device`, they are write-only and preserve on
 omission — setting one rotates it, dropping it from the configuration leaves the
 stored value alone. Clear a credential in the dashboard.
 
-An instance imports its whole monitoring configuration, but not its ten collector
+An instance imports its whole monitoring configuration, but not its eleven collector
 credentials: `redis_password`, `postgresql_password`, `mysql_password`,
-`rabbitmq_password`, `haproxy_password`, `proxmox_token_secret`,
+`mongodb_password`, `rabbitmq_password`, `haproxy_password`, `proxmox_token_secret`,
 `tsdb_auth_header_value`, `tsdb_basic_auth_password`, `vllm_auth_header_value` and
 `sglang_auth_header_value` are write-only on exactly those terms, each paired with a
 `<name>_set` boolean reporting whether the server holds one. Collector settings you

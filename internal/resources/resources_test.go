@@ -184,7 +184,7 @@ func TestInstanceSettingsFromPlan_OmitsWhatItDoesNotManage(t *testing.T) {
 	}
 }
 
-// instanceSecretAttrs is the canonical list of the ten write-only
+// instanceSecretAttrs is the canonical list of the eleven write-only
 // credentials; attribute names and wire names coincide for this resource.
 var instanceSecretAttrs = client.InstanceSecretKeys
 
@@ -301,7 +301,7 @@ func TestMapInstanceToState_EveryFieldLandsInItsOwnAttribute(t *testing.T) {
 	// survives the read exactly as written.
 	kept := seed()
 	mapInstanceToState(&client.Instance{
-		RedisPasswordSet: true, PostgreSQLPasswordSet: true, MySQLPasswordSet: true,
+		RedisPasswordSet: true, PostgreSQLPasswordSet: true, MySQLPasswordSet: true, MongoDBPasswordSet: true,
 		RabbitMQPasswordSet: true, HAProxyPasswordSet: true, ProxmoxTokenSecretSet: true,
 		TSDBAuthHeaderValueSet: true, TSDBBasicAuthPasswordSet: true,
 		VLLMAuthHeaderValueSet: true, SGLangAuthHeaderValueSet: true,
@@ -379,7 +379,7 @@ func TestMapInstanceToState_EveryFieldLandsInItsOwnAttribute(t *testing.T) {
 
 // --- instance schema ---
 
-// The ten credentials must be Sensitive, Optional-only and blank-rejecting,
+// The eleven credentials must be Sensitive, Optional-only and blank-rejecting,
 // each paired with a Computed-only `_set` presence boolean — and nothing else
 // in the schema may look like a credential without being registered as one,
 // or it ships un-Sensitive and un-guarded.

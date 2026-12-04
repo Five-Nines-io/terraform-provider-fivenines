@@ -281,8 +281,9 @@
   `Retry-After` — so a single unfiltered refresh of a large organisation can spend
   the rate budget the rest of the apply needs. Data sources re-read on every plan,
   so this is per-plan, not per-apply
-- `listAllPages` grew the `maxRows` parameter that makes this possible; the three
-  other callers (ceph clusters, proxmox clusters, status page subscribers) pass 0
+- `listAllPages` grew the `maxRows` parameter that makes this possible; the four
+  other callers (ceph clusters, proxmox clusters, mongodb deployments, status page
+  subscribers) pass 0
   and stay unbounded, as do `fivenines_uptime_monitors`, `fivenines_incidents`,
   `fivenines_integrations`, `fivenines_host_groups`, `fivenines_vulnerabilities`
   and the twenty collector inventories, which walk through `listRowPages`
@@ -343,7 +344,8 @@
 ### `q` is spelled two ways in the published schema
 - `query` in `fivenines_uptime_monitors`, `fivenines_host_groups`,
   `fivenines_services`, `fivenines_ceph_clusters`, `fivenines_proxmox_clusters`,
-  `fivenines_status_page_subscribers` and `fivenines_tasks`; bare `q` in
+  `fivenines_mongodb_deployments`, `fivenines_status_page_subscribers` and
+  `fivenines_tasks`; bare `q` in
   `fivenines_incidents`, `fivenines_integrations`,
   `fivenines_organization_docker_images` and `fivenines_vulnerabilities`
 - Both spellings are published contract now, so neither side can simply be renamed.

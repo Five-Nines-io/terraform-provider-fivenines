@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
@@ -317,7 +318,10 @@ func validateName(name types.String, resp *resource.ValidateConfigResponse) {
 	}
 	value := name.ValueString()
 	switch stripped := strings.Trim(value, rubyStripCutset); {
-	case stripped == "":
+	// Rails' blank? (behind `presence` and the presence validations) is wider
+	// than strip: a name of only Unicode spaces (NBSP, U+2028) is blank to the
+	// server, and a webhook's falls back to its URL.
+	case strings.TrimFunc(value, unicode.IsSpace) == "":
 		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name",
 			"The name is blank. Set a name, or remove the argument where the type allows it.")
 	case stripped != value:
@@ -368,7 +372,7 @@ func mattermostHookID(raw string) (string, bool) {
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if (scheme != "http" && scheme != "https") || u.Host == "" || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return "", false
 	}
 	m := mattermostHookPath.FindStringSubmatch(u.EscapedPath())

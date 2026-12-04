@@ -115,6 +115,18 @@ func TestIntegrationValidateConfig_Valid(t *testing.T) {
 			"name": str(strings.Repeat("é", 80)),
 			"url":  str(testMattermostURL),
 		},
+		// Value: protects=a name known only at apply (name = some_resource.attr) plans without a refusal; fails_when=validateName drops its IsUnknown guard and reads the unknown as "", refusing it as blank; why_new=every other row sets a known or null name; seam=none; no_claim=validateMattermost's own name-unknown guards (an unknown reads as "", which neither the length nor the hook-id check refuses).
+		"mattermost with a name known only at apply": {
+			"type": str("mattermost"),
+			"name": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+			"url":  str(testMattermostURL),
+		},
+		// Value: protects=a hook URL read with surrounding whitespace (url = file("hook") ending in a newline) plans, as the server strips it before validating; fails_when=mattermostHookID parses the raw value without the strip, and url.Parse refuses the control character or the leading space; why_new=the only padded-URL row trims nothing but a trailing slash; seam=none; no_claim=what the server stores.
+		"mattermost url with surrounding whitespace": {
+			"type": str("mattermost"),
+			"name": str("Ops"),
+			"url":  str(" " + testMattermostURL + "\n"),
+		},
 		"unknown type defers to apply": {
 			"type": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
 		},
@@ -259,15 +271,20 @@ func TestIntegrationValidateConfig_MattermostURLAndName(t *testing.T) {
 	cases := map[string]struct {
 		name, url, want string
 	}{
-		"the server's address":          {"Ops", "https://chat.example.com", notAHook},
-		"a slash command":               {"Ops", "https://chat.example.com/api/v4/commands/" + testMattermostHookID, notAHook},
-		"an id that is too short":       {"Ops", "https://chat.example.com/hooks/abc123", notAHook},
-		"an upper-case id":              {"Ops", "https://chat.example.com/hooks/ABCDEFGHIJ0123456789KLMNOP", notAHook},
-		"a query":                       {"Ops", testMattermostURL + "?channel=ops", notAHook},
-		"a fragment":                    {"Ops", testMattermostURL + "#ops", notAHook},
-		"credentials":                   {"Ops", "https://USER:PASSWORD@chat.example.com/hooks/" + testMattermostHookID, notAHook},
-		"not http":                      {"Ops", "ftp://chat.example.com/hooks/" + testMattermostHookID, notAHook},
-		"no scheme":                     {"Ops", "chat.example.com/hooks/" + testMattermostHookID, notAHook},
+		"the server's address":    {"Ops", "https://chat.example.com", notAHook},
+		"a slash command":         {"Ops", "https://chat.example.com/api/v4/commands/" + testMattermostHookID, notAHook},
+		"an id that is too short": {"Ops", "https://chat.example.com/hooks/abc123", notAHook},
+		"an upper-case id":        {"Ops", "https://chat.example.com/hooks/ABCDEFGHIJ0123456789KLMNOP", notAHook},
+		"a query":                 {"Ops", testMattermostURL + "?channel=ops", notAHook},
+		"a fragment":              {"Ops", testMattermostURL + "#ops", notAHook},
+		"credentials":             {"Ops", "https://USER:PASSWORD@chat.example.com/hooks/" + testMattermostHookID, notAHook},
+		"not http":                {"Ops", "ftp://chat.example.com/hooks/" + testMattermostHookID, notAHook},
+		"no scheme":               {"Ops", "chat.example.com/hooks/" + testMattermostHookID, notAHook},
+		// Value: protects=URLs the server refuses (no host; an empty query, which Ruby's URI reads as "" not nil; a percent-encoded id, which Ruby's raw path never matches; an unparseable escape) are refused at plan, not 422'd mid-apply or crashing the plan; fails_when=the u.Host or u.ForceQuery check is dropped, the path is matched decoded (u.Path) instead of EscapedPath, or url.Parse's error is ignored and the nil URL dereferenced; why_new=no row reaches those four branches, each of which the existing rows pass without; seam=none; no_claim=the server's SSRF guard on reachable hosts.
+		"no host":                       {"Ops", "https:///hooks/" + testMattermostHookID, notAHook},
+		"an empty query":                {"Ops", testMattermostURL + "?", notAHook},
+		"a percent-encoded hook id":     {"Ops", "https://chat.example.com/hooks/%61" + testMattermostHookID[1:], notAHook},
+		"an unparseable escape":         {"Ops", "https://chat.example.com/hooks/%zz", notAHook},
 		"a name holding the hook id":    {"ops " + testMattermostHookID, testMattermostURL, "hook id"},
 		"a name over 80 characters":     {strings.Repeat("x", 81), testMattermostURL, "at most 80 characters"},
 		"a blank name":                  {"   ", testMattermostURL, "The name is blank"},
@@ -301,6 +318,11 @@ func TestIntegrationValidateConfig_NameTheAPIWouldRewrite(t *testing.T) {
 	}{
 		"blank webhook name, which would fall back to the url": {
 			attrs: map[string]tftypes.Value{"type": str("webhook"), "url": str("https://example.com/h"), "name": str("")},
+			want:  "The name is blank",
+		},
+		// Value: protects=a name of only Unicode spaces is refused at plan; fails_when=the blank check uses Ruby's strip cutset, which keeps NBSP, so the webhook's name falls back to the url server-side (presence) and the apply fails as an inconsistent result; why_new=the other blank rows are ASCII; seam=none; no_claim=none beyond protects.
+		"webhook name of only no-break spaces, which Rails' blank? treats as empty": {
+			attrs: map[string]tftypes.Value{"type": str("webhook"), "url": str("https://example.com/h"), "name": str("\u00a0\u00a0")},
 			want:  "The name is blank",
 		},
 		"pagerduty name with a trailing newline": {

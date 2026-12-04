@@ -28,7 +28,9 @@ func tasksPlanHandler(gotQuery *url.Values) func(http.ResponseWriter, *http.Requ
 				"status": "paused", "monitoring_status": "paused",
 				"ping_key": "8f14e45f-ceea-467a-9f3a-0000000000a1",
 				"ping_url": "https://app.fivenines.io/ping/8f14e45f-ceea-467a-9f3a-0000000000a1",
+				"fail_url": "https://app.fivenines.io/ping/8f14e45f-ceea-467a-9f3a-0000000000a1/fail",
 				"host_id":  nil, "expected_ping_at": nil, "last_ping_at": nil,
+				"last_outcome": "unreported", "last_failure_at": nil, "last_failure_reason": nil,
 				"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
 			}},
 			"meta": map[string]int{"current_page": 1, "total_pages": 1, "total_count": 1, "per_page": 100},
@@ -74,6 +76,11 @@ output "paused_names" {
 				resource.TestCheckResourceAttr("data.fivenines_tasks.test", "tasks.0.paused", "true"),
 				// A null host_id has to read as absent, not as "".
 				resource.TestCheckNoResourceAttr("data.fivenines_tasks.test", "tasks.0.host_id"),
+				resource.TestCheckResourceAttr("data.fivenines_tasks.test", "tasks.0.fail_url",
+					"https://app.fivenines.io/ping/8f14e45f-ceea-467a-9f3a-0000000000a1/fail"),
+				resource.TestCheckResourceAttr("data.fivenines_tasks.test", "tasks.0.last_outcome", "unreported"),
+				resource.TestCheckNoResourceAttr("data.fivenines_tasks.test", "tasks.0.last_failure_at"),
+				resource.TestCheckNoResourceAttr("data.fivenines_tasks.test", "tasks.0.last_failure_reason"),
 				resource.TestCheckOutput("paused_names", "nightly backup"),
 			),
 		}},
@@ -205,13 +212,26 @@ output "count" {
 // The shipped example filters on monitoring_status with a for-if. Three doc
 // examples in this provider have already shipped broken because an HCL guard was
 // written against a nullable attribute (HCL's && does not short-circuit, and
-// for-if hard-errors on null), so the example's own expressions get planned here
-// rather than trusted. It also pins the four-value vocabulary the server derives
-// — ok | late | waiting | paused — which the fixtures previously got wrong.
+// for-if hard-errors on null), so copies of the example's expressions get planned here
+// rather than trusted. It also pins the vocabulary the server derives
+// (ok | late | failed | waiting | paused; `failed` since #67), which the fixtures
+// previously got wrong.
 func TestTasksDataSourcePlan_MonitoringStatusVocabularyDrivesExample(t *testing.T) {
 	planTest(t, func(w http.ResponseWriter, r *http.Request) {
 		row := func(id, name, monitoring string) map[string]interface{} {
+			outcome, at, reason := "success", interface{}(nil), interface{}(nil)
+			switch name {
+			case "never started":
+				outcome = "unreported"
+			case "broken backup":
+				outcome, at, reason = "failure", "2026-01-02T03:00:04Z", "backup storage full"
+			case "bare failure":
+				// A bare `curl -X POST <fail_url>`: no body, so a null reason,
+				// which the example's coalesce has to absorb.
+				outcome, at = "failure", "2026-01-02T03:00:04Z"
+			}
 			return map[string]interface{}{
+				"last_outcome": outcome, "last_failure_at": at, "last_failure_reason": reason,
 				"id": id, "name": name,
 				"schedule_type": "cron", "schedule": "0 3 * * *", "interval_seconds": nil,
 				"time_zone": "UTC", "grace_period_minutes": 5,
@@ -227,8 +247,10 @@ func TestTasksDataSourcePlan_MonitoringStatusVocabularyDrivesExample(t *testing.
 				row("t1", "healthy job", "ok"),
 				row("t2", "stalled job", "late"),
 				row("t3", "never started", "waiting"),
+				row("t4", "broken backup", "failed"),
+				row("t5", "bare failure", "late"),
 			},
-			"meta": map[string]int{"current_page": 1, "total_pages": 1, "total_count": 3, "per_page": 100},
+			"meta": map[string]int{"current_page": 1, "total_pages": 1, "total_count": 5, "per_page": 100},
 		})
 	})
 
@@ -252,13 +274,27 @@ output "never_pinged_task_names" {
     for t in data.fivenines_tasks.all_active.tasks : t.name
     if t.monitoring_status == "waiting"
   ])
+}
+
+output "failed_task_reasons" {
+  sensitive = true
+  value = jsonencode([
+    for t in data.fivenines_tasks.all_active.tasks : "${t.name}: ${coalesce(t.last_failure_reason, "(no reason sent)")}"
+    if t.last_outcome == "failure"
+  ])
 }`,
 			Check: resource.ComposeAggregateTestCheckFunc(
 				// "late" and "waiting" are different problems: one stopped, the
 				// other never started. An example that conflated them would hide
 				// a job that was never wired up at all.
-				resource.TestCheckOutput("late_task_names", "stalled job"),
+				// A failed task that went silent reads late (the ladder puts
+				// late above failed), and the example's late list says so.
+				resource.TestCheckOutput("late_task_names", "stalled job,bare failure"),
 				resource.TestCheckOutput("never_pinged_task_names", "never started"),
+				// last_outcome keeps the failure under the lateness, and a
+				// bodyless failure's null reason does not break the for-if.
+				resource.TestCheckOutput("failed_task_reasons",
+					`["broken backup: backup storage full","bare failure: (no reason sent)"]`),
 			),
 		}},
 	})

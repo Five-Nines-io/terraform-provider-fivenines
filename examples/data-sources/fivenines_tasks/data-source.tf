@@ -29,9 +29,10 @@ data "fivenines_tasks" "recently_changed" {
 # time. The cursor is inclusive, so a capped poll can stop advancing and re-read
 # the same tasks forever. Poll unbounded, or take a bounded snapshot; not both.
 
-# Health is derived, so read it unfiltered: ok | late | waiting | paused.
+# Health is derived, so read it unfiltered: ok | late | failed | waiting | paused.
 # "waiting" is a task that has never been pinged at all, which is a different
-# problem from one that stopped.
+# problem from one that stopped. "failed" is a job that ran and reported a
+# failure through its fail_url; it reads "late" instead if it then stops pinging.
 data "fivenines_tasks" "all_active" {
   status = "active"
 }
@@ -50,6 +51,20 @@ output "never_pinged_task_names" {
   ]
 }
 
+# last_outcome is the last ping's verb, whatever the lateness: a failed task that
+# went silent is "late" above but still "failure" here. The reason is what the
+# job sent to fail_url, null for a bare POST, so coalesce it before printing.
+# A list, not a map keyed by name: task names are not unique, and a duplicate
+# map key would fail the plan in the middle of an incident. The reason is
+# Sensitive (a log tail can carry credentials), so the output has to say so.
+output "failed_task_reasons" {
+  sensitive = true
+  value = [
+    for t in data.fivenines_tasks.all_active.tasks : "${t.name}: ${coalesce(t.last_failure_reason, "(no reason sent)")}"
+    if t.last_outcome == "failure"
+  ]
+}
+
 # Bound the read. Unset walks the whole index at one request per 100 tasks, and
 # the API throttles per IP -- so on a large organization, cap it. Pair limit with
 # order and direction, or the API's default sort decides which tasks you keep.
@@ -64,7 +79,8 @@ output "paused_task_names" {
   value = data.fivenines_tasks.paused_cron.tasks[*].name
 }
 
-# ping_key and ping_url are secrets, so an output that carries them has to say so.
+# ping_key, ping_url and fail_url are secrets, so an output that carries them has
+# to say so.
 output "backup_ping_url" {
   value = one([
     for t in data.fivenines_tasks.backups.tasks : t.ping_url if t.name == "nightly backup"

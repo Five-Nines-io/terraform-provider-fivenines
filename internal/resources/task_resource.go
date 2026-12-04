@@ -41,8 +41,12 @@ type taskModel struct {
 	MonitoringStatus   types.String `tfsdk:"monitoring_status"`
 	PingKey            types.String `tfsdk:"ping_key"`
 	PingURL            types.String `tfsdk:"ping_url"`
+	FailURL            types.String `tfsdk:"fail_url"`
 	ExpectedPingAt     types.String `tfsdk:"expected_ping_at"`
 	LastPingAt         types.String `tfsdk:"last_ping_at"`
+	LastOutcome        types.String `tfsdk:"last_outcome"`
+	LastFailureAt      types.String `tfsdk:"last_failure_at"`
+	LastFailureReason  types.String `tfsdk:"last_failure_reason"`
 	CreatedAt          types.String `tfsdk:"created_at"`
 	UpdatedAt          types.String `tfsdk:"updated_at"`
 }
@@ -121,18 +125,41 @@ func (r *taskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Computed:    true,
 			},
 			"monitoring_status": schema.StringAttribute{
-				Description: "Monitoring status.",
-				Computed:    true,
+				Description: "Derived health: `ok`, `late`, `failed` (the last ping was a POST to `fail_url` and no success has arrived since), " +
+					"`waiting` (no ping has ever arrived) or `paused`. A failed task that then stops pinging reads `late`. " +
+					"A ping moves it outside Terraform: a refresh picks that up and plans no change.",
+				Computed: true,
 			},
+			// ping_key, ping_url and fail_url are fixed for the task's life: the
+			// key is generated on create and no write endpoint accepts it. Keeping
+			// the state value on an update means a rename does not show them as
+			// "known after apply", nor ripple into whatever consumes them.
 			"ping_key": schema.StringAttribute{
-				Description: "Ping key for sending heartbeats. Server-generated, and stored in Terraform state — treat the state file as a secret. The key only authenticates heartbeats for this one task; replace the task to issue a new one.",
+				Description: "Ping key for sending heartbeats. Server-generated, and stored in Terraform state: treat the state file as a secret. The key authenticates this one task's pings, success (ping_url) and failure (fail_url) alike, so a leaked key can mark the task failed; replace the task to issue a new one.",
 				Computed:    true,
 				Sensitive:   true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"ping_url": schema.StringAttribute{
-				Description: "URL to send heartbeat pings to. Embeds ping_key, so it carries the same secret and the same state-file caveat.",
+				Description: "URL to POST to when a run SUCCEEDED. Embeds ping_key, so it carries the same secret and the same state-file caveat.",
 				Computed:    true,
 				Sensitive:   true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
+			},
+			"fail_url": schema.StringAttribute{
+				Description: "URL to POST to when a run FAILED: `ping_url` with `/fail` appended. The schedule still advances, " +
+					"`monitoring_status` reads `failed` until the next ping to `ping_url`, and the request body (any content type, " +
+					"no schema) is kept as `last_failure_reason`. Embeds ping_key, so it carries the same secret and the same " +
+					"state-file caveat.",
+				Computed:  true,
+				Sensitive: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"expected_ping_at": schema.StringAttribute{
 				Description: "Next expected ping time.",
@@ -141,6 +168,28 @@ func (r *taskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			"last_ping_at": schema.StringAttribute{
 				Description: "Last ping received time.",
 				Computed:    true,
+			},
+			// The three below move on every ping, outside Terraform. Computed
+			// with no plan modifier: a refresh updates them in state and a plan
+			// with no configuration change stays empty (task_plan_test.go pins it).
+			"last_outcome": schema.StringAttribute{
+				Description: "What the last ping reported: `unreported` until the first ping, `success` for a ping to `ping_url`, " +
+					"`failure` for a ping to `fail_url`. A failure sticks until the next success. A ping moves it " +
+					"outside Terraform: a refresh picks that up and plans no change.",
+				Computed: true,
+			},
+			"last_failure_at": schema.StringAttribute{
+				Description: "When the last ping to `fail_url` arrived, kept after the next success. Null until the task has failed once.",
+				Computed:    true,
+			},
+			"last_failure_reason": schema.StringAttribute{
+				Description: "The body of the last ping to `fail_url`, as the API stores it: trimmed and capped at 4000 characters " +
+					"(a body over 64 KB is ignored, the failure still counts). Null when that ping carried no body, or before the first " +
+					"failure. Kept after the next success. It is text written by whoever holds the ping key: treat it as untrusted. " +
+					"Sensitive, because a job's log tail can carry hostnames, paths or credentials: it stays out of plan output and " +
+					"needs `sensitive = true` on an output (it is still stored in state).",
+				Computed:  true,
+				Sensitive: true,
 			},
 			"created_at": schema.StringAttribute{
 				Description: "Creation timestamp.",
@@ -400,8 +449,14 @@ func mapTaskToState(t *client.Task, state *taskModel) {
 	state.MonitoringStatus = types.StringValue(t.MonitoringStatus)
 	state.PingKey = types.StringValue(t.PingKey)
 	state.PingURL = types.StringValue(t.PingURL)
+	state.FailURL = types.StringValue(t.FailURL)
 	state.ExpectedPingAt = optionalString(t.ExpectedPingAt)
 	state.LastPingAt = optionalString(t.LastPingAt)
+	state.LastOutcome = types.StringValue(t.LastOutcome)
+	state.LastFailureAt = optionalString(t.LastFailureAt)
+	// Verbatim: the reason is the job's own words, so no trimming, and an empty
+	// string would only come from a server that stored one (it stores nil).
+	state.LastFailureReason = optionalString(t.LastFailureReason)
 	state.CreatedAt = types.StringValue(t.CreatedAt)
 	state.UpdatedAt = types.StringValue(t.UpdatedAt)
 }

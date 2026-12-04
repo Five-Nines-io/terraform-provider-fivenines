@@ -619,15 +619,20 @@ func TestClient_GetTask(t *testing.T) {
 		w.Header().Set("ETag", `"task-etag"`)
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"task": map[string]interface{}{
-				"id":            "task-uuid",
-				"name":          "nightly-backup",
-				"schedule_type": "cron",
-				"schedule":      "0 2 * * *",
-				"status":        "active",
-				"ping_key":      "pk_abc123",
-				"ping_url":      "https://fivenines.io/ping/pk_abc123",
-				"created_at":    "2026-01-01T00:00:00Z",
-				"updated_at":    "2026-01-01T00:00:00Z",
+				"id":                  "task-uuid",
+				"name":                "nightly-backup",
+				"schedule_type":       "cron",
+				"schedule":            "0 2 * * *",
+				"status":              "active",
+				"ping_key":            "pk_abc123",
+				"ping_url":            "https://fivenines.io/ping/pk_abc123",
+				"fail_url":            "https://fivenines.io/ping/pk_abc123/fail",
+				"monitoring_status":   "failed",
+				"last_outcome":        "failure",
+				"last_failure_at":     "2026-09-21T03:00:04Z",
+				"last_failure_reason": "vzdump 101 failed: backup storage full",
+				"created_at":          "2026-01-01T00:00:00Z",
+				"updated_at":          "2026-01-01T00:00:00Z",
 			},
 		})
 	})
@@ -644,6 +649,19 @@ func TestClient_GetTask(t *testing.T) {
 	}
 	if task.PingKey != "pk_abc123" {
 		t.Errorf("expected ping_key pk_abc123, got %s", task.PingKey)
+	}
+	// The failure report's four read-only fields (#67), by their wire names.
+	if task.FailURL != "https://fivenines.io/ping/pk_abc123/fail" {
+		t.Errorf("unexpected fail_url %q", task.FailURL)
+	}
+	if task.MonitoringStatus != "failed" || task.LastOutcome != "failure" {
+		t.Errorf("expected a failed task, got monitoring_status=%q last_outcome=%q", task.MonitoringStatus, task.LastOutcome)
+	}
+	if task.LastFailureAt == nil || *task.LastFailureAt != "2026-09-21T03:00:04Z" {
+		t.Errorf("unexpected last_failure_at %v", task.LastFailureAt)
+	}
+	if task.LastFailureReason == nil || *task.LastFailureReason != "vzdump 101 failed: backup storage full" {
+		t.Errorf("unexpected last_failure_reason %v", task.LastFailureReason)
 	}
 }
 

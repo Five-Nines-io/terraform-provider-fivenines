@@ -279,6 +279,9 @@ func TestClusterDetailDataSourcesPlan_EmbeddedModelRoundTrips(t *testing.T) {
 					"stale": false, "reporter_count": 1, "fresh_reporter_count": 1,
 					"unreachable_reporter_count": 0, "nodes_total": 3, "nodes_online": 3,
 					"guests_total": 42, "guests_running": 40, "storage_total": 6, "storage_active": 6,
+					// One shared pool on three nodes counts once here.
+					"storage_distinct_total": 4, "storage_distinct_active": 2,
+					"storage_distinct_disabled": 1, "storage_distinct_unknown": 0,
 					"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
 					"reporters": []map[string]interface{}{{
 						"host_id": "host-a", "host_name": "pve1", "fresh": true, "authoritative": true,
@@ -330,6 +333,10 @@ output "ceph_reporter" {
 				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "nodes_online", "3"),
 				resource.TestCheckNoResourceAttr("data.fivenines_proxmox_cluster.one", "version"),
 				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "reporters.0.quorate_seen", "true"),
+				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "storage_distinct_total", "4"),
+				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "storage_distinct_active", "2"),
+				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "storage_distinct_disabled", "1"),
+				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "storage_distinct_unknown", "0"),
 				resource.TestCheckResourceAttr("data.fivenines_proxmox_cluster.one", "id", "3cac0e44-0000-4000-8000-000000000001"),
 			),
 		}},

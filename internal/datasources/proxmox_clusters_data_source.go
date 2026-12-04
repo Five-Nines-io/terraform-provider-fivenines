@@ -66,6 +66,10 @@ type proxmoxClusterModel struct {
 	GuestsRunning            types.Int64  `tfsdk:"guests_running"`
 	StorageTotal             types.Int64  `tfsdk:"storage_total"`
 	StorageActive            types.Int64  `tfsdk:"storage_active"`
+	StorageDistinctTotal     types.Int64  `tfsdk:"storage_distinct_total"`
+	StorageDistinctActive    types.Int64  `tfsdk:"storage_distinct_active"`
+	StorageDistinctDisabled  types.Int64  `tfsdk:"storage_distinct_disabled"`
+	StorageDistinctUnknown   types.Int64  `tfsdk:"storage_distinct_unknown"`
 	CreatedAt                types.String `tfsdk:"created_at"`
 	UpdatedAt                types.String `tfsdk:"updated_at"`
 }
@@ -204,6 +208,32 @@ func proxmoxClusterAttributes() map[string]schema.Attribute {
 		"storage_active": schema.Int64Attribute{
 			Description: "Storage rows active on their node. Same per-node keying as `storage_total`.",
 			Computed:    true,
+		},
+		"storage_distinct_total": schema.Int64Attribute{
+			Description: "Storages as the cluster page lists them: a shared storage counted ONCE however many " +
+				"nodes mount it, a node-local one once per node it is enabled on, and a storage enabled on no " +
+				"node once. `storage_distinct_active`, `storage_distinct_disabled` and " +
+				"`storage_distinct_unknown` are subsets of it, and what is left over is inactive.",
+			Computed: true,
+		},
+		"storage_distinct_active": schema.Int64Attribute{
+			Description: "Of `storage_distinct_total`, the storages active on every node they are enabled on " +
+				"whose storage row is still re-read (each row's own fixed 10-minute window, NOT this cluster's " +
+				"`stale`): a shared mount down on one such node counts inactive. A storage with no re-read row " +
+				"reads its last known state.",
+			Computed: true,
+		},
+		"storage_distinct_disabled": schema.Int64Attribute{
+			Description: "Of `storage_distinct_total`, the storages enabled on no node (storage.cfg disables them, " +
+				"or their `nodes` option excludes every node). Not a shortfall: the cluster page reads \"active\" " +
+				"against `storage_distinct_total` minus this. 0 before agent 1.21.2, which does not report it.",
+			Computed: true,
+		},
+		"storage_distinct_unknown": schema.Int64Attribute{
+			Description: "Of `storage_distinct_total`, the storages with no known state: every node re-read says " +
+				"disabled, but the latest read did not cover every node, so a node it may be enabled on was not " +
+				"read. A shortfall: the cluster page counts it as not active.",
+			Computed: true,
 		},
 		"created_at": schema.StringAttribute{
 			Description: "When the cluster row was first recorded.",
@@ -477,6 +507,10 @@ func proxmoxClusterRow(c client.ProxmoxCluster) proxmoxClusterModel {
 		GuestsRunning:            optionalInt64(c.GuestsRunning),
 		StorageTotal:             optionalInt64(c.StorageTotal),
 		StorageActive:            optionalInt64(c.StorageActive),
+		StorageDistinctTotal:     optionalInt64(c.StorageDistinctTotal),
+		StorageDistinctActive:    optionalInt64(c.StorageDistinctActive),
+		StorageDistinctDisabled:  optionalInt64(c.StorageDistinctDisabled),
+		StorageDistinctUnknown:   optionalInt64(c.StorageDistinctUnknown),
 		CreatedAt:                optionalString(c.CreatedAt),
 		UpdatedAt:                optionalString(c.UpdatedAt),
 	}

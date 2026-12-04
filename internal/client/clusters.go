@@ -212,6 +212,13 @@ type ProxmoxCluster struct {
 	// datacenter-wide pool is counted once per node it is mounted on.
 	StorageTotal  *int64 `json:"storage_total"`
 	StorageActive *int64 `json:"storage_active"`
+	// The StorageDistinct counts are storages as the cluster page lists them:
+	// a shared storage once however many nodes mount it. Active, Disabled and
+	// Unknown are subsets of Total; what is left over is inactive.
+	StorageDistinctTotal    *int64 `json:"storage_distinct_total"`
+	StorageDistinctActive   *int64 `json:"storage_distinct_active"`
+	StorageDistinctDisabled *int64 `json:"storage_distinct_disabled"`
+	StorageDistinctUnknown  *int64 `json:"storage_distinct_unknown"`
 	// Reporters is the per-host breakdown, present on the show route only. The
 	// index OMITS the key rather than sending an empty array.
 	Reporters []ProxmoxClusterReporter `json:"reporters"`

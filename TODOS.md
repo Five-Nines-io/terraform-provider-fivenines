@@ -18,7 +18,8 @@
     `,omitempty` tags leave a label curated in the dashboard alone
   - ~~`dns_expected_records`~~: fixed in #9 — the update input field is `*[]string`,
     so an explicit `[]` is sent and `mapToState` keeps the pinned empty list rather
-    than flipping it to null. The pattern to copy for the rest
+    than flipping it to null. The pattern to copy for the rest. Since #108 the
+    attribute is Optional+Computed and always reads back a known list
   - ~~Instance secrets: blank-means-keep + `_set` booleans~~: fixed in #7 — the last
     half of this item. The wire half was already the #31 tag convention (a write-only
     secret is `,omitempty`, so omission preserves — see the three SNMP credentials);
@@ -134,7 +135,8 @@
   type: the five SCALARS keep the no-`omitempty` convention (a nil pointer
   marshals as JSON null, and `NilClass` is a Rails permitted scalar, so the clear
   lands), while `dns_expected_records` and `custom_headers` regained `omitempty`
-  and are ALWAYS assigned a real collection by `Update` — an empty one to clear
+  and are ALWAYS assigned a real collection by `Update`: an empty one to clear.
+  Since #108 `dns_expected_records` is sent only when configured (see below)
 - Why the old shape was wrong: `monitor_params` permits those two as
   `dns_expected_records: []` and `custom_headers: {}`, and strong params'
   `hash_filter` skips a null on a collection key. The PATCH was accepted, the
@@ -149,20 +151,17 @@
   `TestUptimeMonitorResource_Update` and `TestClient_UpdateUptimeMonitor_*`
 - Found by: /ship red team, 2026-09-04
 
-### `dns_expected_records` clears the probe's auto-seeded baseline
-- Now that update sends `[]` rather than a null the server drops (fixed above), a
-  dns monitor whose config omits `dns_expected_records` actively clears the pin
-  on every apply — including the baseline `Uptime::ResultProcessorJob` auto-seeds
-  after the monitor's first successful check. The seed is gated on
-  `dns_record_events.none?`, so it is never written again
-- It converges and is strictly better than the pre-fix behaviour (which failed the
-  apply outright), and it is what Optional-only means in Terraform. But the
-  operator sees a phantom "will be removed" diff once, and loses the auto-detect
-- Option: make the attribute Optional+Computed, the shape `probe_region_ids` and
-  `expected_status_codes` already use for server-derived values — an unset config
-  would adopt the seed, with `[]` still meaning "clear". That trades away
-  clear-on-remove, so it wants its own PR and its own drift tests
-- Documented in the attribute description for now
+### ~~`dns_expected_records` clears the probe's auto-seeded baseline~~
+- Fixed in #108: the attribute is Optional+Computed. Left out, it is not sent
+  (create or update) and reads back what the server holds, the first check's
+  seed included, with no diff; `[]` clears; a list pins.
+  `dnsExpectedRecordsFollowState` plans the prior records, except empty ones on
+  a monitor that is or was dns in that plan, which stay unknown because the
+  seed may land inside the apply. Removing the attribute no longer clears
+  (README "Upgrading")
+- Residual, server-side: `[]` on a monitor whose first successful check has not
+  run is seeded over once (the server stores `[]` as null, like never set), and
+  a move out of dns keeps the records
 - Found by: /ship api-contract + red team, 2026-09-04
 
 ### The ETag race is now destructive, not just loud

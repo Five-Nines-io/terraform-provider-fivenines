@@ -1411,12 +1411,13 @@ func TestClient_CreateUptimeMonitor_DNS(t *testing.T) {
 		})
 	})
 
+	records := []string{"1.2.3.4"}
 	mon, err := c.CreateUptimeMonitor(context.Background(), CreateUptimeMonitorInput{
 		Name:               "DNS Check",
 		Protocol:           "dns",
 		Hostname:           "example.com",
 		DNSRecordType:      "A",
-		DNSExpectedRecords: []string{"1.2.3.4"},
+		DNSExpectedRecords: &records,
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

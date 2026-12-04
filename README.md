@@ -486,6 +486,32 @@ What ends up there:
 
 ## Upgrading
 
+### Upgrading: removing `dns_expected_records` keeps the records
+
+`fivenines_uptime_monitor.dns_expected_records` is now computed as well as
+optional. Left out of the configuration, it is not sent, and it reads back the
+records the monitor holds without planning a change: on a new dns monitor, the
+baseline the probe auto-seeds from its first successful check. Before, a dns
+monitor without the attribute planned to remove that baseline on the refresh
+after the check (`[...] -> null`), and applying the plan cleared it for good.
+
+The trade: removing the attribute from a configuration no longer clears the
+records. It keeps the server's value. To clear them, write
+`dns_expected_records = []`. A list still pins the records, as before.
+
+- On a monitor whose first successful check has not run yet, that check still
+  seeds the records once, even over `[]` (the server stores `[]` as no records,
+  the same as never set). The next plan clears them again, and from then on
+  they stay cleared: the seed is written only before a monitor's first
+  successful check, and only once.
+- The seed is not written again when the monitor's `hostname` or
+  `dns_record_type` changes: a monitor without the attribute keeps the old
+  answer as its expectation. Set the new records, or `[]`, in the same change.
+- A monitor moved out of dns keeps its records (only dns checks read them), and
+  they apply again if it moves back. To drop them, set
+  `dns_expected_records = []`: an empty list is accepted on every protocol (a
+  non-empty one only on dns), in the apply that changes the protocol or later.
+
 ### Upgrading: host groups are removed (v0.29.0)
 
 The API's host group is a **service**: the same container, under a name that
@@ -665,9 +691,10 @@ either attribute used to send a JSON null that Rails strong params dropped, so
 the stored value survived and the apply failed with "Provider produced
 inconsistent result after apply". The provider sends an empty collection now,
 which the API accepts, so the apply succeeds. For `dns_expected_records` that
-also clears the baseline the probe auto-seeds after a monitor's first successful
-check, and the seed is written once and never again. Pin the records explicitly
-if you want them.
+also cleared the baseline the probe auto-seeds after a monitor's first
+successful check, and the seed is written once and never again. That is no
+longer so for `dns_expected_records`: see "Upgrading: removing
+`dns_expected_records` keeps the records" above.
 
 **A rejected `custom_headers` value is no longer printed.** That map is where an
 `Authorization` header for the monitored endpoint goes, and Terraform redacts a

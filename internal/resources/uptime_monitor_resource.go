@@ -59,14 +59,20 @@ var protocolRequirements = map[string][]string{
 // the user to see it coming. Catching it here turns that into a plan-time message
 // that names the attribute to delete.
 //
-// Only the seven attributes Update actually clears are listed. url and hostname
-// are Computed and are never cleared, so they cannot produce that error.
+// The six attributes Update clears are listed, and dns_expected_records. url
+// and hostname are Computed and are never cleared, so they cannot produce that
+// error.
 //
 // How the clear reaches the API differs by type: the five SCALARS go as an
 // explicit JSON null (NilClass is a Rails permitted scalar), while
-// dns_expected_records and custom_headers go as an empty collection, because
-// strong params silently drops a null sent to a collection key. See the
-// UpdateUptimeMonitorInput comment.
+// custom_headers goes as an empty map, because strong params silently drops a
+// null sent to a collection key. See the UpdateUptimeMonitorInput comment.
+//
+// dns_expected_records is the exception: Optional+Computed since #108, it is
+// sent only when configured and never cleared by its absence, so leaving it
+// out of a non-dns monitor keeps the records it held as a dns monitor. A list
+// is refused because no other protocol reads it (dnsExpectedRecordsNotUsed);
+// [] is accepted on any protocol, as the clear (forbiddenProtocolAttributes).
 var protocolForbidden = map[string][]string{
 	"https": {"port", "dns_record_type", "dns_expected_records"},
 	"tcp":   {"keyword", "dns_record_type", "dns_expected_records", "custom_headers", "custom_body", "content_type"},
@@ -172,8 +178,8 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				Description: `Protocol: "https", "tcp", "icmp", or "dns". Can be changed in place; ` +
 					`the attributes the new protocol requires must be set in the same plan. Switching ` +
 					`clears the attributes the new protocol does not use (port, keyword, ` +
-					`dns_record_type, dns_expected_records, custom_headers, custom_body, content_type). ` +
-					`url and hostname are computed and are retained across the switch.`,
+					`dns_record_type, custom_headers, custom_body, content_type). url, hostname and ` +
+					`dns_expected_records are computed and are retained across the switch.`,
 				Required: true,
 				Validators: []validator.String{
 					stringvalidator.OneOf("https", "tcp", "icmp", "dns"),
@@ -396,15 +402,23 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				Description: "Expected DNS record values. Up to 50 records of at most 2048 characters each, " +
 					"and at most 8192 characters in total once joined with CRLF line endings. A record may " +
 					"not contain a NUL byte or a line break, and must not be blank or carry leading or " +
-					"trailing whitespace — the API accepts those and then never matches them. Set to an " +
-					"empty list to pin no expectation. " +
-					"Leaving the attribute out of the configuration is not \"let the server decide\": it " +
-					"clears the pin on every apply, including the baseline the probe auto-seeds after a " +
-					"monitor's first successful check. That seed is only ever written once, so it is not " +
-					"recreated. Pin the records explicitly if you want them, or accept that a " +
-					"Terraform-managed dns monitor has no expectation unless this attribute sets one.",
+					"trailing whitespace: the API accepts those and then never matches them. " +
+					"Left out, the provider sends nothing and reads back what the monitor holds, without " +
+					"planning a change: on a new dns monitor that is the baseline the probe auto-seeds " +
+					"from its first successful check, and removing the attribute later keeps the current " +
+					"records. Set it to [] to clear the records. On a monitor whose first successful " +
+					"check has not run yet, that check still seeds them once (the server cannot tell [] " +
+					"from never set), so the next plan clears them again and they stay cleared. The seed " +
+					"is written once per monitor: after a change of hostname or dns_record_type the " +
+					"records still hold the old answer, so set the new records, or [], in that change. Monitors " +
+					"of other protocols keep the records they held as dns monitors (only dns checks read " +
+					"them): [] is accepted on any protocol and clears them, in the protocol change or later.",
 				Optional:    true,
+				Computed:    true,
 				ElementType: types.StringType,
+				PlanModifiers: []planmodifier.List{
+					dnsExpectedRecordsFollowState{},
+				},
 				Validators: []validator.List{
 					listvalidator.SizeAtMost(50),
 					NoNullElements(),
@@ -569,16 +583,23 @@ func (r *uptimeMonitorResource) ValidateConfig(ctx context.Context, req resource
 	}
 	forbidden := forbiddenProtocolAttributes(values, config.Protocol)
 	for _, name := range forbidden {
-		resp.Diagnostics.AddAttributeError(
-			path.Root(name),
-			"Attribute not used by this protocol",
-			fmt.Sprintf("%q monitors do not use %q, and updating clears it server-side. "+
-				"Remove it from the configuration.", protocol, name),
-		)
+		detail := fmt.Sprintf("%q monitors do not use %q, and updating clears it server-side. "+
+			"Remove it from the configuration.", protocol, name)
+		if name == "dns_expected_records" {
+			detail = fmt.Sprintf(dnsExpectedRecordsNotUsed, protocol)
+		}
+		resp.Diagnostics.AddAttributeError(path.Root(name), "Attribute not used by this protocol", detail)
 	}
 
 	r.addPostOnlyErrors(resp, postOnlyNames, forbidden, config.HTTPMethod)
 }
+
+// dnsExpectedRecordsNotUsed is the protocolForbidden detail for
+// dns_expected_records, which, unlike the others, is not cleared when it is
+// left out (#108).
+const dnsExpectedRecordsNotUsed = "%q monitors do not use \"dns_expected_records\": only dns checks read it. " +
+	"Remove it from the configuration, which keeps any records the monitor held as a dns monitor, or " +
+	"set dns_expected_records = [] to clear them."
 
 // addPostOnlyErrors reports the post-only attributes that are not already
 // covered by a protocol diagnostic. On a non-https protocol both of them are
@@ -691,9 +712,15 @@ func setAttributes(values map[string]attr.Value, names []string) []string {
 }
 
 // forbiddenProtocolAttributes returns the attributes set in config that its
-// protocol does not use, in schema order.
+// protocol does not use, in schema order. dns_expected_records = [] is not
+// one of them: it clears the records a monitor kept from its time as a dns
+// monitor (#108), which only a write can do.
 func forbiddenProtocolAttributes(values map[string]attr.Value, protocol types.String) []string {
-	return setAttributes(values, protocolForbidden[protocol.ValueString()])
+	found := setAttributes(values, protocolForbidden[protocol.ValueString()])
+	if records, ok := values["dns_expected_records"].(types.List); ok && isEmptyList(records) {
+		found = slices.DeleteFunc(found, func(name string) bool { return name == "dns_expected_records" })
+	}
+	return found
 }
 
 // ModifyPlan holds the checks that need the prior state, which ValidateConfig
@@ -935,14 +962,11 @@ func (r *uptimeMonitorResource) Create(ctx context.Context, req resource.CreateR
 	if !plan.DNSRecordType.IsNull() && !plan.DNSRecordType.IsUnknown() {
 		input.DNSRecordType = plan.DNSRecordType.ValueString()
 	}
-	if !plan.DNSExpectedRecords.IsNull() && !plan.DNSExpectedRecords.IsUnknown() {
-		var records []string
-		for _, elem := range plan.DNSExpectedRecords.Elements() {
-			if v, ok := elem.(types.String); ok {
-				records = append(records, v.ValueString())
-			}
-		}
-		input.DNSExpectedRecords = records
+	// Known only when the configuration sets it (Optional+Computed, #108): an
+	// omitted list is unknown on create and sends nothing, so the probe's first
+	// check can seed it. [] goes as [], which the API stores as no records.
+	if records, ok := knownStrings(plan.DNSExpectedRecords); ok {
+		input.DNSExpectedRecords = &records
 	}
 	if !plan.CustomHeaders.IsNull() && !plan.CustomHeaders.IsUnknown() {
 		headers := make(map[string]string)
@@ -1166,23 +1190,32 @@ func (r *uptimeMonitorResource) Update(ctx context.Context, req resource.UpdateR
 		v := plan.DNSRecordType.ValueString()
 		input.DNSRecordType = &v
 	}
-	// The two COLLECTION keys never send a JSON null, unlike the scalars above.
-	// `monitor_params` permits them as `dns_expected_records: []` and
-	// `custom_headers: {}`, and Rails strong params drops a null on a collection
-	// key — the PATCH is accepted, the stored value survives, and the API keeps
-	// echoing records the plan says are null. An empty collection is the clear the
-	// permit list actually accepts: the server normalises an empty ARRAY to null,
-	// and stores an empty HASH as {} (the column default), which its serializer
-	// renders identically to null.
-	records := make([]string, 0, len(plan.DNSExpectedRecords.Elements()))
-	if !plan.DNSExpectedRecords.IsUnknown() {
-		for _, elem := range plan.DNSExpectedRecords.Elements() {
-			if sv, ok := elem.(types.String); ok {
-				records = append(records, sv.ValueString())
-			}
-		}
-		input.DNSExpectedRecords = &records
+	// dns_expected_records is Optional+Computed (#108): it goes only when the
+	// configuration sets it, [] included, which clears the records. A
+	// configuration that leaves it out plans the prior state or unknown
+	// (dnsExpectedRecordsFollowState) and sends no key, so the records the
+	// probe seeded survive. Whether to send is read from the configuration (a
+	// planned prior state looks the same as a configured list, and re-sending
+	// it would overwrite a seed that landed after the refresh); what to send
+	// is the plan's value, which under `ignore_changes` is the prior state,
+	// not the configuration as written.
+	var configRecords types.List
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("dns_expected_records"), &configRecords)...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
+	if !configRecords.IsNull() {
+		if records, ok := knownStrings(plan.DNSExpectedRecords); ok {
+			input.DNSExpectedRecords = &records
+		}
+	}
+	// custom_headers never sends a JSON null, unlike the scalars above.
+	// `monitor_params` permits it as `custom_headers: {}`, and Rails strong
+	// params drops a null on a collection key: the PATCH is accepted, the
+	// stored value survives, and the API keeps echoing headers the plan says
+	// are null. An empty hash is the clear the permit list actually accepts:
+	// the server stores it as {} (the column default), which its serializer
+	// renders identically to null.
 	headers := make(map[string]string)
 	if !plan.CustomHeaders.IsUnknown() {
 		for k, v := range plan.CustomHeaders.Elements() {
@@ -1356,18 +1389,11 @@ func (r *uptimeMonitorResource) mapToState(ctx context.Context, m *client.Uptime
 	} else {
 		state.DNSRecordType = types.StringNull()
 	}
-	switch {
-	case len(m.DNSExpectedRecords) > 0:
-		recordsList, d := types.ListValueFrom(ctx, types.StringType, m.DNSExpectedRecords)
-		diags.Append(d...)
-		state.DNSExpectedRecords = recordsList
-	case isEmptyList(state.DNSExpectedRecords):
-		// The API normalises a pinned [] to "no expectation" and reads it back as
-		// [], so keep the empty list the config asked for rather than flipping it
-		// to null and diffing forever.
-	default:
-		state.DNSExpectedRecords = types.ListNull(types.StringType)
-	}
+	// Always a known list, empty when the monitor holds none (the API reads its
+	// null as []): a configuration of [] reads back as [], and one that leaves
+	// the attribute out holds whatever the server has, the probe's seed
+	// included.
+	state.DNSExpectedRecords = stringListValue(m.DNSExpectedRecords)
 
 	// Custom HTTP fields
 	switch {
@@ -1376,8 +1402,8 @@ func (r *uptimeMonitorResource) mapToState(ctx context.Context, m *client.Uptime
 		diags.Append(d...)
 		state.CustomHeaders = headersMap
 	case isEmptyMap(state.CustomHeaders):
-		// Same pinned-empty rule as dns_expected_records: a config of {} must not
-		// come back null, or the plan re-proposes {} and every apply fails.
+		// A config of {} must not come back null, or the plan re-proposes {}
+		// and every apply fails.
 	default:
 		state.CustomHeaders = types.MapNull(types.StringType)
 	}

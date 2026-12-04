@@ -51,6 +51,15 @@ type uptimeFake struct {
 	// versions ("in two requests"). A monitor created as dns never gets any.
 	versionRows bool
 	writes      []map[string]interface{} // every POST and PATCH body, in order
+
+	// dnsSeed is the answer a dns monitor's first successful check reads, and
+	// dnsChecked the server's `dns_record_events.any?`: see firstDNSCheck.
+	dnsSeed    []interface{}
+	dnsChecked bool
+	// seedOnWrite runs firstDNSCheck after the next POST or PATCH is stored
+	// and before it answers: the check landing inside the apply, ahead of
+	// its read-back.
+	seedOnWrite bool
 }
 
 func newUptimeFake(t *testing.T) *uptimeFake {
@@ -72,6 +81,26 @@ func (f *uptimeFake) switchIPv6Off() {
 	f.familyMode = true
 	f.mon["ip_families"] = []interface{}{"ipv4"}
 	f.mon["ip_version"] = "ipv4"
+}
+
+// firstDNSCheck is Uptime::ResultProcessorJob#detect_dns_record_change for a
+// successful dns check: the first one ever seeds dns_expected_records when the
+// monitor holds none (the server cannot tell [] from never set: it stores both
+// as null), and records an event, so no later check seeds again.
+func (f *uptimeFake) firstDNSCheck() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.firstDNSCheckLocked()
+}
+
+func (f *uptimeFake) firstDNSCheckLocked() {
+	if f.mon == nil || f.mon["protocol"] != "dns" || f.dnsChecked {
+		return
+	}
+	if records, _ := f.mon["dns_expected_records"].([]interface{}); len(records) == 0 {
+		f.mon["dns_expected_records"] = slices.Clone(f.dnsSeed)
+	}
+	f.dnsChecked = true
 }
 
 func (f *uptimeFake) lastWrite() map[string]interface{} {
@@ -203,6 +232,10 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 			if regions := len(f.mon["probe_region_ids"].([]interface{})); regions > 0 && jsonInt(f.mon["confirmation_count"]) > regions {
 				f.mon["confirmation_count"] = regions
 			}
+		}
+		if f.seedOnWrite {
+			f.seedOnWrite = false
+			f.firstDNSCheckLocked()
 		}
 	case r.Method != http.MethodGet:
 		f.t.Errorf("unexpected %s %s", r.Method, r.URL.Path)

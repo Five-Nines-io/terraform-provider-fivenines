@@ -869,34 +869,39 @@ func TestMapUptimeMonitorToState_DNSExpectedRecords(t *testing.T) {
 		name      string
 		apiValue  []string
 		prior     types.List
-		wantNull  bool
 		wantElems int
 	}{
 		{
-			name:     "unset stays null",
-			prior:    types.ListNull(types.StringType),
-			wantNull: true,
+			// #108: Optional+Computed, so no records read as a known [] whatever
+			// the prior value: a configuration of [] matches it, and one that
+			// leaves the attribute out holds the server's value.
+			name:      "no records read as [] over a null prior",
+			prior:     types.ListNull(types.StringType),
+			wantElems: 0,
+		},
+		{
+			name:      "no records read as [] over an unknown prior (create, import)",
+			prior:     types.ListUnknown(types.StringType),
+			wantElems: 0,
 		},
 		{
 			// The API normalises a pinned [] to "no expectation" and reads it back
-			// as [], so a config of [] must not flip to null and diff forever.
+			// as [], so a config of [] reads back as [].
 			name:      "explicit empty list is preserved",
 			prior:     emptyList,
-			wantNull:  false,
 			wantElems: 0,
 		},
 		{
 			name:      "records are read back",
 			apiValue:  []string{"1.2.3.4", "5.6.7.8"},
 			prior:     types.ListNull(types.StringType),
-			wantNull:  false,
 			wantElems: 2,
 		},
 		{
+			// Also the probe's seed over a [] the plan held: a refresh adopts it.
 			name:      "records replace a previously empty list",
 			apiValue:  []string{"1.2.3.4"},
 			prior:     emptyList,
-			wantNull:  false,
 			wantElems: 1,
 		},
 	}
@@ -910,10 +915,10 @@ func TestMapUptimeMonitorToState_DNSExpectedRecords(t *testing.T) {
 				DNSExpectedRecords: tt.apiValue,
 			}, state)
 
-			if state.DNSExpectedRecords.IsNull() != tt.wantNull {
-				t.Fatalf("expected null=%v, got %v", tt.wantNull, state.DNSExpectedRecords)
+			if state.DNSExpectedRecords.IsNull() || state.DNSExpectedRecords.IsUnknown() {
+				t.Fatalf("expected a known list, got %v", state.DNSExpectedRecords)
 			}
-			if !tt.wantNull && len(state.DNSExpectedRecords.Elements()) != tt.wantElems {
+			if len(state.DNSExpectedRecords.Elements()) != tt.wantElems {
 				t.Errorf("expected %d elements, got %v", tt.wantElems, state.DNSExpectedRecords.Elements())
 			}
 		})
@@ -969,6 +974,23 @@ func TestForbiddenProtocolAttributes(t *testing.T) {
 				Keyword:  types.StringValue("ok"),
 			},
 			want: []string{"keyword"},
+		},
+		{
+			// #108: a list is refused off dns, but [] is the clear for records
+			// the monitor kept from its time as a dns monitor.
+			name: "https with dns_expected_records: a list is refused, [] is not",
+			config: uptimeMonitorModel{
+				Protocol:           types.StringValue("https"),
+				DNSExpectedRecords: types.ListValueMust(types.StringType, []attr.Value{types.StringValue("192.0.2.1")}),
+			},
+			want: []string{"dns_expected_records"},
+		},
+		{
+			name: "tcp with dns_expected_records = [] forbids nothing",
+			config: uptimeMonitorModel{
+				Protocol:           types.StringValue("tcp"),
+				DNSExpectedRecords: types.ListValueMust(types.StringType, []attr.Value{}),
+			},
 		},
 		{
 			name:   "a clean https config forbids nothing",

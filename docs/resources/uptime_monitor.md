@@ -104,8 +104,8 @@ resource "fivenines_uptime_monitor" "dns" {
   hostname        = "example.com"
   dns_record_type = "A"
 
-  # Up to 50 records, 2048 characters each. Set to [] to stop pinning an
-  # expectation without deleting the monitor.
+  # Up to 50 records, 2048 characters each. Left out, the monitor adopts the
+  # records its first successful check resolves; set to [] to clear them.
   dns_expected_records = ["93.184.216.34"]
 }
 
@@ -128,7 +128,7 @@ resource "fivenines_uptime_monitor" "staging" {
 ### Required
 
 - `name` (String) Name of the uptime monitor.
-- `protocol` (String) Protocol: "https", "tcp", "icmp", or "dns". Can be changed in place; the attributes the new protocol requires must be set in the same plan. Switching clears the attributes the new protocol does not use (port, keyword, dns_record_type, dns_expected_records, custom_headers, custom_body, content_type). url and hostname are computed and are retained across the switch.
+- `protocol` (String) Protocol: "https", "tcp", "icmp", or "dns". Can be changed in place; the attributes the new protocol requires must be set in the same plan. Switching clears the attributes the new protocol does not use (port, keyword, dns_record_type, custom_headers, custom_body, content_type). url, hostname and dns_expected_records are computed and are retained across the switch.
 
 ### Optional
 
@@ -136,7 +136,7 @@ resource "fivenines_uptime_monitor" "staging" {
 - `content_type` (String) Content-Type header: "application/json", "application/x-www-form-urlencoded", or "text/plain". Stored only when http_method is "POST" — the API clears it otherwise, so setting it beside a GET or HEAD is rejected at plan time. https only: the other protocols reject it at plan time too.
 - `custom_body` (String, Sensitive) Request body for POST requests, up to 64KB. Stored only when http_method is "POST" — the API clears it otherwise, so setting it beside a GET or HEAD is rejected at plan time. https only: the other protocols reject it at plan time too.
 - `custom_headers` (Map of String, Sensitive) Custom HTTP headers as key-value pairs. Up to 20 headers; names may contain only ASCII letters, digits, hyphens and underscores, and values may not contain a NUL byte, carriage return or line feed, or exceed 4KB. https only: the other protocols reject it at plan time. Marked sensitive: this is where an Authorization header for the monitored endpoint goes.
-- `dns_expected_records` (List of String) Expected DNS record values. Up to 50 records of at most 2048 characters each, and at most 8192 characters in total once joined with CRLF line endings. A record may not contain a NUL byte or a line break, and must not be blank or carry leading or trailing whitespace — the API accepts those and then never matches them. Set to an empty list to pin no expectation. Leaving the attribute out of the configuration is not "let the server decide": it clears the pin on every apply, including the baseline the probe auto-seeds after a monitor's first successful check. That seed is only ever written once, so it is not recreated. Pin the records explicitly if you want them, or accept that a Terraform-managed dns monitor has no expectation unless this attribute sets one.
+- `dns_expected_records` (List of String) Expected DNS record values. Up to 50 records of at most 2048 characters each, and at most 8192 characters in total once joined with CRLF line endings. A record may not contain a NUL byte or a line break, and must not be blank or carry leading or trailing whitespace: the API accepts those and then never matches them. Left out, the provider sends nothing and reads back what the monitor holds, without planning a change: on a new dns monitor that is the baseline the probe auto-seeds from its first successful check, and removing the attribute later keeps the current records. Set it to [] to clear the records. On a monitor whose first successful check has not run yet, that check still seeds them once (the server cannot tell [] from never set), so the next plan clears them again and they stay cleared. The seed is written once per monitor: after a change of hostname or dns_record_type the records still hold the old answer, so set the new records, or [], in that change. Monitors of other protocols keep the records they held as dns monitors (only dns checks read them): [] is accepted on any protocol and clears them, in the protocol change or later.
 - `dns_record_type` (String) DNS record type to query (required for dns protocol): "A", "AAAA", "CNAME", "MX", "TXT", "NS".
 - `expected_status_codes` (List of Number) Expected HTTP status codes. 1-50 codes, each between 100 and 599. An empty list is rejected because it would match nothing. Defaults to [200] on create; because the value is computed, removing it later keeps the last applied codes rather than resetting to the default.
 - `follow_redirects` (Boolean) Whether to follow HTTP redirects.

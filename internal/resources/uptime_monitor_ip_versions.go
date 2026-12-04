@@ -113,14 +113,21 @@ func configChanges(config, state attr.Value) bool {
 	return config.IsUnknown() || (!config.IsNull() && !config.Equal(state))
 }
 
-// knownStrings returns the elements of a known, non-null set, as a non-nil
-// slice even when the set is empty, so the caller can send an explicit [].
-func knownStrings(set types.Set) ([]string, bool) {
-	if set.IsNull() || set.IsUnknown() {
+// stringCollection is a types.Set or a types.List of strings.
+type stringCollection interface {
+	IsNull() bool
+	IsUnknown() bool
+	Elements() []attr.Value
+}
+
+// knownStrings returns the elements of a known, non-null set or list, as a
+// non-nil slice even when it is empty, so the caller can send an explicit [].
+func knownStrings(collection stringCollection) ([]string, bool) {
+	if collection.IsNull() || collection.IsUnknown() {
 		return nil, false
 	}
-	values := make([]string, 0, len(set.Elements()))
-	for _, elem := range set.Elements() {
+	values := make([]string, 0, len(collection.Elements()))
+	for _, elem := range collection.Elements() {
 		if v, ok := elem.(types.String); ok && !v.IsNull() && !v.IsUnknown() {
 			values = append(values, v.ValueString())
 		}

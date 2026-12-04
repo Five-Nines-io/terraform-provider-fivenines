@@ -238,23 +238,33 @@
 - Extended in #97 to every list and set a resource's configuration can set
   (`NoNullEntries`): a null region id was sent as 0, a null target was dropped.
   `TestResourceSchemas_ConfigurableCollectionsRefuseANullElement` fails offline
-  when a new one misses it. The data sources are still open, next entry
+  when a new one misses it. The data sources are still open: next entry
 - Found by: /ship testing specialist, 2026-09-04
 
-### Data sources accept a null element in their id lists
+### Data sources accept a null element in their lists, and `fivenines_metric_query` sends one
 - #97 refuses a null element at plan time in every resource list and set, not
-  in the data sources. `stringSlice` (`internal/datasources/metrics.go`) reads
-  their lists with `ElementsAs` into `[]string`, so a null in `hosts`,
-  `monitors`, `tasks`, `devices` (`fivenines_metric_query`, `fivenines_uptime`,
-  `fivenines_ssl_status`, `fivenines_cve_stats`), `severity`
-  (`fivenines_vulnerabilities`) or a `filters` / `exclude` value fails in `Read`
-  with the framework's "report this to the provider developer" conversion
-  error, naming no attribute. Nothing wrong is sent: it is a bad message, not
-  a bad request
+  in the data sources. Two different failures remain there
+- A null map VALUE in `fivenines_metric_query` `filters` / `exclude`
+  (`filters = { device = null }`) is SENT: `labelFilters`
+  (`internal/datasources/metrics.go`) decodes it with `ElementsAs` into
+  `map[string][]string`, where a null list becomes a nil slice with no error,
+  and `MetricsQuerySpec.Filters` marshals it as `"filters":{"device":null}`.
+  Verified 2026-12-04 with the framework's own `ElementsAs`; what the API does
+  with it is unchecked
+- A null element inside a list fails in `Read` with the framework's "report
+  this to the provider developer" conversion error, naming no attribute, and
+  sends nothing: `hosts`, `monitors`, `tasks` (`fivenines_metric_query`,
+  `fivenines_uptime`), `devices` (`fivenines_metric_query`), `monitors`
+  (`fivenines_ssl_status`), `hosts` (`fivenines_cve_stats`) through
+  `stringSlice`; `severity` (`fivenines_vulnerabilities`) through its own
+  `ElementsAs`; a null inside a `filters` / `exclude` list value through
+  `labelFilters`
 - Fix: a `NoNullEntries` for the datasources package (the validators live in
-  `internal/resources`, which the data sources do not import), and the schema
-  walk in `null_list_elements_test.go` extended to data sources
-- Found by: #97's /ship red team, 2026-12-04
+  `internal/resources`, which the data sources do not import) on the lists, and
+  for the two maps a `NoNullValues`-style validator plus a check for a null
+  inside each list value; then extend the schema walk in
+  `null_list_elements_test.go` to data sources
+- Found by: #97's /ship red team and fix-check, 2026-12-04
 
 
 ### Index filters are trusted without verification

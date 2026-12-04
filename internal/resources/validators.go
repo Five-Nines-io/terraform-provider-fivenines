@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -370,4 +371,52 @@ func (v noNullValuesValidator) ValidateMap(ctx context.Context, req validator.Ma
 // NoNullValues returns a validator rejecting null values in a map.
 func NoNullValues() validator.Map {
 	return noNullValuesValidator{}
+}
+
+// railsBlank is Rails' String#blank?: empty, or only Unicode whitespace. The
+// one blank check of this package: unicode.IsSpace is the Unicode White_Space
+// property, which is what Ruby's [[:space:]] (behind `blank?` and `presence`)
+// matches, so a no-break space, a NEL, U+2028 or a vertical tab is blank here
+// as it is on the server. Ruby's `strip` is narrower (isRubyStripSpace): a
+// value the server strips and then reads with `presence` can survive the strip
+// and still be blank.
+func railsBlank(s string) bool {
+	return strings.TrimFunc(s, unicode.IsSpace) == ""
+}
+
+// notBlankValidator refuses a value the server reads as blank (railsBlank).
+//
+// It names the attribute and never echoes the value, unlike
+// stringvalidator.RegexMatches (see noControlCharsValidator): it guards
+// credentials, and a refused value is all whitespace, which reads as nothing
+// in a diagnostic anyway.
+type notBlankValidator struct {
+	// allowEmpty lets "" through, for a field where "" is how a configuration
+	// clears the value: only a non-empty blank is refused there.
+	allowEmpty bool
+	// detail says what the server would do with the blank, and what to write
+	// instead.
+	detail string
+}
+
+func (v notBlankValidator) Description(_ context.Context) string {
+	if v.allowEmpty {
+		return "must be empty or contain a non-whitespace character"
+	}
+	return "must contain a non-whitespace character"
+}
+
+func (v notBlankValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v notBlankValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := req.ConfigValue.ValueString()
+	if !railsBlank(value) || (v.allowEmpty && value == "") {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Blank Value", v.detail)
 }

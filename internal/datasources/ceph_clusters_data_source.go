@@ -266,8 +266,10 @@ func (d *cephClusterDataSource) Schema(_ context.Context, _ datasource.SchemaReq
 	attrs := cephClusterAttributes()
 	// fsid is the argument here, not a computed column.
 	attrs["fsid"] = schema.StringAttribute{
-		Description: "The cluster fsid -- the identifier, not a row id. Unique within your organization.",
-		Required:    true,
+		Description: "The cluster fsid -- the identifier, not a row id. Unique within your organization. " +
+			"An empty fsid is refused at plan time.",
+		Required:   true,
+		Validators: singleItemIDValidators(),
 	}
 	attrs["reporters"] = schema.ListNestedAttribute{
 		Description: "The per-host breakdown -- the \"Reporting Hosts\" table from the dashboard, which " +

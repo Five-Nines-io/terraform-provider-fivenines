@@ -117,16 +117,16 @@ resource "fivenines_instance" "mongo_x509" {
 - `memcached_host` (String) Memcached host.
 - `memcached_port` (Number) Memcached port (usually 11211).
 - `mongodb_auth_mechanism` (String) How the agent authenticates to MongoDB: `SCRAM-SHA-256`, `SCRAM-SHA-1` or `MONGODB-X509`, spelled exactly so. Null on the server negotiates SCRAM (SCRAM-SHA-256, else SCRAM-SHA-1); set `""` to return to that. `MONGODB-X509` takes its identity from the client certificate, so it needs `mongodb_tls = true` and a `mongodb_tls_certificate_key_file`.
-- `mongodb_auth_source` (String) The database the MongoDB user was created in. The server stores `admin` until one is set, so a blank value is refused: omit the attribute instead.
+- `mongodb_auth_source` (String) The database the MongoDB user was created in. The server stores `admin` until one is set, so a blank value (whitespace only, Unicode spaces included) is refused: omit the attribute instead.
 - `mongodb_enabled` (Boolean) Whether MongoDB monitoring is enabled. Each instance's agent reads its own `mongod` (agent 1.22.0 or later); a replica set's members are merged into one `fivenines_mongodb_deployment`.
 - `mongodb_host` (String) The instance's own `mongod`: a host name, an IP address (an IPv6 one with or without brackets), or an absolute unix socket path ending in `.sock` (at most 107 bytes; the API refuses one on a Windows host). Each agent reads the `mongod` of its own machine. The server stores `127.0.0.1` until one is set, so a blank value is refused: omit the attribute instead.
 - `mongodb_password` (String, Sensitive) MongoDB password. Write-only: the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
 - `mongodb_port` (Number) MongoDB port. The server stores `27017` until one is set.
 - `mongodb_tls` (Boolean) Whether the agent connects to MongoDB over TLS. Required by `MONGODB-X509`.
 - `mongodb_tls_allow_invalid_certificates` (Boolean) Whether the agent skips verifying the MongoDB server's TLS certificate. The server stores `false` until it is set.
-- `mongodb_tls_ca_file` (String) Path of a PEM CA bundle on the instance (e.g. `/etc/ssl/mongodb-ca.pem`). Unset, the agent uses its bundled public CAs. Set `""` to clear it.
-- `mongodb_tls_certificate_key_file` (String) Path of an unencrypted PEM client certificate and key on the instance. Required by `MONGODB-X509`. Set `""` to clear it.
-- `mongodb_username` (String) MongoDB user (it needs the `clusterMonitor` role on `admin`; `read` on `local` adds the oplog window). A username without a stored password is refused by the API, except under `MONGODB-X509`. Set `""` to clear it.
+- `mongodb_tls_ca_file` (String) Path of a PEM CA bundle on the instance (e.g. `/etc/ssl/mongodb-ca.pem`). Unset, the agent uses its bundled public CAs. Set `""` to clear it; any other blank value (whitespace only, Unicode spaces included) is refused.
+- `mongodb_tls_certificate_key_file` (String) Path of an unencrypted PEM client certificate and key on the instance. Required by `MONGODB-X509`. Set `""` to clear it; any other blank value (whitespace only, Unicode spaces included) is refused.
+- `mongodb_username` (String) MongoDB user (it needs the `clusterMonitor` role on `admin`; `read` on `local` adds the oplog window). A username without a stored password is refused by the API, except under `MONGODB-X509`. Set `""` to clear it; any other blank value (whitespace only, Unicode spaces included) is refused.
 - `mysql_database` (String) MySQL database to connect to.
 - `mysql_enabled` (Boolean) Whether MySQL/MariaDB monitoring is enabled.
 - `mysql_host` (String) MySQL host.

@@ -63,7 +63,7 @@ output "reporters_outside_the_majority" {
 
 ### Required
 
-- `id` (String) The deployment's uuid, as `fivenines_mongodb_deployments` lists it. A malformed id is a 404, never a 500; so is one outside the API key's reach.
+- `id` (String) The deployment's uuid, as `fivenines_mongodb_deployments` lists it. A malformed id is a 404, never a 500; so is one outside the API key's reach. An empty id is refused at plan time.
 
 ### Read-Only
 

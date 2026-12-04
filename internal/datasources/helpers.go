@@ -4,10 +4,23 @@ import (
 	"encoding/json"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
+
+// singleItemIDValidators guards the identifier a single-item data source
+// appends to its show path (fivenines_ceph_cluster, fivenines_proxmox_cluster,
+// fivenines_mongodb_deployment). An empty one turns GET /api/v1/<kind>/{id}
+// into GET /api/v1/<kind>/, the INDEX route, whose answer carries no
+// single-item key: the read would decode it into an empty object rather than
+// fail. The validator skips an unknown value, so an id taken from another
+// resource is checked once it is known, never refused at plan time.
+func singleItemIDValidators() []validator.String {
+	return []validator.String{stringvalidator.LengthAtLeast(1)}
+}
 
 func optionalString(s *string) types.String {
 	if s == nil {

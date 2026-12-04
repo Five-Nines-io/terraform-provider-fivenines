@@ -212,3 +212,44 @@ resource "fivenines_instance" "test" {
 		Steps:                    steps,
 	})
 }
+
+// The server strips ASCII whitespace only, then reads what is left with Rails'
+// `presence`, which counts Unicode spaces as blank (#82). A value of only such
+// spaces is stored as the default (host, auth source) or as null (username,
+// TLS files) and would read back different from the plan; a password made of
+// them is read as "keep the stored one". Each is refused at plan time, the
+// error naming the attribute, before anything reaches the wire.
+func TestInstancePlan_MongoDBRefusesUnicodeBlankValues(t *testing.T) {
+	planTest(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the API must not be called for a config that fails validation (%s %s)", r.Method, r.URL.Path)
+	})
+
+	cfg := func(setting string) string {
+		return providerConfig + `
+resource "fivenines_instance" "test" {
+  display_name = "db-01"
+  ` + setting + `
+}`
+	}
+	steps := []resource.TestStep{}
+	for _, tc := range []struct{ attribute, value, want string }{
+		{"mongodb_host", ` `, `stores a blank host as 127.0.0.1`},
+		{"mongodb_auth_source", ` `, `stores a\s+blank value as admin`},
+		{"mongodb_auth_source", ` 　`, `stores a\s+blank value as admin`},
+		{"mongodb_username", ` `, `stores a value of only\s+whitespace`},
+		{"mongodb_tls_ca_file", `　`, `stores a value of only\s+whitespace`},
+		{"mongodb_tls_certificate_key_file", `\u0085`, `stores a value of only\s+whitespace`},
+		{"mongodb_password", ` `, `must contain a non-whitespace character`},
+	} {
+		steps = append(steps, resource.TestStep{
+			Config: cfg(tc.attribute + ` = "` + tc.value + `"`),
+			// The source line Terraform quotes above the detail is the one
+			// that sets the attribute.
+			ExpectError: regexp.MustCompile(`(?s)\d+:\s+` + tc.attribute + ` = ".*` + tc.want),
+		})
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps:                    steps,
+	})
+}

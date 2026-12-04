@@ -68,7 +68,7 @@ data "fivenines_metric_query" "cluster_cpu" {
 
 ### Required
 
-- `id` (String) The cluster's uuid. NOT its `cluster_key` -- see `fivenines_proxmox_clusters`. A malformed id is a 404, never a 500.
+- `id` (String) The cluster's uuid. NOT its `cluster_key` -- see `fivenines_proxmox_clusters`. A malformed id is a 404, never a 500. An empty id is refused at plan time.
 
 ### Read-Only
 

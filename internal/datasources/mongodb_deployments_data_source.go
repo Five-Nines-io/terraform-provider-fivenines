@@ -261,8 +261,9 @@ func (d *mongodbDeploymentDataSource) Schema(_ context.Context, _ datasource.Sch
 	// id is the argument here, not a computed column.
 	attrs["id"] = schema.StringAttribute{
 		Description: "The deployment's uuid, as `fivenines_mongodb_deployments` lists it. A malformed id is " +
-			"a 404, never a 500; so is one outside the API key's reach.",
-		Required: true,
+			"a 404, never a 500; so is one outside the API key's reach. An empty id is refused at plan time.",
+		Required:   true,
+		Validators: singleItemIDValidators(),
 	}
 	attrs["members"] = schema.ListNestedAttribute{
 		Description: "The replica set's members by name, as the authoritative view last read them. Empty " +

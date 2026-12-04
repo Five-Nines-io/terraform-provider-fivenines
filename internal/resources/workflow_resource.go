@@ -366,8 +366,12 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 
 	id := state.ID.ValueInt64()
 
-	// The workflow endpoints do not document ETag/If-Match, so there is no
-	// optimistic locking to send and no 412 to retry.
+	// PATCH /api/v1/workflows/{id} honours If-Match: a tag whose write half no
+	// longer matches is a 412 and nothing is saved, and a success answers the
+	// new ETag (the write half moves on an edit or a new version, not on an
+	// evaluation). It is optional, and this resource does not send one, so the
+	// update is unconditional, as it always was, and there is no 412 to retry.
+	// fivenines_alert is where the provider sends If-Match.
 	// The PATCH answer is not used: a publish below can move the status on, so
 	// reconcileActive reads the workflow afresh.
 	if _, err := r.client.UpdateWorkflow(ctx, id, workflowUpdateInput(plan)); err != nil {

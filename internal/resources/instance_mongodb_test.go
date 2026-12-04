@@ -98,11 +98,18 @@ func TestInstanceSchema_MongoDBNormalizationIsRefusedAtPlan(t *testing.T) {
 	}{
 		{"mongodb_auth_mechanism", []string{"", "SCRAM-SHA-256", "SCRAM-SHA-1", "MONGODB-X509"},
 			[]string{"scram-sha-256", "PLAIN", "GSSAPI", " SCRAM-SHA-1"}},
-		{"mongodb_auth_source", []string{"admin", "monitoring"}, []string{"", " admin", "admin\n"}},
-		{"mongodb_host", []string{"127.0.0.1", "/run/mongod.sock"}, []string{"", " db1"}},
-		{"mongodb_username", []string{"", "fivenines"}, []string{" fivenines", "fivenines\t"}},
-		{"mongodb_tls_ca_file", []string{"", "/etc/ssl/ca.pem"}, []string{"/etc/ssl/ca.pem "}},
-		{"mongodb_tls_certificate_key_file", []string{"", "/etc/ssl/client.pem"}, []string{" /etc/ssl/client.pem"}},
+		// A value of only Unicode spaces survives the server's ASCII strip
+		// and then reads as blank to its `presence` (#82): stored as the
+		// default or as null, so refused like "". A Unicode space beside
+		// anything else is not blank and is stored as written.
+		{"mongodb_auth_source", []string{"admin", "monitoring", "\u00a0admin"},
+			[]string{"", " admin", "admin\n", "\u00a0", "\u2028\u3000"}},
+		{"mongodb_host", []string{"127.0.0.1", "/run/mongod.sock"}, []string{"", " db1", "\u00a0"}},
+		{"mongodb_username", []string{"", "fivenines", "five\u00a0nines"},
+			[]string{" fivenines", "fivenines\t", "\u00a0", "\u0085"}},
+		{"mongodb_tls_ca_file", []string{"", "/etc/ssl/ca.pem"}, []string{"/etc/ssl/ca.pem ", "\u00a0\u00a0"}},
+		{"mongodb_tls_certificate_key_file", []string{"", "/etc/ssl/client.pem"},
+			[]string{" /etc/ssl/client.pem", "\u2028"}},
 	} {
 		a := attr(tc.name)
 		for _, v := range tc.accepted {

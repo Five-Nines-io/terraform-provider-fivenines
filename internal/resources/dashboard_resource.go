@@ -301,15 +301,10 @@ func (r *dashboardResource) Delete(ctx context.Context, req resource.DeleteReque
 		if ok && apiErr.StatusCode == 404 {
 			return
 		}
-		if ok && apiErr.StatusCode == 422 {
-			resp.Diagnostics.AddError(
-				"Error deleting dashboard",
-				fmt.Sprintf("%s\n\nThe API refuses to delete an organization's last dashboard, because the "+
-					"dashboard navigation resolves to the first one and an organization with none has no "+
-					"dashboard page at all. Create another dashboard first.", err),
-			)
-			return
-		}
+		// No special case for a 422: the API used to refuse to delete an
+		// organization's last dashboard, and no longer does (the last one is
+		// deletable, as on the web). Its DELETE documents no 422 now, so any
+		// refusal is shown in the API's own words.
 		resp.Diagnostics.AddError("Error deleting dashboard", err.Error())
 	}
 }

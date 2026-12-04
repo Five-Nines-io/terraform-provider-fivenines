@@ -243,6 +243,57 @@ resource "fivenines_dashboard_visualization" "cve" {
 	})
 }
 
+// An unrelated edit of a CVE panel whose configuration leaves host_scope unset
+// never writes host_scope, so a scope chosen in the dashboard survives the
+// update instead of being overwritten by whatever state last held.
+func TestDashboardVisualizationPlan_UnsetHostScopeIsNotWrittenOnUpdate(t *testing.T) {
+	api := newFakeDashboardAPI()
+	planTest(t, api.handler())
+
+	config := func(title string) string {
+		return panelFieldsDashboard + `
+resource "fivenines_dashboard_visualization" "cve" {
+  dashboard_id = fivenines_dashboard.test.id
+  metric       = "cve_count"
+  chart_type   = "stat"
+  title        = "` + title + `"
+}`
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{{
+			Config: config("Open CVEs"),
+			Check:  resource.TestCheckResourceAttr("fivenines_dashboard_visualization.cve", "host_scope", "organization"),
+		}, {
+			PreConfig: func() {
+				api.mu.Lock()
+				defer api.mu.Unlock()
+				api.cveScopeSelected = true
+				api.renderHostScope()
+			},
+			Config: config("Open CVEs, scoped"),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("fivenines_dashboard_visualization.cve", "host_scope", "selected"),
+				func(_ *terraform.State) error {
+					api.mu.Lock()
+					defer api.mu.Unlock()
+					if got := api.lastPanelWrite["title"]; got != "Open CVEs, scoped" {
+						return fmt.Errorf("the update did not reach the API: title %v", got)
+					}
+					if v, sent := api.lastPanelWrite["host_scope"]; sent {
+						return fmt.Errorf("an unset host_scope was written on update: %v", v)
+					}
+					if !api.cveScopeSelected {
+						return fmt.Errorf("the scope chosen in the dashboard was overwritten")
+					}
+					return nil
+				},
+			),
+		}},
+	})
+}
+
 // A CVE panel's scope follows targets.hosts when host_scope is unset: naming
 // an instance makes it "selected", and the apply must accept that the planned
 // unknown resolved there rather than to the prior "organization".

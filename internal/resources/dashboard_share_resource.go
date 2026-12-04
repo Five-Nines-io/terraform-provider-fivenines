@@ -59,8 +59,12 @@ func (r *dashboardShareResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"signing in. Creating it mints the link, or adopts the one that already exists (sharing is " +
 			"idempotent, so a link already handed out keeps working). Destroying it revokes the link, " +
 			"including one first created with the dashboard's Share button; sharing again later mints a " +
-			"different URL, which is how a leaked link is rotated (`terraform apply -replace`). A link " +
-			"revoked in the dashboard plans a new one. Sharing takes more than editing: an " +
+			"different URL, which is how a leaked link is rotated (`terraform apply -replace`). Rotate " +
+			"destroy-then-create: under `create_before_destroy`, set here or inherited from a " +
+			"resource that depends on this one and sets it, the replacement adopts the old link and " +
+			"the destroy then revokes it, so the apply ends with no live link and the next plan " +
+			"shares the dashboard again. A link revoked in the dashboard plans a new one. Sharing " +
+			"takes more than editing: an " +
 			"organization-wide member whose role reads hosts, uptime monitors, tasks, network devices " +
 			"and incidents, over a token with the `write` scope. The same rule applies to writing a " +
 			"panel of a shared dashboard, so a token that may not share also may not change the panels " +

@@ -535,9 +535,11 @@ func visualizationInputFromPlan(plan, config *dashboardVisualizationModel) clien
 
 // hostScopeFromPlan sends the scope only when the configuration sets it. An
 // unset one is left out of the body, which the API reads as "derive it from
-// targets.hosts if those are sent, otherwise leave it alone": sending the
-// planned (prior) value back instead would re-assert a scope the dashboard may
-// have changed since.
+// targets.hosts if those are sent, otherwise leave it alone". Today an unset
+// Optional+Computed value plans as unknown on update, so the planned value
+// would be nil anyway; the gate is what keeps it that way if the attribute
+// ever gains UseStateForUnknown, which would plan the prior value and re-assert
+// a scope the dashboard may have changed since.
 func hostScopeFromPlan(planned, configured types.String) *string {
 	if configured.IsNull() {
 		return nil

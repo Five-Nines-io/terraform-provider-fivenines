@@ -1564,12 +1564,19 @@ func TestClient_GetUptimeMonitorStatus(t *testing.T) {
 		gotPath = r.URL.Path
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"uptime_monitor_status": map[string]interface{}{
-				"id":             "mon-uuid",
-				"status":         "up",
-				"last_check_at":  "2026-01-02T00:00:00Z",
-				"next_check_at":  "2026-01-02T00:01:00Z",
-				"last_error":     nil,
-				"ssl_expires_at": "2026-10-11T17:06:46Z",
+				"id":            "mon-uuid",
+				"status":        "up",
+				"last_check_at": "2026-01-02T00:00:00Z",
+				"next_check_at": "2026-01-02T00:01:00Z",
+				"last_error":    nil,
+				// The status payload has never carried this; decoding must not
+				// trip over it if it ever does.
+				"ssl_expires_at":   "2026-10-11T17:06:46Z",
+				"response_time_ms": 142,
+				"families": []interface{}{
+					map[string]interface{}{"family": "ipv4", "enabled": true, "status": "up", "last_result_at": "2026-01-02T00:00:00Z"},
+					map[string]interface{}{"family": "ipv6", "enabled": false, "status": nil, "last_result_at": nil},
+				},
 			},
 		})
 	})
@@ -1587,8 +1594,17 @@ func TestClient_GetUptimeMonitorStatus(t *testing.T) {
 	if status.LastError != nil {
 		t.Errorf("expected last_error nil, got %v", *status.LastError)
 	}
-	if status.SSLExpiresAt == nil || *status.SSLExpiresAt != "2026-10-11T17:06:46Z" {
-		t.Errorf("unexpected ssl_expires_at: %v", status.SSLExpiresAt)
+	if status.ResponseTimeMs == nil || *status.ResponseTimeMs != 142 {
+		t.Errorf("unexpected response_time_ms: %v", status.ResponseTimeMs)
+	}
+	if len(status.Families) != 2 {
+		t.Fatalf("expected two families, got %+v", status.Families)
+	}
+	if v4 := status.Families[0]; v4.Family != "ipv4" || !v4.Enabled || v4.Status == nil || *v4.Status != "up" || v4.LastResultAt == nil {
+		t.Errorf("unexpected ipv4 entry: %+v", v4)
+	}
+	if v6 := status.Families[1]; v6.Family != "ipv6" || v6.Enabled || v6.Status != nil || v6.LastResultAt != nil {
+		t.Errorf("unexpected ipv6 entry: %+v", v6)
 	}
 }
 

@@ -123,6 +123,11 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 				"confirmation_count": preserves, "keyword_absent": preserves,
 				"follow_redirects": preserves, "expected_status_codes": preserves,
 				"recovery_count": preserves, "probe_region_ids": preserves,
+				// Optional+Computed and sent only when the plan changes them
+				// (#57, #64): nil keeps the stored value. host_ids is cleared by
+				// the explicit [] a pointer to an empty slice sends, never by a
+				// null, which the API drops.
+				"ip_families": preserves, "host_ids": preserves,
 				// Protocol-scoped: switching protocol has to actively clear the
 				// previous protocol's settings (#9). The scalars clear with an
 				// explicit null; the two collection keys cannot — see clearsEmpty.
@@ -337,6 +342,9 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 			"dns_expected_records": preserves, "custom_headers": preserves,
 			"custom_body": dropsZero, "content_type": dropsZero,
 			"recovery_count": preserves,
+			// Sent only when configured; a new monitor links nothing, so an
+			// empty host_ids may as well be omitted.
+			"ip_families": preserves, "host_ids": preserves,
 		},
 	}, struct {
 		input  interface{}

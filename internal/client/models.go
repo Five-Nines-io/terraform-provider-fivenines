@@ -542,23 +542,31 @@ const StatusPaused = "paused"
 // prior state to tell an unset attribute from one a config pinned to "" — which
 // a pointer cannot express. Do not pointerise these without moving that logic.
 type UptimeMonitor struct {
-	ID                  string  `json:"id"` // UUID
-	Name                string  `json:"name"`
-	Protocol            string  `json:"protocol"`
-	Status              string  `json:"status"`
-	URL                 string  `json:"url"`
-	Hostname            string  `json:"hostname"`
-	Port                *int    `json:"port"`
-	HTTPMethod          string  `json:"http_method"`
-	IPVersion           string  `json:"ip_version"`
-	IntervalSeconds     int     `json:"interval_seconds"`
-	TimeoutSeconds      int     `json:"timeout_seconds"`
-	ConfirmationCount   int     `json:"confirmation_count"`
-	Keyword             string  `json:"keyword"`
-	KeywordAbsent       bool    `json:"keyword_absent"`
-	FollowRedirects     bool    `json:"follow_redirects"`
-	ExpectedStatusCodes []int   `json:"expected_status_codes"`
-	ProbeRegionIDs      []int64 `json:"probe_region_ids"`
+	ID         string `json:"id"` // UUID
+	Name       string `json:"name"`
+	Protocol   string `json:"protocol"`
+	Status     string `json:"status"`
+	URL        string `json:"url"`
+	Hostname   string `json:"hostname"`
+	Port       *int   `json:"port"`
+	HTTPMethod string `json:"http_method"`
+	// IPVersion is the deprecated alias of IPFamilies (#57): `auto` reads both.
+	IPVersion string `json:"ip_version"`
+	// IPFamilies is the versions the monitor checks, IPv4 first; Families the
+	// per-version state, [] on a monitor that runs a single check.
+	IPFamilies          []string              `json:"ip_families"`
+	Families            []UptimeMonitorFamily `json:"families"`
+	IntervalSeconds     int                   `json:"interval_seconds"`
+	TimeoutSeconds      int                   `json:"timeout_seconds"`
+	ConfirmationCount   int                   `json:"confirmation_count"`
+	Keyword             string                `json:"keyword"`
+	KeywordAbsent       bool                  `json:"keyword_absent"`
+	FollowRedirects     bool                  `json:"follow_redirects"`
+	ExpectedStatusCodes []int                 `json:"expected_status_codes"`
+	ProbeRegionIDs      []int64               `json:"probe_region_ids"`
+	// HostIDs is the instances the monitor is linked to (context only). The
+	// API always serialises it, [] when there is none.
+	HostIDs []string `json:"host_ids"`
 	// DNS protocol fields
 	DNSRecordType      string   `json:"dns_record_type"`
 	DNSExpectedRecords []string `json:"dns_expected_records"`
@@ -570,11 +578,69 @@ type UptimeMonitor struct {
 	RecoveryCount int `json:"recovery_count"`
 	// Read-only
 	SSLExpiresAt *string `json:"ssl_expires_at"`
-	LastError    *string `json:"last_error"`
-	NextCheckAt  *string `json:"next_check_at"`
-	LastCheckAt  *string `json:"last_check_at"`
-	CreatedAt    string  `json:"created_at"`
-	UpdatedAt    string  `json:"updated_at"`
+	// SSLIssuedAt is the notBefore of the certificate SSLExpiresAt reports, and
+	// SSLCertificate its details; both null until a check has read them.
+	SSLIssuedAt    *string                   `json:"ssl_issued_at"`
+	SSLCertificate *UptimeMonitorCertificate `json:"ssl_certificate"`
+	LastError      *string                   `json:"last_error"`
+	NextCheckAt    *string                   `json:"next_check_at"`
+	LastCheckAt    *string                   `json:"last_check_at"`
+	CreatedAt      string                    `json:"created_at"`
+	UpdatedAt      string                    `json:"updated_at"`
+}
+
+// UptimeMonitorFamily is one IP version of a monitor that checks each version
+// separately (the `families` entries of the UptimeMonitor schema). Status is
+// null while the version is off, and DisabledReason says why.
+type UptimeMonitorFamily struct {
+	Family         string                    `json:"family"`
+	Enabled        bool                      `json:"enabled"`
+	Status         *string                   `json:"status"`
+	DisabledReason *string                   `json:"disabled_reason"`
+	Address        *string                   `json:"address"`
+	LastResultAt   *string                   `json:"last_result_at"`
+	LastError      *string                   `json:"last_error"`
+	Certificate    *UptimeMonitorCertificate `json:"certificate"`
+}
+
+// UptimeMonitorCertificate is the UptimeMonitorCertificate schema: a TLS
+// certificate as the checks read it. Every detail is nullable, and the two
+// name lists tell null ("not read") from [] ("a certificate naming none"), so
+// they stay plain slices: JSON null decodes to nil, [] to an empty slice.
+type UptimeMonitorCertificate struct {
+	Fingerprint        *string                         `json:"fingerprint"`
+	CommonName         *string                         `json:"common_name"`
+	DNSNames           []string                        `json:"dns_names"`
+	IPAddresses        []string                        `json:"ip_addresses"`
+	NamesTruncated     *bool                           `json:"names_truncated"`
+	Serial             *string                         `json:"serial"`
+	Issuer             *string                         `json:"issuer"`
+	IssuedAt           *string                         `json:"issued_at"`
+	ExpiresAt          *string                         `json:"expires_at"`
+	SignatureAlgorithm *string                         `json:"signature_algorithm"`
+	PublicKey          *UptimeMonitorPublicKey         `json:"public_key"`
+	TLSVersion         *string                         `json:"tls_version"`
+	Cipher             *string                         `json:"cipher"`
+	Chain              []UptimeMonitorCertificateChain `json:"chain"`
+}
+
+// UptimeMonitorPublicKey is a certificate's public key type and size, never
+// the key itself.
+type UptimeMonitorPublicKey struct {
+	Type  *string `json:"type"`
+	Bits  *int64  `json:"bits"`
+	Curve *string `json:"curve"`
+}
+
+// UptimeMonitorCertificateChain is one certificate of the chain the server
+// sent, leaf first.
+type UptimeMonitorCertificateChain struct {
+	Subject     *string `json:"subject"`
+	Issuer      *string `json:"issuer"`
+	Fingerprint *string `json:"fingerprint"`
+	IssuedAt    *string `json:"issued_at"`
+	ExpiresAt   *string `json:"expires_at"`
+	IsCA        *bool   `json:"is_ca"`
 }
 
 // CreateUptimeMonitorInput is the request body for creating an uptime monitor.
@@ -586,6 +652,7 @@ type CreateUptimeMonitorInput struct {
 	Port                *int              `json:"port,omitempty"`
 	HTTPMethod          string            `json:"http_method,omitempty"`
 	IPVersion           string            `json:"ip_version,omitempty"`
+	IPFamilies          []string          `json:"ip_families,omitempty"`
 	IntervalSeconds     *int              `json:"interval_seconds,omitempty"`
 	TimeoutSeconds      *int              `json:"timeout_seconds,omitempty"`
 	ConfirmationCount   *int              `json:"confirmation_count,omitempty"`
@@ -594,6 +661,7 @@ type CreateUptimeMonitorInput struct {
 	FollowRedirects     *bool             `json:"follow_redirects,omitempty"`
 	ExpectedStatusCodes []int             `json:"expected_status_codes,omitempty"`
 	ProbeRegionIDs      []int64           `json:"probe_region_ids,omitempty"`
+	HostIDs             []string          `json:"host_ids,omitempty"`
 	DNSRecordType       string            `json:"dns_record_type,omitempty"`
 	DNSExpectedRecords  []string          `json:"dns_expected_records,omitempty"`
 	CustomHeaders       map[string]string `json:"custom_headers,omitempty"`
@@ -645,6 +713,16 @@ type UpdateUptimeMonitorInput struct {
 	// place while the plan holds a known [].
 	ProbeRegionIDs *[]int64 `json:"probe_region_ids,omitempty"`
 
+	// The IP versions (#57) and the instance links (#64) are sent only when
+	// the plan changes them, so nil omits the key and keeps the stored value.
+	// Both are pointers so that an empty list could travel: host_ids clears
+	// with [] (the API drops a null on it, a silent no-op), and ip_families
+	// never is empty (its validator refuses [], which the API answers 422).
+	// IPFamilies and IPVersion are never both set: the schema makes the two
+	// attributes conflict, and the plan modifier leaves the other one unknown.
+	IPFamilies *[]string `json:"ip_families,omitempty"`
+	HostIDs    *[]string `json:"host_ids,omitempty"`
+
 	// Protocol-scoped SCALARS: nil marshals as null and clears the stored value.
 	// `NilClass` is a Rails permitted scalar, so strong params keeps the null and
 	// the assignment goes through.
@@ -680,13 +758,31 @@ type UpdateUptimeMonitorInput struct {
 //
 // Every optional field is a pointer so that a key the API omits decodes to nil
 // and surfaces as null rather than as a misleading zero value.
+//
+// It has no ssl_expires_at: the endpoint has never served one (its first
+// version, fivenines_server #967, rendered id, status, response_time_ms,
+// last_error, last_check_at and next_check_at), so the field this struct used
+// to decode was always nil. The certificate's expiry is on UptimeMonitor.
 type UptimeMonitorStatus struct {
-	ID           string  `json:"id"`
-	Status       string  `json:"status"`
-	LastCheckAt  *string `json:"last_check_at"`
-	NextCheckAt  *string `json:"next_check_at"`
-	LastError    *string `json:"last_error"`
-	SSLExpiresAt *string `json:"ssl_expires_at"`
+	ID          string  `json:"id"`
+	Status      string  `json:"status"`
+	LastCheckAt *string `json:"last_check_at"`
+	NextCheckAt *string `json:"next_check_at"`
+	LastError   *string `json:"last_error"`
+	// ResponseTimeMs is the last SUCCESSFUL check's latency: a failing check
+	// does not move it, so a monitor that is down reports the latency from
+	// before the outage.
+	ResponseTimeMs *int64                      `json:"response_time_ms"`
+	Families       []UptimeMonitorStatusFamily `json:"families"`
+}
+
+// UptimeMonitorStatusFamily is one IP version in the status payload: a
+// narrower entry than UptimeMonitorFamily.
+type UptimeMonitorStatusFamily struct {
+	Family       string  `json:"family"`
+	Enabled      bool    `json:"enabled"`
+	Status       *string `json:"status"`
+	LastResultAt *string `json:"last_result_at"`
 }
 
 // ListUptimeMonitorsOptions holds the index filters accepted by
@@ -702,6 +798,8 @@ type ListUptimeMonitorsOptions struct {
 	Query string
 	// UpdatedSince returns only monitors updated at or after this ISO8601 timestamp.
 	UpdatedSince string
+	// HostID returns only the monitors linked to this instance (a uuid).
+	HostID string
 	// Order is the column to sort by, Direction is "asc" or "desc".
 	Order     string
 	Direction string

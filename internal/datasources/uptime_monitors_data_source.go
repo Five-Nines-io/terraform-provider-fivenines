@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/uptimeattr"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -22,6 +23,7 @@ type uptimeMonitorsModel struct {
 	Protocol     types.String              `tfsdk:"protocol"`
 	Query        types.String              `tfsdk:"query"`
 	UpdatedSince types.String              `tfsdk:"updated_since"`
+	HostID       types.String              `tfsdk:"host_id"`
 	Order        types.String              `tfsdk:"order"`
 	Direction    types.String              `tfsdk:"direction"`
 	Monitors     []uptimeMonitorEntryModel `tfsdk:"monitors"`
@@ -37,10 +39,15 @@ type uptimeMonitorEntryModel struct {
 	Hostname        types.String `tfsdk:"hostname"`
 	Port            types.Int64  `tfsdk:"port"`
 	IntervalSeconds types.Int64  `tfsdk:"interval_seconds"`
+	IPFamilies      types.List   `tfsdk:"ip_families"`
+	Families        types.List   `tfsdk:"families"`
+	HostIDs         types.List   `tfsdk:"host_ids"`
 	LastCheckAt     types.String `tfsdk:"last_check_at"`
 	NextCheckAt     types.String `tfsdk:"next_check_at"`
 	LastError       types.String `tfsdk:"last_error"`
 	SSLExpiresAt    types.String `tfsdk:"ssl_expires_at"`
+	SSLIssuedAt     types.String `tfsdk:"ssl_issued_at"`
+	SSLCertificate  types.Object `tfsdk:"ssl_certificate"`
 	CreatedAt       types.String `tfsdk:"created_at"`
 	UpdatedAt       types.String `tfsdk:"updated_at"`
 }
@@ -59,10 +66,11 @@ func (d *uptimeMonitorsDataSource) Schema(_ context.Context, _ datasource.Schema
 			"are combined; omitting them returns every monitor.",
 		Attributes: map[string]schema.Attribute{
 			"status": schema.StringAttribute{
-				Description: `Only return monitors in this status: "unknown", "up", "down", "paused" or "recovering".`,
-				Optional:    true,
+				Description: `Only return monitors in this status: "unknown", "up", "down", "paused", ` +
+					`"recovering" or "degraded".`,
+				Optional: true,
 				Validators: []validator.String{
-					stringvalidator.OneOf("unknown", "up", "down", "paused", "recovering"),
+					stringvalidator.OneOf("unknown", "up", "down", "paused", "recovering", "degraded"),
 				},
 			},
 			"protocol": schema.StringAttribute{
@@ -80,6 +88,13 @@ func (d *uptimeMonitorsDataSource) Schema(_ context.Context, _ datasource.Schema
 			"updated_since": schema.StringAttribute{
 				Description: "Only return monitors updated at or after this ISO8601 timestamp.",
 				Optional:    true,
+			},
+			"host_id": schema.StringAttribute{
+				Description: "Only return monitors linked to this instance (its UUID, such as " +
+					"`fivenines_instance.<name>.id`), through the monitor's host_ids. The API refuses an id " +
+					"that is malformed or names no instance the token can see, rather than returning no " +
+					"monitor.",
+				Optional: true,
 			},
 			"order": schema.StringAttribute{
 				Description: `Column to sort by: "created_at", "updated_at" or "name". Defaults to "created_at".`,
@@ -113,7 +128,7 @@ func (d *uptimeMonitorsDataSource) Schema(_ context.Context, _ datasource.Schema
 							Computed:    true,
 						},
 						"status": schema.StringAttribute{
-							Description: `Current status: "unknown", "up", "down", "paused" or "recovering".`,
+							Description: `Current status: "unknown", "up", "down", "paused", "recovering" or "degraded".`,
 							Computed:    true,
 						},
 						"paused": schema.BoolAttribute{
@@ -136,6 +151,24 @@ func (d *uptimeMonitorsDataSource) Schema(_ context.Context, _ datasource.Schema
 							Description: "Check interval in seconds.",
 							Computed:    true,
 						},
+						"ip_families": schema.ListAttribute{
+							Description: `The IP versions the monitor checks, IPv4 first: "ipv4", "ipv6" or both.`,
+							Computed:    true,
+							ElementType: types.StringType,
+						},
+						"families": schema.ListNestedAttribute{
+							Description: "One entry per IP version on a monitor that checks IPv4 and IPv6 " +
+								"separately; empty on a monitor that runs a single check.",
+							Computed: true,
+							NestedObject: schema.NestedAttributeObject{
+								Attributes: computedNestedAttributes(uptimeattr.FamilyFields),
+							},
+						},
+						"host_ids": schema.ListAttribute{
+							Description: "IDs of the instances the monitor is linked to; empty when none.",
+							Computed:    true,
+							ElementType: types.StringType,
+						},
 						"last_check_at": schema.StringAttribute{
 							Description: "Last check time.",
 							Computed:    true,
@@ -151,6 +184,18 @@ func (d *uptimeMonitorsDataSource) Schema(_ context.Context, _ datasource.Schema
 						"ssl_expires_at": schema.StringAttribute{
 							Description: "SSL certificate expiration date.",
 							Computed:    true,
+						},
+						"ssl_issued_at": schema.StringAttribute{
+							Description: "When the certificate whose expiry ssl_expires_at reports was issued " +
+								"(its `notBefore`); null until a check has read it.",
+							Computed: true,
+						},
+						"ssl_certificate": schema.SingleNestedAttribute{
+							Description: "The details of the certificate whose expiry ssl_expires_at reports; " +
+								"null when they are not kept (a monitor that has only ever run a single check), " +
+								"before a certificate is seen, and for a non-TLS monitor.",
+							Computed:   true,
+							Attributes: computedNestedAttributes(uptimeattr.CertificateFields),
 						},
 						"created_at": schema.StringAttribute{
 							Description: "Creation timestamp.",
@@ -183,6 +228,7 @@ func (d *uptimeMonitorsDataSource) Read(ctx context.Context, req datasource.Read
 		Protocol:     state.Protocol.ValueString(),
 		Query:        state.Query.ValueString(),
 		UpdatedSince: state.UpdatedSince.ValueString(),
+		HostID:       state.HostID.ValueString(),
 		Order:        state.Order.ValueString(),
 		Direction:    state.Direction.ValueString(),
 	}
@@ -207,10 +253,15 @@ func (d *uptimeMonitorsDataSource) Read(ctx context.Context, req datasource.Read
 			URL:             types.StringValue(m.URL),
 			Hostname:        types.StringValue(m.Hostname),
 			IntervalSeconds: types.Int64Value(int64(m.IntervalSeconds)),
+			IPFamilies:      uptimeattr.StringListValue(m.IPFamilies),
+			Families:        uptimeattr.FamiliesValue(m.Families),
+			HostIDs:         uptimeattr.StringListValue(m.HostIDs),
 			LastCheckAt:     optionalString(m.LastCheckAt),
 			NextCheckAt:     optionalString(m.NextCheckAt),
 			LastError:       optionalString(m.LastError),
 			SSLExpiresAt:    optionalString(m.SSLExpiresAt),
+			SSLIssuedAt:     optionalString(m.SSLIssuedAt),
+			SSLCertificate:  uptimeattr.CertificateValue(m.SSLCertificate),
 			CreatedAt:       types.StringValue(m.CreatedAt),
 			UpdatedAt:       types.StringValue(m.UpdatedAt),
 		}

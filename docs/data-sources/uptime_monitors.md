@@ -34,6 +34,11 @@ data "fivenines_uptime_monitors" "recently_changed" {
   updated_since = "2026-01-01T00:00:00Z"
 }
 
+# The monitors linked to an instance (through their host_ids).
+data "fivenines_uptime_monitors" "for_db" {
+  host_id = fivenines_instance.db.id
+}
+
 output "down_urls" {
   value = data.fivenines_uptime_monitors.failing_https.monitors[*].url
 }
@@ -45,10 +50,11 @@ output "down_urls" {
 ### Optional
 
 - `direction` (String) Sort direction: "asc" or "desc". Defaults to "desc", newest first.
+- `host_id` (String) Only return monitors linked to this instance (its UUID, such as `fivenines_instance.<name>.id`), through the monitor's host_ids. The API refuses an id that is malformed or names no instance the token can see, rather than returning no monitor.
 - `order` (String) Column to sort by: "created_at", "updated_at" or "name". Defaults to "created_at".
 - `protocol` (String) Only return monitors using this protocol: "https", "tcp", "icmp" or "dns".
 - `query` (String) Case-insensitive substring match on the monitor name (the API's `q` filter). It does not search the URL or hostname.
-- `status` (String) Only return monitors in this status: "unknown", "up", "down", "paused" or "recovering".
+- `status` (String) Only return monitors in this status: "unknown", "up", "down", "paused", "recovering" or "degraded".
 - `updated_since` (String) Only return monitors updated at or after this ISO8601 timestamp.
 
 ### Read-Only
@@ -61,9 +67,12 @@ output "down_urls" {
 Read-Only:
 
 - `created_at` (String) Creation timestamp.
+- `families` (Attributes List) One entry per IP version on a monitor that checks IPv4 and IPv6 separately; empty on a monitor that runs a single check. (see [below for nested schema](#nestedatt--monitors--families))
+- `host_ids` (List of String) IDs of the instances the monitor is linked to; empty when none.
 - `hostname` (String) Monitored hostname, for tcp/icmp/dns monitors.
 - `id` (String) Unique identifier (UUID).
 - `interval_seconds` (Number) Check interval in seconds.
+- `ip_families` (List of String) The IP versions the monitor checks, IPv4 first: "ipv4", "ipv6" or both.
 - `last_check_at` (String) Last check time.
 - `last_error` (String) Last error message.
 - `name` (String) Monitor name.
@@ -71,7 +80,110 @@ Read-Only:
 - `paused` (Boolean) Whether the monitor is currently paused.
 - `port` (Number) Monitored port, for tcp monitors.
 - `protocol` (String) Protocol being monitored.
+- `ssl_certificate` (Attributes) The details of the certificate whose expiry ssl_expires_at reports; null when they are not kept (a monitor that has only ever run a single check), before a certificate is seen, and for a non-TLS monitor. (see [below for nested schema](#nestedatt--monitors--ssl_certificate))
 - `ssl_expires_at` (String) SSL certificate expiration date.
-- `status` (String) Current status: "unknown", "up", "down", "paused" or "recovering".
+- `ssl_issued_at` (String) When the certificate whose expiry ssl_expires_at reports was issued (its `notBefore`); null until a check has read it.
+- `status` (String) Current status: "unknown", "up", "down", "paused", "recovering" or "degraded".
 - `updated_at` (String) Last update timestamp.
 - `url` (String) Monitored URL, for https monitors.
+
+<a id="nestedatt--monitors--families"></a>
+### Nested Schema for `monitors.families`
+
+Read-Only:
+
+- `address` (String) The last address this version's check tried (after any redirect, so possibly another host's); null before its first result.
+- `certificate` (Attributes) This version's TLS certificate as its checks read it; null until one is seen, and for a non-TLS monitor. (see [below for nested schema](#nestedatt--monitors--families--certificate))
+- `disabled_reason` (String) Why the version is off: "customer" (switched off), "rollout_failed" (left off by its trial checks or by a re-check after a target edit; it may answer now), "no_record" (the host has no address of that version) or "kept_ip_version" (the monitor's earlier ip_version setting kept it off). Null while it is on.
+- `enabled` (Boolean) Whether this version is checked.
+- `family` (String) The IP version: "ipv4" or "ipv6".
+- `last_error` (String) This version's last error.
+- `last_result_at` (String) When this version's last result landed.
+- `status` (String) This version's verdict: "unknown", "up", "down" or "recovering"; null while it is off.
+
+<a id="nestedatt--monitors--families--certificate"></a>
+### Nested Schema for `monitors.families.certificate`
+
+Read-Only:
+
+- `chain` (Attributes List) The chain the server sent, leaf first. (see [below for nested schema](#nestedatt--monitors--families--certificate--chain))
+- `cipher` (String) The cipher suite the check's connection negotiated.
+- `common_name` (String) The subject's common name (CN), null when it has none.
+- `dns_names` (List of String) The DNS names in its subjectAltName, at most 100. Null when not read; an empty list is a certificate naming none.
+- `expires_at` (String) Its `notAfter`.
+- `fingerprint` (String) SHA-256 of the certificate's DER encoding, hex.
+- `ip_addresses` (List of String) The IP addresses in its subjectAltName, at most 100. Null when not read; an empty list is a certificate naming none.
+- `issued_at` (String) Its `notBefore`.
+- `issuer` (String) The issuer's distinguished name.
+- `names_truncated` (Boolean) True when a name was left out of the two lists: more than 100 of a kind, or a name longer than 253 characters.
+- `public_key` (Attributes) The public key's type and size, never the key itself. (see [below for nested schema](#nestedatt--monitors--families--certificate--public_key))
+- `serial` (String) The serial number, uppercase hex.
+- `signature_algorithm` (String) OpenSSL's name of the algorithm the issuer signed it with (a SHA-1 one reads `sha1WithRSAEncryption`).
+- `tls_version` (String) The TLS version the check's connection negotiated.
+
+<a id="nestedatt--monitors--families--certificate--chain"></a>
+### Nested Schema for `monitors.families.certificate.chain`
+
+Read-Only:
+
+- `expires_at` (String) Its `notAfter`.
+- `fingerprint` (String) SHA-256 of the certificate's DER encoding, hex.
+- `is_ca` (Boolean) Whether it is a CA certificate.
+- `issued_at` (String) Its `notBefore`.
+- `issuer` (String) The certificate's issuer.
+- `subject` (String) The certificate's subject.
+
+
+<a id="nestedatt--monitors--families--certificate--public_key"></a>
+### Nested Schema for `monitors.families.certificate.public_key`
+
+Read-Only:
+
+- `bits` (Number) The key size in bits; null for a key read with no size (Ed25519).
+- `curve` (String) An EC key's curve (P-256, P-384, P-521, else OpenSSL's name).
+- `type` (String) RSA, EC, DSA, or the key's algorithm name (ED25519).
+
+
+
+
+<a id="nestedatt--monitors--ssl_certificate"></a>
+### Nested Schema for `monitors.ssl_certificate`
+
+Read-Only:
+
+- `chain` (Attributes List) The chain the server sent, leaf first. (see [below for nested schema](#nestedatt--monitors--ssl_certificate--chain))
+- `cipher` (String) The cipher suite the check's connection negotiated.
+- `common_name` (String) The subject's common name (CN), null when it has none.
+- `dns_names` (List of String) The DNS names in its subjectAltName, at most 100. Null when not read; an empty list is a certificate naming none.
+- `expires_at` (String) Its `notAfter`.
+- `fingerprint` (String) SHA-256 of the certificate's DER encoding, hex.
+- `ip_addresses` (List of String) The IP addresses in its subjectAltName, at most 100. Null when not read; an empty list is a certificate naming none.
+- `issued_at` (String) Its `notBefore`.
+- `issuer` (String) The issuer's distinguished name.
+- `names_truncated` (Boolean) True when a name was left out of the two lists: more than 100 of a kind, or a name longer than 253 characters.
+- `public_key` (Attributes) The public key's type and size, never the key itself. (see [below for nested schema](#nestedatt--monitors--ssl_certificate--public_key))
+- `serial` (String) The serial number, uppercase hex.
+- `signature_algorithm` (String) OpenSSL's name of the algorithm the issuer signed it with (a SHA-1 one reads `sha1WithRSAEncryption`).
+- `tls_version` (String) The TLS version the check's connection negotiated.
+
+<a id="nestedatt--monitors--ssl_certificate--chain"></a>
+### Nested Schema for `monitors.ssl_certificate.chain`
+
+Read-Only:
+
+- `expires_at` (String) Its `notAfter`.
+- `fingerprint` (String) SHA-256 of the certificate's DER encoding, hex.
+- `is_ca` (Boolean) Whether it is a CA certificate.
+- `issued_at` (String) Its `notBefore`.
+- `issuer` (String) The certificate's issuer.
+- `subject` (String) The certificate's subject.
+
+
+<a id="nestedatt--monitors--ssl_certificate--public_key"></a>
+### Nested Schema for `monitors.ssl_certificate.public_key`
+
+Read-Only:
+
+- `bits` (Number) The key size in bits; null for a key read with no size (Ed25519).
+- `curve` (String) An EC key's curve (P-256, P-384, P-521, else OpenSSL's name).
+- `type` (String) RSA, EC, DSA, or the key's algorithm name (ED25519).

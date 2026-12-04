@@ -184,3 +184,35 @@ func TestAlertPlan_RenameAfterAConcurrentPublishIs412(t *testing.T) {
 		t.Errorf("the stale rename was written: name %q", fake.name)
 	}
 }
+
+// Value: protects=`active = true` leaves the published alert active (no pause), and turning it off pauses it without publishing; fails_when=reconcileWorkflowActive ignores wantActive or Update republishes on an active-only change; why_new=every other alert test keeps the default active = false on create; seam=none; no_claim=the publish-then-pause window under active = false (fivenines_server#2786)
+func TestAlertPlan_ActiveThenPaused(t *testing.T) {
+	fake := newAlertFake()
+	planTest(t, fake.serve)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: alertPlanConfig("tf-acc-alert", planAlert, "  active = true\n"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_alert.test", "active", "true"),
+					resource.TestCheckResourceAttr("fivenines_alert.test", "status", "active"),
+				),
+			},
+			{
+				Config: alertPlanConfig("tf-acc-alert", planAlert, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("fivenines_alert.test", plancheck.ResourceActionUpdate),
+				}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_alert.test", "active", "false"),
+					resource.TestCheckResourceAttr("fivenines_alert.test", "status", "paused"),
+				),
+			},
+		},
+	})
+	if puts, _, _ := fake.counts(); puts != 1 {
+		t.Errorf("%d alert writes, want 1: turning active off publishes nothing", puts)
+	}
+}

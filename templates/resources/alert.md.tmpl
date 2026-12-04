@@ -51,7 +51,10 @@ your `alert_json` while every value in it is still in the read back:
 When a value you wrote is no longer read back (the alert was edited in the
 dashboard), or when the read back changed since the last refresh (a destination
 added there), the state takes the server's read back and the plan shows the
-difference as drift. The next apply writes your alert again.
+difference as drift. The next apply writes your alert again. The server
+derives the read back on every read, so a FiveNines release that changes how an
+alert reads back (a new default filled in, for example) shows the same way:
+one apply publishes each alert again, and the plans after it are empty.
 
 An apply sends the ETag of the last refresh as `If-Match`: if the alert was
 published since (in the dashboard, or by another client), nothing is written

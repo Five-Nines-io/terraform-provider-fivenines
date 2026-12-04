@@ -550,6 +550,45 @@ resource "fivenines_alert" "test" {
 			t.Errorf("%d alert writes and %d patches, want none", puts, patches)
 		}
 	})
+
+	// The same, on an alert made in the dashboard (unmarked): the one update
+	// marks it with a PATCH and publishes nothing.
+	t.Run("the read back verbatim, unmarked", func(t *testing.T) {
+		fake := newAlertFake()
+		fake.seed(seeded)
+		planTest(t, fake.serve)
+		read, _ := json.Marshal(fake.readBack())
+		cfg := providerConfig + fmt.Sprintf(`
+resource "fivenines_alert" "test" {
+  name       = "tf-acc-alert"
+  alert_json = %s
+}
+`, jsonHCL(string(read)))
+
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{
+					Config:             cfg,
+					ResourceName:       "fivenines_alert.test",
+					ImportState:        true,
+					ImportStateId:      "42",
+					ImportStatePersist: true,
+				},
+				{
+					Config: cfg,
+					ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("fivenines_alert.test", plancheck.ResourceActionUpdate),
+					}},
+					Check: resource.TestCheckResourceAttr("fivenines_alert.test", "managed_by", "terraform"),
+				},
+				{Config: cfg, PlanOnly: true},
+			},
+		})
+		if puts, patches, _ := fake.counts(); puts != 0 || patches != 1 {
+			t.Errorf("%d alert writes and %d patches, want 0 and 1", puts, patches)
+		}
+	})
 }
 
 // A publish made between the refresh and the write is a 412, with what to do,
@@ -631,8 +670,8 @@ func TestAlertPlan_AlertNullIsAnError(t *testing.T) {
 	})
 }
 
-// alert_json must be one JSON object: refused at plan time, before anything is
-// created.
+// alert_json must be one JSON object: refused by the plan itself (the
+// validator's wording, not the apply's), before anything is created.
 func TestAlertPlan_AlertJSONMustBeAnObject(t *testing.T) {
 	fake := newAlertFake()
 	planTest(t, fake.serve)
@@ -640,7 +679,13 @@ func TestAlertPlan_AlertJSONMustBeAnObject(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{{
 			Config:      providerConfig + "resource \"fivenines_alert\" \"test\" {\n  name = \"tf-acc-alert\"\n  alert_json = jsonencode([1])\n}\n",
-			ExpectError: regexp.MustCompile(`must be a JSON object`),
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`Invalid alert_json(?s:.*)alert_json must be one JSON object`),
 		}},
 	})
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.exists {
+		t.Error("the refused plan created a workflow")
+	}
 }

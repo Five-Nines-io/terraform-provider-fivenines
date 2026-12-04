@@ -1945,15 +1945,19 @@ type UpdateOrganizationMemberInput struct {
 // acceptance token is never serialized by the API: holding it is enough to join
 // the organization.
 type OrganizationInvitation struct {
-	ID         int64   `json:"id"`
-	Email      string  `json:"email"`
-	Role       string  `json:"role"`
-	Status     string  `json:"status"`
-	InvitedBy  *string `json:"invited_by"`
-	ExpiresAt  string  `json:"expires_at"`
-	AcceptedAt *string `json:"accepted_at"`
-	CreatedAt  string  `json:"created_at"`
-	UpdatedAt  string  `json:"updated_at"`
+	ID        int64   `json:"id"`
+	Email     string  `json:"email"`
+	Role      string  `json:"role"`
+	Status    string  `json:"status"`
+	InvitedBy *string `json:"invited_by"`
+	ExpiresAt string  `json:"expires_at"`
+	// ExpiresInHours is how long the link lasts as it was sent, in whole
+	// hours: what the invite asked for, 168 (7 days) by default. A resend gives
+	// the new link the same lifetime.
+	ExpiresInHours *int64  `json:"expires_in_hours"`
+	AcceptedAt     *string `json:"accepted_at"`
+	CreatedAt      string  `json:"created_at"`
+	UpdatedAt      string  `json:"updated_at"`
 }
 
 // CreateOrganizationInvitationInput invites an address. The endpoint is an
@@ -1965,6 +1969,11 @@ type CreateOrganizationInvitationInput struct {
 	// a value and the zero string never reaches the tag. There is nothing to
 	// clear on an invitation that does not exist yet.
 	Role string `json:"role,omitempty"`
+	// ExpiresInHours is the link's lifetime, 1 to 336. Omitted, the server
+	// uses 168. The endpoint is an upsert that re-sends the invitation, so a
+	// re-send for a role change must carry the current value or the link's
+	// lifetime silently falls back to the default.
+	ExpiresInHours *int64 `json:"expires_in_hours,omitempty"`
 }
 
 // SecurityPolicy is the organization's sign-in policy. Read-only over the API:

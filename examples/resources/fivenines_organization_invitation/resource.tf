@@ -4,13 +4,16 @@ resource "fivenines_organization_invitation" "new_hire" {
   role  = "member"
 }
 
+# The link lasts 7 days unless expires_in_hours says otherwise (1 to 336 hours).
+# Changing it sends a new invitation.
 resource "fivenines_organization_invitation" "new_admin" {
-  email = "lead@acme.com"
-  role  = "admin"
+  email            = "lead@acme.com"
+  role             = "admin"
+  expires_in_hours = 48
 }
 
-# Invitations last 7 days. `status` reads "expired" after that, and "accepted"
-# once the person joins — at which point the invitation has done its job and
+# `status` reads "expired" once the link lapses, and "accepted" once the person
+# joins: at which point the invitation has done its job and
 # fivenines_organization_member takes over managing them.
 output "new_hire_status" {
   value = fivenines_organization_invitation.new_hire.status

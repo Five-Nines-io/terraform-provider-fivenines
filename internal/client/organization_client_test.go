@@ -531,3 +531,48 @@ func TestClient_GetOrganizationSAML_Configured(t *testing.T) {
 		t.Errorf("expected 2 domains, got %v", saml.Domains)
 	}
 }
+
+// expires_in_hours is sent only when set (the server uses 168 otherwise) and
+// read back from every invitation.
+func TestClient_CreateOrganizationInvitation_ExpiresInHours(t *testing.T) {
+	var bodies []map[string]map[string]interface{}
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]map[string]interface{}
+		json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		hours := 168.0
+		if v, ok := body["invitation"]["expires_in_hours"].(float64); ok {
+			hours = v
+		}
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(map[string]interface{}{"invitation": map[string]interface{}{
+			"id": 12, "email": "newhire@acme.com", "role": "member", "status": "pending",
+			"expires_at": "2026-09-04T00:00:00Z", "expires_in_hours": hours,
+		}})
+	})
+
+	hours := int64(72)
+	inv, err := c.CreateOrganizationInvitation(context.Background(), CreateOrganizationInvitationInput{
+		Email: "newhire@acme.com", ExpiresInHours: &hours,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := bodies[0]["invitation"]["expires_in_hours"]; got != float64(72) {
+		t.Errorf("expected expires_in_hours 72 in the body, got %v", got)
+	}
+	if inv.ExpiresInHours == nil || *inv.ExpiresInHours != 72 {
+		t.Errorf("expected 72 read back, got %v", inv.ExpiresInHours)
+	}
+
+	inv, err = c.CreateOrganizationInvitation(context.Background(), CreateOrganizationInvitationInput{Email: "newhire@acme.com"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, sent := bodies[1]["invitation"]["expires_in_hours"]; sent {
+		t.Errorf("an unset expires_in_hours must stay out of the body, got %v", bodies[1])
+	}
+	if inv.ExpiresInHours == nil || *inv.ExpiresInHours != 168 {
+		t.Errorf("expected the server's 168 read back, got %v", inv.ExpiresInHours)
+	}
+}

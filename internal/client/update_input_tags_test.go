@@ -626,6 +626,9 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 			// always holds a value and the zero string never reaches the tag.
 			// Nothing to clear on an invitation that does not exist yet.
 			"role": dropsZero,
+			// Optional+Computed: omitted, the server uses 168. A change replaces
+			// the invitation, and the role re-send carries the value in state.
+			"expires_in_hours": preserves,
 		},
 	})
 

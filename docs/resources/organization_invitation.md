@@ -5,7 +5,7 @@ subcategory: ""
 description: |-
   Invites somebody to the organization. Creating the resource sends the invitation email and holds a seat; destroying it revokes the invitation and invalidates the acceptance link.
   An invitation is consumed once it is accepted. The person becomes a member and the invitation leaves the API's invitation list, so Terraform records status = "accepted" and stops managing it: a later destroy is a no-op, and offboarding is the job of fivenines_organization_member. An invitation that disappears without being accepted was revoked outside Terraform, and the next apply re-sends it.
-  Invitations last 7 days, after which status reads expired. Re-sending is an action rather than a state, so it is not modelled here — run terraform apply -replace on the resource to issue a fresh invitation and a fresh link.
+  An invitation lasts expires_in_hours (7 days unless set), after which status reads expired. Re-sending is an action rather than a state, so it is not modelled here: run terraform apply -replace on the resource to issue a fresh invitation and a fresh link.
   Requires the admin or owner role on a plan that includes team features.
 ---
 
@@ -15,7 +15,7 @@ Invites somebody to the organization. Creating the resource sends the invitation
 
 **An invitation is consumed once it is accepted.** The person becomes a member and the invitation leaves the API's invitation list, so Terraform records `status = "accepted"` and stops managing it: a later destroy is a no-op, and offboarding is the job of `fivenines_organization_member`. An invitation that disappears without being accepted was revoked outside Terraform, and the next apply re-sends it.
 
-Invitations last 7 days, after which `status` reads `expired`. Re-sending is an action rather than a state, so it is not modelled here — run `terraform apply -replace` on the resource to issue a fresh invitation and a fresh link.
+An invitation lasts `expires_in_hours` (7 days unless set), after which `status` reads `expired`. Re-sending is an action rather than a state, so it is not modelled here: run `terraform apply -replace` on the resource to issue a fresh invitation and a fresh link.
 
 Requires the `admin` or `owner` role on a plan that includes team features.
 
@@ -28,13 +28,16 @@ resource "fivenines_organization_invitation" "new_hire" {
   role  = "member"
 }
 
+# The link lasts 7 days unless expires_in_hours says otherwise (1 to 336 hours).
+# Changing it sends a new invitation.
 resource "fivenines_organization_invitation" "new_admin" {
-  email = "lead@acme.com"
-  role  = "admin"
+  email            = "lead@acme.com"
+  role             = "admin"
+  expires_in_hours = 48
 }
 
-# Invitations last 7 days. `status` reads "expired" after that, and "accepted"
-# once the person joins — at which point the invitation has done its job and
+# `status` reads "expired" once the link lapses, and "accepted" once the person
+# joins: at which point the invitation has done its job and
 # fivenines_organization_member takes over managing them.
 output "new_hire_status" {
   value = fivenines_organization_invitation.new_hire.status
@@ -71,13 +74,14 @@ resource "fivenines_organization_invitation" "batch" {
 
 ### Optional
 
+- `expires_in_hours` (Number) How long the invitation link lasts, in whole hours, from 1 to 336 (14 days). The API uses 168 (7 days) when this is unset, and that is what an invitation reads when it was sent without one. Changing it sends a new invitation, the way changing `email` does: the lifetime is fixed when the link is sent. Leaving it unset never plans a change, whatever the invitation was sent with.
 - `role` (String) Role to grant on acceptance: `admin` or `member`. Ownership cannot be invited.
 
 ### Read-Only
 
 - `accepted_at` (String) When the invitation was accepted, if it was.
 - `created_at` (String) Creation timestamp.
-- `expires_at` (String) When the invitation lapses. Invitations last 7 days.
+- `expires_at` (String) When the invitation lapses: `expires_in_hours` after it was last sent.
 - `id` (Number) Invitation ID.
 - `invited_by` (String) Email of whoever last sent the invitation.
 - `status` (String) `pending`, `expired`, or `accepted` once the invitation has been taken up.

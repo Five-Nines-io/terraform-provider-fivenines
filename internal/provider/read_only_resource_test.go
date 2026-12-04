@@ -99,3 +99,36 @@ data "fivenines_organization" "this" {}`,
 		},
 	})
 }
+
+// The node-type catalogue as production serializes it: every entry carries a
+// JSON Schema and an availability verdict, and none carries the name or the
+// description the deprecated attributes used to read.
+func TestAccWorkflowNodeTypesDataSource_schemaAndAvailability(t *testing.T) {
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + `
+data "fivenines_workflow_node_types" "all" {}`,
+				Check: func(s *terraform.State) error {
+					attrs := s.RootModule().Resources["data.fivenines_workflow_node_types.all"].Primary.Attributes
+					count, err := strconv.Atoi(attrs["node_types.#"])
+					if err != nil || count == 0 {
+						return fmt.Errorf("expected a non-empty catalogue, got %q entries", attrs["node_types.#"])
+					}
+					for i := 0; i < count; i++ {
+						prefix := fmt.Sprintf("node_types.%d.", i)
+						if attrs[prefix+"available"] == "" {
+							return fmt.Errorf("%s has no available verdict", attrs[prefix+"type"])
+						}
+						if attrs[prefix+"schema_json"] == "" {
+							return fmt.Errorf("%s has no schema_json", attrs[prefix+"type"])
+						}
+					}
+					return nil
+				},
+			},
+		},
+	})
+}

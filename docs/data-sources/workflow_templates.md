@@ -41,6 +41,7 @@ Read-Only:
 
 - `category` (String) Template category.
 - `description` (String) What the template does.
+- `icon` (String) The icon the template catalogue shows for it. Null when it has none.
 - `json` (String) The raw template object as returned by the API, for fields this provider does not model yet. Use jsondecode() to read it.
 - `name` (String) Template name.
 - `slug` (String) Template slug, to pass as `template_slug` on a workflow.

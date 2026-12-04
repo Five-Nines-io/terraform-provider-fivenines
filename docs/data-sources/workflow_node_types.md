@@ -51,8 +51,10 @@ resource "fivenines_workflow" "validated" {
 
 Read-Only:
 
+- `available` (Boolean) Whether this organization may use the node type. Some types are gated on a plan or rollout flag (the uptime and MQTT ones), and a graph referencing an unavailable type is refused. Null when the API does not say.
 - `category` (String) Node category (trigger, condition, action, ...).
-- `description` (String) What the node does.
+- `description` (String, Deprecated) Deprecated: the API no longer returns a node description, so this is always an empty string. `schema_json` describes the node's data fields.
 - `json` (String) The raw node type object as returned by the API, including its configuration schema. Use jsondecode() to read it.
-- `name` (String) Human-readable node name.
+- `name` (String, Deprecated) Deprecated: the API no longer returns a node name, so this is always an empty string. Use `type`.
+- `schema_json` (String) The JSON Schema of the node's required and optional data fields, as a JSON string: what each node's `data` in an `execution_graph_json` is validated against. Use jsondecode() to read it. Null when the API sends none.
 - `type` (String) Node type identifier, as used in an execution graph.

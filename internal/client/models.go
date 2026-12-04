@@ -566,6 +566,8 @@ type WorkflowTemplate struct {
 	Description string `json:"description"`
 	Category    string `json:"category"`
 	TriggerType string `json:"trigger_type"`
+	// Icon is the catalogue's icon name, null when the template has none.
+	Icon *string `json:"icon"`
 
 	// Raw is the untouched API object, exposed so callers can reach fields the
 	// provider does not model yet.
@@ -574,9 +576,18 @@ type WorkflowTemplate struct {
 
 // NodeType describes a node kind available to execution graphs.
 type NodeType struct {
-	Type        string `json:"type"`
+	Type     string `json:"type"`
+	Category string `json:"category"`
+	// Schema is the JSON Schema of the node's data fields, kept as the raw
+	// bytes the API sent.
+	Schema json.RawMessage `json:"schema"`
+	// Available is whether the calling organization may use the type (some
+	// are gated on a plan or rollout flag). Nil when the API does not say.
+	Available *bool `json:"available"`
+	// Name and Description are no longer returned by the API (the catalogue
+	// serializes type, category, schema and available only), so both decode
+	// to "". Kept for the deprecated data source attributes that read them.
 	Name        string `json:"name"`
-	Category    string `json:"category"`
 	Description string `json:"description"`
 
 	// Raw is the untouched API object, which carries the node's configuration

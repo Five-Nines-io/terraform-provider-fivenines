@@ -37,9 +37,12 @@ func newWorkflowResource(t *testing.T, handler http.HandlerFunc) *workflowResour
 	return &workflowResource{client: client.NewClient(srv.URL, "test-api-key")}
 }
 
+// workflowJSON answers as the server does after a provider write: marked
+// managed_by = "terraform", which Create and Update check (managedByNotKept).
+// Override "managed_by" with nil for a workflow nobody marked.
 func workflowJSON(overrides map[string]interface{}) map[string]interface{} {
 	workflow := map[string]interface{}{
-		"id": 42, "name": "CPU Alert", "status": "draft",
+		"id": 42, "name": "CPU Alert", "status": "draft", "managed_by": "terraform",
 		"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
 	}
 	for k, v := range overrides {
@@ -1621,5 +1624,82 @@ func TestWorkflowRead_RemovesAnArchivedWorkflow(t *testing.T) {
 	}
 	if versionRead {
 		t.Error("an archived workflow needs no version read")
+	}
+}
+
+// A server that drops managed_by (older than the field, or a concurrent API
+// write clearing it) must surface as a provider error naming the cause, with
+// the state the server answered, not as core's opaque inconsistent-result abort.
+func TestWorkflowUpdate_ReportsAMarkTheServerDidNotKeep(t *testing.T) {
+	ctx := context.Background()
+	s := workflowSchema(t)
+	objType := s.Type().TerraformType(ctx)
+
+	r := newWorkflowResource(t, func(w http.ResponseWriter, req *http.Request) {
+		json.NewEncoder(w).Encode(workflowJSON(map[string]interface{}{"managed_by": nil}))
+	})
+
+	plan := nullObjectValue(t, objType, map[string]tftypes.Value{
+		"id":         tftypes.NewValue(tftypes.Number, 42),
+		"name":       tftypes.NewValue(tftypes.String, "CPU Alert"),
+		"active":     tftypes.NewValue(tftypes.Bool, false),
+		"managed_by": tftypes.NewValue(tftypes.String, "terraform"),
+	})
+	state := nullObjectValue(t, objType, map[string]tftypes.Value{
+		"id":     tftypes.NewValue(tftypes.Number, 42),
+		"name":   tftypes.NewValue(tftypes.String, "CPU Alert"),
+		"active": tftypes.NewValue(tftypes.Bool, false),
+	})
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: plan}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:   tfsdk.Plan{Schema: s, Raw: plan},
+		State:  tfsdk.State{Schema: s, Raw: state},
+		Config: tfsdk.Config{Schema: s, Raw: plan},
+	}, resp)
+
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "predates the managed_by field") {
+		t.Fatalf("expected the managed-by error, got %v", resp.Diagnostics)
+	}
+	var got workflowModel
+	resp.State.Get(ctx, &got)
+	if !got.ManagedBy.IsNull() {
+		t.Errorf("state must hold what the server answered, got managed_by %s", got.ManagedBy)
+	}
+}
+
+// On create the same error keeps the workflow in state, tainted, as every
+// other failure after the workflow exists does (keepCreatedWorkflow).
+func TestWorkflowCreate_ReportsAMarkTheServerDidNotKeep(t *testing.T) {
+	ctx := context.Background()
+	s := workflowSchema(t)
+	objType := s.Type().TerraformType(ctx)
+
+	r := newWorkflowResource(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == "POST" {
+			w.WriteHeader(http.StatusCreated)
+		}
+		json.NewEncoder(w).Encode(workflowJSON(map[string]interface{}{"managed_by": nil}))
+	})
+
+	plan := nullObjectValue(t, objType, map[string]tftypes.Value{
+		"name":                 tftypes.NewValue(tftypes.String, "CPU Alert"),
+		"active":               tftypes.NewValue(tftypes.Bool, false),
+		"managed_by":           tftypes.NewValue(tftypes.String, "terraform"),
+		"execution_graph_json": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+	})
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, nil)}}
+	r.Create(ctx, resource.CreateRequest{
+		Plan:   tfsdk.Plan{Schema: s, Raw: plan},
+		Config: tfsdk.Config{Schema: s, Raw: plan},
+	}, resp)
+
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Summary(), "Managed-by mark not kept") {
+		t.Fatalf("expected the managed-by error, got %v", resp.Diagnostics)
+	}
+	var got workflowModel
+	resp.State.Get(ctx, &got)
+	if got.ID.ValueInt64() != 42 {
+		t.Error("the created workflow must stay in state (tainted), or Terraform loses track of it")
 	}
 }

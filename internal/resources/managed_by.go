@@ -1,7 +1,11 @@
 package resources
 
 import (
+	"fmt"
+
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 )
@@ -23,8 +27,33 @@ import (
 // inconsistent result. A marked alert plans nothing.
 func managedByAttribute() schema.StringAttribute {
 	return schema.StringAttribute{
-		Description: "What manages this alert from outside the dashboard: always \"terraform\" once applied. The provider sends it on create and on every update, so the dashboard marks the alert \"Managed by Terraform\" and asks before an edit there (the next apply overwrites it). An alert that is not marked yet (created by an earlier provider version, imported, or cleared through the API) plans a one-time in-place update that marks it. A label, never a permission.",
+		Description: "What manages this alert from outside the dashboard: always \"terraform\" once applied. The provider sends it on create and on every update, so the dashboard marks the alert \"Managed by Terraform\" and asks before an edit there (the next apply overwrites it). An alert that is not marked yet (created by an earlier provider version, imported, or cleared through the API) plans a one-time in-place update that marks it, which needs a token allowed to update that alert. A label, never a permission.",
 		Computed:    true,
 		Default:     stringdefault.StaticString(client.ManagedByTerraform),
 	}
+}
+
+// managedByNotKept is the error for a write that sent managed_by = "terraform"
+// and read back anything else, where `got` is the mark the server answered
+// after the write. Without it the plan's "terraform" meets the server's null
+// and Terraform aborts with an opaque "Provider produced inconsistent result
+// after apply", on every apply, since each refresh plans the marking again.
+// Two causes reach it: an API that predates the field (Rails `permit` drops an
+// unknown key without a word), or another client clearing the mark between the
+// write and the read. `subject` names the alert ("Workflow 42").
+func managedByNotKept(subject string, got *string) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if got != nil && *got == client.ManagedByTerraform {
+		return diags
+	}
+	readBack := "null"
+	if got != nil {
+		readBack = fmt.Sprintf("%q", *got)
+	}
+	diags.AddAttributeError(path.Root("managed_by"), "Managed-by mark not kept",
+		fmt.Sprintf("%s was written with managed_by = %q, but the API read it back as %s. "+
+			"Either the API predates the managed_by field (FiveNines server #1607, 2026-11-12: "+
+			"check FIVENINES_BASE_URL), or another API client cleared the mark during this apply. "+
+			"Apply again once the API keeps it.", subject, client.ManagedByTerraform, readBack))
+	return diags
 }

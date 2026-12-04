@@ -119,7 +119,7 @@ func (r *workflowResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Default:     booldefault.StaticBool(false),
 			},
 			"status": schema.StringAttribute{
-				Description: "Current status: draft, active or paused. A workflow archived outside Terraform (deleted in the dashboard) leaves the state at the next refresh, and the next apply creates a new one.",
+				Description: "Current status: normally draft, active or paused. A workflow archived outside Terraform (deleted in the dashboard) leaves the state at the next refresh, and the next apply creates a new one.",
 				Computed:    true,
 			},
 			"trigger_type": schema.StringAttribute{
@@ -267,6 +267,10 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		keepCreatedWorkflow(ctx, workflow, &plan, resp, d)
 		return
 	}
+	if d := managedByNotKept(fmt.Sprintf("Workflow %d", workflow.ID), workflow.ManagedBy); d.HasError() {
+		keepCreatedWorkflow(ctx, workflow, &plan, resp, d)
+		return
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -403,6 +407,9 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		resp.Diagnostics.AddError("Error reading published workflow version", err.Error())
 		return
 	}
+	// The state written is what the server answered, mark included, so the
+	// error below replaces core's inconsistent-result abort with the cause.
+	resp.Diagnostics.Append(managedByNotKept(fmt.Sprintf("Workflow %d", id), workflow.ManagedBy)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 

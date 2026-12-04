@@ -39,8 +39,9 @@ type invitationFake struct {
 	accepted atomic.Bool
 	// refuse answers every POST with the send budget's 429 and writes nothing.
 	refuse atomic.Bool
-	// deletes counts revokes.
+	// deletes counts revokes, refused the POSTs refused by the send budget.
 	deletes atomic.Int32
+	refused atomic.Int32
 }
 
 func newInvitationFake() *invitationFake {
@@ -93,9 +94,17 @@ func (f *invitationFake) handle(w http.ResponseWriter, r *http.Request) {
 		})
 
 	case r.Method == http.MethodPost && f.refuse.Load():
+		// The server's send-budget refusal, scope included. Retry-After is 0
+		// so a client that retried would show up in `refused` rather than
+		// hang the test; TestClient_RateLimit_ScopedBudgetIsNotRetried covers
+		// the real wait.
+		f.refused.Add(1)
 		w.Header().Set("Retry-After", "0")
 		w.WriteHeader(http.StatusTooManyRequests)
-		json.NewEncoder(w).Encode(map[string]string{"error": "Too many invitations to this address today."})
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"error": "Too many invitations to this address today.",
+			"scope": "invitation_send_budget", "retry_after": 0,
+		})
 
 	case r.Method == http.MethodPost:
 		var body struct {
@@ -339,7 +348,7 @@ func TestOrganizationInvitationPlan_RefusedResendKeepsTheInvitation(t *testing.T
 			{
 				PreConfig:   func() { fake.refuse.Store(true) },
 				Config:      invitationConfig("  expires_in_hours = 24\n"),
-				ExpectError: regexp.MustCompile(`Error updating organization invitation`),
+				ExpectError: regexp.MustCompile(`(?s)Error updating organization invitation.*Too many invitations`),
 			},
 			// The budget frees up: state and API still hold the 72-hour
 			// invitation, so going back to 72 plans nothing.
@@ -359,6 +368,9 @@ func TestOrganizationInvitationPlan_RefusedResendKeepsTheInvitation(t *testing.T
 						}
 						if n := fake.postCount(); n != 1 {
 							return fmt.Errorf("expected only the original send to have landed, got %d POST(s)", n)
+						}
+						if n := fake.refused.Load(); n != 1 {
+							return fmt.Errorf("a send-budget 429 must not be retried: got %d refused POST(s)", n)
 						}
 						return nil
 					},

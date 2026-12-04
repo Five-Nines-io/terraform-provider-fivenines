@@ -112,8 +112,15 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 		return nil, fmt.Errorf("executing request: %w", err)
 	}
 
-	// Retry on 429 Too Many Requests with exponential backoff
+	// Retry on 429 Too Many Requests with exponential backoff, but only on the
+	// request-rate limit. A 429 whose body names a `scope` is a per-action
+	// budget (an invitation's send budget, an uptime monitor's manual checks)
+	// whose Retry-After can be most of a day: sleeping it out would hang the
+	// apply over one resource, so it goes straight back to the caller.
 	for attempt := 0; resp.StatusCode == http.StatusTooManyRequests && attempt < 5; attempt++ {
+		if isScopedRateLimit(resp) {
+			break
+		}
 		resp.Body.Close()
 
 		// Parse Retry-After header (seconds) or use exponential backoff
@@ -155,6 +162,22 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 	}
 
 	return resp, nil
+}
+
+// isScopedRateLimit reports whether a 429 carries a `scope`, which the API sets
+// on its per-action budgets and never on the request-rate limit. It reads the
+// body and puts it back, so the caller can still parse the refusal.
+func isScopedRateLimit(resp *http.Response) bool {
+	raw, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	if err != nil {
+		return false
+	}
+	var body struct {
+		Scope string `json:"scope"`
+	}
+	return json.Unmarshal(raw, &body) == nil && body.Scope != ""
 }
 
 // dryRunHeaderValue is the token sent for X-Dry-Run. The server parses the

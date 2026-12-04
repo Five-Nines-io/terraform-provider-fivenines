@@ -2306,6 +2306,37 @@ func TestClient_RateLimit_Retry(t *testing.T) {
 	}
 }
 
+// A 429 that names a scope is a per-action budget (here an invitation's send
+// budget), not the request-rate limit: its Retry-After can be most of a day, so
+// the client hands it straight back instead of sleeping. The deadline is far
+// shorter than the Retry-After, so a client that waited fails on it.
+func TestClient_RateLimit_ScopedBudgetIsNotRetried(t *testing.T) {
+	var attempts int32
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"error": "This address has had all the invitations it can get today.",
+			"scope": "invitation_send_budget", "retry_after": 3600,
+		})
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := c.CreateOrganizationInvitation(ctx, CreateOrganizationInvitationInput{Email: "newhire@acme.com"})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected the 429 back as an APIError, got %v", err)
+	}
+	if !strings.Contains(apiErr.Message, "all the invitations it can get today") {
+		t.Errorf("expected the server's refusal in the error, got %q", apiErr.Message)
+	}
+	if n := atomic.LoadInt32(&attempts); n != 1 {
+		t.Errorf("expected 1 attempt (no retry on a scoped budget), got %d", n)
+	}
+}
+
 // --- ETag 412 Precondition Failed ---
 
 func TestClient_IsPreconditionFailed(t *testing.T) {

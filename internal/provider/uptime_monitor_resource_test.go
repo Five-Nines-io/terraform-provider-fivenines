@@ -302,8 +302,12 @@ func TestAccUptimeMonitor_confirmationCountWithinRegions(t *testing.T) {
 		return fmt.Sprintf(providerConfig+`
 data "fivenines_probe_regions" "all" {}
 
+# The API reads the regions back in id order, and probe_region_ids is a list:
+# the ids are sorted here (zero-padded, as sort() compares strings) so the
+# planned list is the one read back.
 locals {
-  regions = [for r in data.fivenines_probe_regions.all.regions : r.id if r.status == "active"]
+  padded  = sort([for r in data.fivenines_probe_regions.all.regions : format("%%010d", r.id) if r.status == "active"])
+  regions = [for id in local.padded : tonumber(id)]
 }
 
 resource "fivenines_uptime_monitor" "test" {

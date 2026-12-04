@@ -38,8 +38,9 @@ func newWorkflowResource(t *testing.T, handler http.HandlerFunc) *workflowResour
 }
 
 // workflowJSON answers as the server does after a provider write: marked
-// managed_by = "terraform", which Create and Update check (managedByNotKept).
-// Override "managed_by" with nil for a workflow nobody marked.
+// managed_by = "terraform". Update errors on any other read-back
+// (managedByNotKept) and Create warns (managedByNotKeptOnCreate). Override
+// "managed_by" with nil for a workflow nobody marked.
 func workflowJSON(overrides map[string]interface{}) map[string]interface{} {
 	workflow := map[string]interface{}{
 		"id": 42, "name": "CPU Alert", "status": "draft", "managed_by": "terraform",

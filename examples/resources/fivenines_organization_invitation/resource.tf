@@ -20,9 +20,11 @@ output "new_hire_status" {
 }
 
 # Re-sending is an action rather than a state, so it is not an attribute here.
-# To issue a fresh invitation and a fresh acceptance link:
-#
-#   terraform apply -replace=fivenines_organization_invitation.new_hire
+# Changing role or expires_in_hours re-sends the pending invitation in place;
+# to re-send it unchanged, use Resend in the dashboard. Avoid
+# `terraform apply -replace` for this: it revokes the live link first, and the
+# API caps how many invitations one address gets in 24 hours, so the new send
+# can be refused after the old link is gone.
 #
 # Onboard a whole batch from one list. Check seats first: an unaccepted invite
 # holds a seat, so the seat limit is reached at invite time, not on acceptance.

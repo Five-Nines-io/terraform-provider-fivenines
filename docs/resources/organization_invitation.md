@@ -5,7 +5,7 @@ subcategory: ""
 description: |-
   Invites somebody to the organization. Creating the resource sends the invitation email and holds a seat; destroying it revokes the invitation and invalidates the acceptance link.
   An invitation is consumed once it is accepted. The person becomes a member and the invitation leaves the API's invitation list, so Terraform records status = "accepted" and stops managing it: a later destroy is a no-op, and offboarding is the job of fivenines_organization_member. An invitation that disappears without being accepted was revoked outside Terraform, and the next apply re-sends it.
-  An invitation lasts expires_in_hours (7 days unless set), after which status reads expired. Re-sending is an action rather than a state, so it is not modelled here: run terraform apply -replace on the resource to issue a fresh invitation and a fresh link.
+  An invitation lasts expires_in_hours (7 days unless set), after which status reads expired. Re-sending is an action rather than a state, so it is not modelled here. Changing role or expires_in_hours re-sends the pending invitation in place; to re-send it unchanged, use Resend in the dashboard. Avoid terraform apply -replace for this: it revokes the live link before sending a new one, and the API limits how many invitations one address can receive in 24 hours, so the new send can be refused after the old link is already gone.
   Requires the admin or owner role on a plan that includes team features.
 ---
 
@@ -15,7 +15,7 @@ Invites somebody to the organization. Creating the resource sends the invitation
 
 **An invitation is consumed once it is accepted.** The person becomes a member and the invitation leaves the API's invitation list, so Terraform records `status = "accepted"` and stops managing it: a later destroy is a no-op, and offboarding is the job of `fivenines_organization_member`. An invitation that disappears without being accepted was revoked outside Terraform, and the next apply re-sends it.
 
-An invitation lasts `expires_in_hours` (7 days unless set), after which `status` reads `expired`. Re-sending is an action rather than a state, so it is not modelled here: run `terraform apply -replace` on the resource to issue a fresh invitation and a fresh link.
+An invitation lasts `expires_in_hours` (7 days unless set), after which `status` reads `expired`. Re-sending is an action rather than a state, so it is not modelled here. Changing `role` or `expires_in_hours` re-sends the pending invitation in place; to re-send it unchanged, use Resend in the dashboard. Avoid `terraform apply -replace` for this: it revokes the live link before sending a new one, and the API limits how many invitations one address can receive in 24 hours, so the new send can be refused after the old link is already gone.
 
 Requires the `admin` or `owner` role on a plan that includes team features.
 
@@ -44,9 +44,11 @@ output "new_hire_status" {
 }
 
 # Re-sending is an action rather than a state, so it is not an attribute here.
-# To issue a fresh invitation and a fresh acceptance link:
-#
-#   terraform apply -replace=fivenines_organization_invitation.new_hire
+# Changing role or expires_in_hours re-sends the pending invitation in place;
+# to re-send it unchanged, use Resend in the dashboard. Avoid
+# `terraform apply -replace` for this: it revokes the live link first, and the
+# API caps how many invitations one address gets in 24 hours, so the new send
+# can be refused after the old link is gone.
 #
 # Onboard a whole batch from one list. Check seats first: an unaccepted invite
 # holds a seat, so the seat limit is reached at invite time, not on acceptance.

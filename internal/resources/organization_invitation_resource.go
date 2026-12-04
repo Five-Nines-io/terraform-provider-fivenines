@@ -75,8 +75,11 @@ func (r *organizationInvitationResource) Schema(_ context.Context, _ resource.Sc
 			"invitation that disappears without being accepted was revoked outside Terraform, and the next apply " +
 			"re-sends it.\n\n" +
 			"An invitation lasts `expires_in_hours` (7 days unless set), after which `status` reads `expired`. " +
-			"Re-sending is an action rather than a state, so it is not modelled here: run `terraform apply " +
-			"-replace` on the resource to issue a fresh invitation and a fresh link.\n\n" +
+			"Re-sending is an action rather than a state, so it is not modelled here. Changing `role` or " +
+			"`expires_in_hours` re-sends the pending invitation in place; to re-send it unchanged, use Resend in " +
+			"the dashboard. Avoid `terraform apply -replace` for this: it revokes the live link before sending a " +
+			"new one, and the API limits how many invitations one address can receive in 24 hours, so the new " +
+			"send can be refused after the old link is already gone.\n\n" +
 			"Requires the `admin` or `owner` role on a plan that includes team features.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{

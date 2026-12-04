@@ -35,9 +35,6 @@ type Instance struct {
 	DisplayName string  `json:"display_name"`
 	Description *string `json:"description"`
 	Hostname    *string `json:"hostname"`
-	// Deprecated by the API and read-only: the legacy host group id, derived
-	// from the host's services. Absent or null once the API stops sending it.
-	HostGroupID *int64 `json:"host_group_id"`
 	// The services this host belongs to: the WHOLE set, as the API serves it.
 	ServiceIDs          []string `json:"service_ids"`
 	ClusterName         *string  `json:"cluster_name"`
@@ -183,8 +180,8 @@ type Instance struct {
 // There is deliberately no host_group_id field. Since the API made a host a
 // member of many services, POST and PATCH /instances refuse any body whose
 // instance object carries that KEY, null included, with 422
-// deprecated_parameter. Membership is written through service_ids; the legacy
-// group id is read-only, on Instance.
+// deprecated_parameter (and keeps refusing it after it stopped reporting the
+// field). Membership is written through service_ids.
 //
 // The eleven secret fields are write-only: the API never returns them and treats
 // a blank value as "keep the stored secret", so the provider never sends ""
@@ -1289,57 +1286,9 @@ type UpdateStatusPageInput struct {
 	Items                       *[]StatusPageItemInput `json:"items,omitempty"`
 }
 
-// ListHostGroupsOptions holds the index filters accepted by
-// GET /api/v1/host_groups. Zero-valued fields are not sent — the endpoint
-// rejects unknown query parameters with a 400 and the accepted list, so a
-// mistyped filter can never be silently ignored and read back as "there are
-// none".
-type ListHostGroupsOptions struct {
-	// Query is a case-insensitive substring match on the group name (the "q"
-	// param). A "%" in the term matches a literal percent sign.
-	Query string
-	// UpdatedSince returns only groups updated at or after this ISO8601
-	// timestamp. Inclusive, and it surfaces creates and updates only: a deleted
-	// group leaves no tombstone. Repositioning writes position without touching
-	// updated_at, so a reorder does not move this cursor.
-	UpdatedSince string
-	// Order is the column to sort by: position, name, created_at or updated_at.
-	// Direction is "asc" or "desc".
-	Order     string
-	Direction string
-}
-
-// HostGroup represents a named group of monitored hosts.
-//
-// Position is a plain int64 rather than a pointer, against the nullable-fields
-// convention above, because the API documents it as a column defaulting to 0
-// rather than a nullable one: every group has a position, and 0 is the real
-// value carried by groups that were never explicitly ordered.
-type HostGroup struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Position  int64  `json:"position"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
-}
-
-// CreateHostGroupInput is the request body for creating a host group.
-type CreateHostGroupInput struct {
-	Name string `json:"name"`
-	// Position is 1-based. Omitted, the group is created on top of the list.
-	Position *int64 `json:"position,omitempty"`
-}
-
-// UpdateHostGroupInput is the request body for updating a host group.
-type UpdateHostGroupInput struct {
-	Name     *string `json:"name,omitempty"`
-	Position *int64  `json:"position,omitempty"`
-}
-
-// ListServicesOptions holds the index filters accepted by GET /api/v1/services:
-// the same vocabulary as ListHostGroupsOptions, since the host group endpoint
-// is a facade over the same table. Zero-valued fields are not sent; the
-// endpoint rejects an unknown query parameter with a 400.
+// ListServicesOptions holds the index filters accepted by GET /api/v1/services.
+// Zero-valued fields are not sent; the endpoint rejects an unknown query
+// parameter with a 400.
 type ListServicesOptions struct {
 	// Query is a case-insensitive substring match on the service name (the "q"
 	// param). A "%" in the term matches a literal percent sign.
@@ -1363,10 +1312,9 @@ type Service struct {
 	ID          string  `json:"id"` // UUID
 	Name        string  `json:"name"`
 	Description *string `json:"description"`
-	// HostGroupID is the integer this service answers to on the deprecated
-	// /api/v1/host_groups facade, published for one release so a
-	// fivenines_host_group state can be joined to the service. Null, or absent,
-	// once the server drops it.
+	// HostGroupID is the integer this service answered to on the retired
+	// /api/v1/host_groups API, still published so a fivenines_host_group state
+	// can be moved to the service. Null, or absent, once the server drops it.
 	HostGroupID      *int64   `json:"host_group_id"`
 	HostIDs          []string `json:"host_ids"`
 	UptimeMonitorIDs []string `json:"uptime_monitor_ids"`

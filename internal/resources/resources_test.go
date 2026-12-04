@@ -32,7 +32,6 @@ func TestMapInstanceToState(t *testing.T) {
 		DisplayName: "web-1",
 		Description: ptr("primary web tier"),
 		Hostname:    ptr("web-1.local"),
-		HostGroupID: ptr(int64(7)),
 		Enabled:     true,
 		CPUCount:    ptr(int64(4)),
 		MemorySize:  ptr(int64(8589934592)),
@@ -48,7 +47,7 @@ func TestMapInstanceToState(t *testing.T) {
 		ProxmoxTokenSecretSet: false,
 	}
 
-	state := &instanceModel{}
+	state := &instanceModel{HostGroupID: types.Int64Value(7)} // as v0.28.0 stored it
 	// The write-only credentials live only in the configuration; the API
 	// cannot echo them, so a read keeps one exactly while its _set boolean
 	// reports it stored — and clears one the API reports gone.
@@ -62,11 +61,11 @@ func TestMapInstanceToState(t *testing.T) {
 	if state.DisplayName.ValueString() != "web-1" {
 		t.Errorf("expected display_name web-1, got %s", state.DisplayName.ValueString())
 	}
+	if !state.HostGroupID.IsNull() {
+		t.Errorf("host_group_id must always read null, got %v", state.HostGroupID)
+	}
 	if state.Description.ValueString() != "primary web tier" {
 		t.Errorf("expected description to map, got %v", state.Description)
-	}
-	if state.HostGroupID.ValueInt64() != 7 {
-		t.Errorf("expected host_group_id 7, got %v", state.HostGroupID)
 	}
 	if !state.Enabled.ValueBool() {
 		t.Error("expected enabled true")
@@ -126,21 +125,11 @@ func TestMapInstanceToState(t *testing.T) {
 	}
 }
 
-// The API reports host_group_id for one more release and then drops it. A
-// null or absent value must clear what state held, not keep a stale group id.
-func TestMapInstanceToState_HostGroupIDGoneClearsState(t *testing.T) {
-	state := &instanceModel{HostGroupID: types.Int64Value(7)}
-	mapInstanceToState(&client.Instance{ID: "uuid-1", DisplayName: "web-1"}, state)
-	if !state.HostGroupID.IsNull() {
-		t.Errorf("expected a missing host_group_id to map to null, got %v", state.HostGroupID)
-	}
-}
-
 // The provider's half of the blank-means-keep contract: a secret the plan
 // holds no value for is OMITTED from the request body — never sent as "" (the
 // server would keep the stored value while state claims empty) and never as
-// null. host_group_id is never sent at all, even with a value in the plan
-// (prior state carries one): the API refuses a write carrying the key with 422.
+// null. host_group_id is never sent at all, even with a value in the plan (a
+// v0.28.0 state carries one): the API refuses a write carrying the key with 422.
 func TestInstanceSettingsFromPlan_OmitsWhatItDoesNotManage(t *testing.T) {
 	plan := &instanceModel{
 		DisplayName:   types.StringValue("web-1"),
@@ -448,8 +437,9 @@ func TestInstanceSchema_SecretsAreSensitiveAndRejectBlank(t *testing.T) {
 
 // Every settings attribute is Optional+Computed with NO provider-side default
 // — the server's defaults are not uniform, and a provider default would fight
-// them on every host. host_group_id is read-only: the API refuses a write
-// carrying it, so configuring it has to fail at plan time, not 422 at apply.
+// them on every host. host_group_id is deprecated and always null (v0.29.0):
+// the API stopped reporting it and refuses a write carrying it, so it stays
+// Computed-only.
 func TestInstanceSchema_SettingsFollowTheServerNotProviderDefaults(t *testing.T) {
 	s := instanceSchemaForTest(t)
 
@@ -457,8 +447,8 @@ func TestInstanceSchema_SettingsFollowTheServerNotProviderDefaults(t *testing.T)
 	if !ok || hg.Optional || hg.Required || !hg.Computed {
 		t.Error("host_group_id must be Computed-only: the API refuses any write that carries it")
 	}
-	if ok && hg.DeprecationMessage == "" {
-		t.Error("host_group_id must carry a DeprecationMessage pointing at service membership")
+	if ok && !strings.Contains(hg.DeprecationMessage, "always null") {
+		t.Errorf("host_group_id must be deprecated as always null, got %q", hg.DeprecationMessage)
 	}
 
 	secretSet := make(map[string]bool, len(instanceSecretAttrs))

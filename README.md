@@ -16,7 +16,6 @@ Manage your [FiveNines](https://fivenines.io) monitoring infrastructure as code.
 | `fivenines_status_page_maintenance_window` | Scheduled maintenance announcements on a status page |
 | `fivenines_integration` | Notification channels (webhook, PagerDuty, Pushover, Mattermost) |
 | `fivenines_service` | Services: named, many-to-many containers of instances, uptime monitors, tasks and network devices |
-| `fivenines_host_group` | Deprecated: use `fivenines_service` (see [Upgrading](#upgrading-host-groups-are-now-services)) |
 | `fivenines_mqtt_broker` | MQTT brokers watched by one of your agent hosts |
 | `fivenines_mqtt_topic_monitor` | Per-topic freshness & payload checks on a broker |
 | `fivenines_api_token` | API tokens for this provider, so key rotation is code |
@@ -48,7 +47,6 @@ Manage your [FiveNines](https://fivenines.io) monitoring infrastructure as code.
 | `fivenines_dashboard_templates` | The dashboard gallery, with an availability verdict per template |
 | `fivenines_services` | Services and their members, filterable by name and update time |
 | `fivenines_service` | One service, by ID or by name |
-| `fivenines_host_groups` | Deprecated: use `fivenines_services` |
 | `fivenines_status_page_subscribers` | A status page's email subscribers (PII: needs the `status_pages: update` permission) |
 | `fivenines_organization` | Organization identity, effective plan, seat, monitor and status page accounting, plan features, and why the organization is locked |
 | `fivenines_organization_members` | Member roster with per-person two-factor state |
@@ -488,16 +486,20 @@ What ends up there:
 
 ## Upgrading
 
-### Upgrading: host groups are now services
+### Upgrading: host groups are removed (v0.29.0)
 
-The API's host group is a **service** now: the same container, under a name
-that also holds uptime monitors, tasks and network devices, and a host can be
-in several. `fivenines_host_group` and `fivenines_host_groups` are deprecated in
-favour of `fivenines_service` and `fivenines_services`, and the API removes its
-host group endpoints in its next release, so migrate before then.
+The API's host group is a **service**: the same container, under a name that
+also holds uptime monitors, tasks and network devices, and a host can be in
+several. The API retired its host group endpoints, so v0.29.0 removes
+`fivenines_host_group` and `fivenines_host_groups`. Use `fivenines_service` and
+`fivenines_services`. Upgrading with a host group still in the configuration or
+the state fails the plan ("does not support resource type
+\"fivenines_host_group\"", or "no schema available for
+fivenines_host_group.<name>"): nothing is destroyed. Move each host group with
+one of the two ways below, or stay on `~> 0.28.0` until you do.
 
 On Terraform 1.8 and later, a `moved` block adopts the existing service with no
-destroy and no create:
+destroy and no create, straight from a v0.27.x or v0.28.x state:
 
 ```hcl
 moved {
@@ -506,14 +508,30 @@ moved {
 }
 
 resource "fivenines_service" "production" {
-  name = "Production" # drop `position`: it is deprecated and orders nothing
+  name = "Production" # drop `position`: services are listed by name
 }
 ```
 
-On older Terraform, import the service and forget the host group without
-deleting it; the [`fivenines_service` page](docs/resources/service.md#migrating-from-fivenines_host_group)
-has the recipe. Never just delete a `fivenines_host_group` block: Terraform
-would destroy the group, which is the service.
+A host group had no description: if the service has one now, add
+`description`, or the plan clears it. The provider finds the service through
+the `host_group_id` the API publishes on each service.
+
+On older Terraform, forget the host group without deleting it, then import the
+service: run `terraform state rm fivenines_host_group.production`, and import
+`fivenines_service.production` by its UUID (an `import` block, or
+`terraform import`). A `removed` block does not work after the upgrade:
+Terraform cannot read a state entry whose type the provider no longer has. The
+[`fivenines_service` page](docs/resources/service.md#migrating-from-fivenines_host_group)
+has the full configuration.
+
+`data "fivenines_host_groups"` becomes `data "fivenines_services"`: the same
+`query`, `updated_since`, `order` and `direction` (but no `order =
+"position"`), and the rows are in `services`, each with its members.
+
+`fivenines_instance.host_group_id` now reads null: the API no longer returns
+it. Read `service_ids`, the services the host belongs to. The attribute is
+deprecated and goes in the next major version, so drop any reference to it
+before then.
 
 Membership is written from either side: `host_ids` (and `uptime_monitor_ids`,
 `task_ids`, `network_device_ids`) on the service, or `service_ids` on the
@@ -522,13 +540,6 @@ instance. Both write a whole set, so do not mix them: a service that sets
 that sets `service_ids` must not be listed in any `host_ids`. A list left unset
 is not managed, and removing one from the configuration leaves the membership
 as it is.
-
-### Upgrading: `fivenines_instance.host_group_id` is read-only (v0.27.1)
-
-The API refuses `host_group_id` on an instance write, so from v0.27.1 the
-attribute is read-only and deprecated, and a configuration that sets it fails
-the plan. Delete the line, and write membership with `service_ids` (or with
-`host_ids` on the `fivenines_service`).
 
 ### Upgrading: status page custom domains
 

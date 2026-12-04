@@ -37,7 +37,7 @@ resource "fivenines_instance" "checkout_web" {
 
 - `created_at` (String) Creation timestamp.
 - `description` (String) Free-form description. Null when none is set.
-- `host_group_id` (Number) Deprecated: the integer id this service answers to on the deprecated host group API, the id a `fivenines_host_group` resource held. Published for one release, to join an existing host group to its service; null once the API stops reporting it.
+- `host_group_id` (Number) Deprecated: the integer id this service answered to on the retired host group API, the id a `fivenines_host_group` resource held (that resource is gone since v0.29.0). Use it to find the service an existing host group became; null once the API stops reporting it.
 - `host_ids` (Set of String) IDs (UUIDs) of the instances in the service.
 - `network_device_ids` (Set of String) IDs (UUIDs) of the network devices in the service.
 - `task_ids` (Set of String) IDs (UUIDs) of the tasks in the service.

@@ -249,8 +249,6 @@ var kinds = []kind{
 			return err
 		},
 	},
-	// A host group is a service now, so this sweep also removes the suite's
-	// host groups; the host group kind below then finds nothing left of them.
 	{
 		resourceType: "fivenines_service",
 		list: func(ctx context.Context, c *client.Client) ([]Item, error) {
@@ -263,24 +261,6 @@ var kinds = []kind{
 		},
 		delete: func(ctx context.Context, c *client.Client, id string) error {
 			return c.DeleteService(ctx, id)
-		},
-	},
-	{
-		resourceType: "fivenines_host_group",
-		list: func(ctx context.Context, c *client.Client) ([]Item, error) {
-			groups, err := c.ListHostGroups(ctx, nil)
-			items := make([]Item, 0, len(groups))
-			for _, g := range groups {
-				items = append(items, Item{ID: strconv.FormatInt(g.ID, 10), Name: g.Name, CreatedAt: g.CreatedAt})
-			}
-			return items, err
-		},
-		delete: func(ctx context.Context, c *client.Client, id string) error {
-			n, err := strconv.ParseInt(id, 10, 64)
-			if err != nil {
-				return err
-			}
-			return c.DeleteHostGroup(ctx, n)
 		},
 	},
 }

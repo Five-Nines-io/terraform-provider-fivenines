@@ -257,10 +257,6 @@
   and the swagger enum agrees), so it carries a `OneOf` like the rest. Its `q`
   description was wrong too: `Search.new("q", columns: %i[name])` matches the
   monitor NAME only, not the url or hostname the docs advertised
-- `fivenines_host_groups` (#25) forwards `q`/`updated_since`/`order`/`direction`
-  the same way. `order`/`direction` are enumerated so they are validated at plan
-  time, but `q` and `updated_since` are not, and `name` is present on every
-  returned group, so the same cheap server-honoured-it assertion is available
 - `fivenines_incidents`, `fivenines_integrations` and `fivenines_workflow_runs`
   (#21) join the same pattern. Every enumerated argument (`status`, `type`,
   `order`, `direction`) is validated at plan time by a `OneOf` whose vocabulary is
@@ -304,7 +300,7 @@
   other callers (ceph clusters, proxmox clusters, mongodb deployments, status page
   subscribers) pass 0
   and stay unbounded, as do `fivenines_uptime_monitors`, `fivenines_incidents`,
-  `fivenines_integrations`, `fivenines_host_groups`, `fivenines_vulnerabilities`
+  `fivenines_integrations`, `fivenines_vulnerabilities`
   and the twenty collector inventories, which walk through `listRowPages`
 - Fix: lift `limit` to every list data source, and give `listRowPages` the same
   `maxRows` parameter. Additive and non-breaking, so it can land in one pass
@@ -361,7 +357,7 @@
 - Found by: /ship maintainability specialist, 2026-09-04
 
 ### `q` is spelled two ways in the published schema
-- `query` in `fivenines_uptime_monitors`, `fivenines_host_groups`,
+- `query` in `fivenines_uptime_monitors`,
   `fivenines_services`, `fivenines_ceph_clusters`, `fivenines_proxmox_clusters`,
   `fivenines_mongodb_deployments`, `fivenines_status_page_subscribers` and
   `fivenines_tasks`; bare `q` in
@@ -402,9 +398,8 @@
 - `order`/`direction` are optional, so default ordering is whatever the API
   returns. A server-side reordering shifts every index, causing spurious diffs in
   anything indexing positionally and unstable keys in an index-keyed `for_each`
-- `fivenines_host_groups.host_groups` (#25) and `fivenines_services.services`
-  (#63) have the same shape. Since the server's #2723 (2026-12-02) their default
-  order is the name (case-insensitive, then id), no longer `position`, so a
+- `fivenines_services.services` (#63) has the same shape. Since the server's
+  #2723 (2026-12-02) its default order is the name (case-insensitive, then id), no longer `position`, so a
   rename now moves a row, and a create or delete shifts every index below it
 - `fivenines_tasks.tasks` (#8) shares the shape, defaulting to the API's
   `created_at desc`. That default is at least stable — unlike `position`, nothing
@@ -526,8 +521,8 @@
   pre-flight off entirely for anyone who cannot accept the risk
 - Found by: /ship adversarial review (Claude + Codex), 2026-09-02
 
-### ImportState duplicates the same int64 parse seven times
-- `host_group`, `status_page`, `workflow`, `api_token`, `dashboard`,
+### ImportState duplicates the same int64 parse six times
+- `status_page`, `workflow`, `api_token`, `dashboard`,
   `enrollment_token` and now `organization_invitation` each carry the same
   seven-line `strconv.ParseInt` + `SetAttribute` block
 - Three of the names this entry used to carry are not copies at all:
@@ -562,9 +557,9 @@
   `planned value cty.UnknownVal(cty.Number) does not match config value
   cty.NumberIntVal(5)`. A provider may not plan unknown over a known config value,
   even for Optional+Computed
-- #13 added `internal/provider/host_group_plan_test.go`: real Terraform against an
-  httptest server, so it needs no organisation and no key and runs in `make test`
-  wherever the terraform binary is
+- #13 added the first one, `internal/provider/host_group_plan_test.go` (gone with
+  the resource in v0.29.0): real Terraform against an httptest server, so it needs
+  no organisation and no key and runs in `make test` wherever the terraform binary is
 - #18 added the MQTT pair, and #16 added `api_token_plan_test.go` (17 cases) and
   extracted the harness the three had copied byte-for-byte into
   `internal/provider/plan_test_harness_test.go`. The remaining resources have no
@@ -582,32 +577,25 @@
 
 ### Required name attributes are overwritten from the API response
 - `mapXToState` writes the API's `name` into state for instances, tasks, network
-  devices, status pages, host groups and enrollment tokens, but `name` is
+  devices, status pages and enrollment tokens, but `name` is
   `Required` (not Computed) on all of them, so Terraform pins the applied value
   to the exact config string
 - If the API ever normalises a name — trims it, folds case, collapses whitespace —
   the apply aborts with "Provider produced inconsistent result after apply", and
   on a create the resource exists server-side against a failed apply
-- Unverified either way: no evidence the API normalises today. Host groups make it
-  more likely to matter, since their names are documented unique per organisation
-  *case-insensitively*, which is the kind of constraint normalisation usually
-  accompanies
+- Unverified either way: no evidence the API normalises today
 - Enrollment tokens (#17) raise the stakes rather than the likelihood: `name` is
   `RequiresReplace` there, so a normalisation would not merely fail one apply — it
   would make every subsequent refresh propose replacing every token, revoking live
   fleet credentials and minting values nothing has deployed
 - Fix, if confirmed: keep the planned name rather than the response value, the way
-  #13 keeps the planned position
+  `fivenines_dashboard_section` keeps the planned position (`keepPlannedPosition`)
 - Found by: /ship adversarial review, 2026-09-02
 
 ### The ETag retry loop retries instantly, three times, with no backoff
 - Every resource does GET(ETag) then PATCH(If-Match), retrying a 412 immediately
   up to three times. All three attempts land inside the same contention window
   that caused the first failure
-- Host groups make this sharper than the rest: any group's move renumbers every
-  other group, so at parallelism 10 one group's PATCH invalidates the ETag a
-  sibling just fetched. #13 added a 412-specific diagnostic telling the user to
-  re-run, but the retries themselves are still unjittered
 - Fix: jittered backoff and a higher attempt count, applied across all resources
   rather than one — this is the same call site copy-pasted eight times since #20
   added `organizationResource.updateName`, which follows the existing shape
@@ -687,7 +675,7 @@
   by hand; `CreateIntegrationInput` escaped it the same way in #15 — the suite
   stayed green with the struct entirely unclassified, and it was added by hand
   again. #13 then made it three for three: `CreateHostGroupInput` and
-  `UpdateHostGroupInput` were both invisible to the guard, and the whole suite was
+  `UpdateHostGroupInput` (both gone in v0.29.0) were invisible to the guard, and the whole suite was
   green with neither classified. Predicting the next one will escape is no longer
   a prediction
 - Go cannot enumerate a package's types at runtime, so the fix is either a
@@ -758,8 +746,6 @@
 - `fivenines_uptime_monitors` exposes `order`/`direction` but no `limit`/`per_page`,
   and the client always walks to the last page. "The 5 most recently updated
   monitors" still pulls every monitor in the org on every plan and refresh
-- `fivenines_host_groups` (#25) is the same, though it costs less: a host group
-  list is small and its `q` filter narrows server-side before the walk
 - `fivenines_incidents` and `fivenines_workflow_runs` (#21) are the worst case:
   both back unbounded, append-only histories, so "the last 10 failed runs" walks
   every run the workflow has ever had on every plan. Their server-side filters

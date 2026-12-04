@@ -14,7 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 )
 
-// Like the host group plan tests, these drive REAL Terraform against a fake API,
+// Like the other plan tests, these drive REAL Terraform against a fake API,
 // so they need no organisation and no key. They exist because the unit tests
 // cannot see plan validation: driving Create and Update directly skips the step
 // where Terraform compares the plan to the configuration and the applied state

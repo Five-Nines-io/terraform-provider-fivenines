@@ -132,10 +132,11 @@ func (r *serviceResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"task_ids":           memberSetAttribute("tasks", "fivenines_task.<name>.id"),
 			"network_device_ids": memberSetAttribute("network devices", "fivenines_network_device.<name>.id"),
 			"host_group_id": schema.Int64Attribute{
-				Description: "Read-only and deprecated: the integer id this service answers to on the " +
-					"deprecated host group API, which is the id a `fivenines_host_group` resource held. " +
-					"Published for one release so an existing host group state can be joined to this " +
-					"resource (see the migration section). Null once the API stops reporting it.",
+				Description: "Read-only and deprecated: the integer id this service answered to on the " +
+					"retired host group API, which is the id a `fivenines_host_group` resource held (that " +
+					"resource is gone since v0.29.0). The API still publishes it so a `moved` block can carry " +
+					"a host group's state over to this resource (see the migration section). Null once the " +
+					"API stops reporting it.",
 				Computed: true,
 				PlanModifiers: []planmodifier.Int64{
 					int64planmodifier.UseStateForUnknown(),
@@ -324,9 +325,9 @@ func settleServiceState(ctx context.Context, s *client.Service, plan, config *se
 	}
 	plannedHostGroupID := plan.HostGroupID
 	mapServiceToState(s, plan)
-	// The API stops publishing host_group_id in a coming release. A plan saved
-	// before that deploy, or made with -refresh=false, still holds the value:
-	// keep it rather than fail the apply; the next refresh clears it.
+	// The API stops publishing host_group_id once it drops the legacy column. A
+	// plan saved before that deploy, or made with -refresh=false, still holds
+	// the value: keep it rather than fail the apply; the next refresh clears it.
 	if s.HostGroupID == nil && !plannedHostGroupID.IsNull() && !plannedHostGroupID.IsUnknown() {
 		plan.HostGroupID = plannedHostGroupID
 	}
@@ -527,22 +528,43 @@ const unresolvedMoveDetail = "This service's state still holds the host group it
 
 // MoveState lets a `moved` block carry a fivenines_host_group's state over to
 // this resource (Terraform 1.8 and later), so the container the dashboard
-// already shows is adopted rather than destroyed and recreated.
-func (r *serviceResource) MoveState(ctx context.Context) []resource.StateMover {
-	var source resource.SchemaResponse
-	(&hostGroupResource{}).Schema(ctx, resource.SchemaRequest{}, &source)
+// already shows is adopted rather than destroyed and recreated. Terraform
+// hands the move to this provider although it no longer has the source type:
+// TestServicePlan_MovedFromHostGroupAdoptsTheService proves it.
+func (r *serviceResource) MoveState(_ context.Context) []resource.StateMover {
+	source := legacyHostGroupSchema()
 	return []resource.StateMover{{
-		SourceSchema: &source.Schema,
+		SourceSchema: &source,
 		StateMover:   moveFromHostGroup,
 	}}
 }
 
-// hostGroupMoveRecipe is the fallback every failed move points at.
-const hostGroupMoveRecipe = "Import the service instead: look its UUID up with the `fivenines_service` data " +
-	"source (by name) and import it with an `import` block, then replace the `moved` block with a `removed` " +
-	"block from fivenines_host_group.<name> whose lifecycle sets destroy = false, so Terraform forgets the host " +
-	"group without deleting it. The fivenines_service documentation shows the full configuration under " +
-	"\"Migrating from fivenines_host_group\"."
+// legacyHostGroupSchema is the schema fivenines_host_group had in v0.27.x and
+// v0.28.x, the releases a state holding one was written by. The resource is
+// gone since v0.29.0 (the API retired /api/v1/host_groups): this copy only
+// decodes such a state for the move, and is never registered. Its attributes
+// and their types must stay as those releases stored them, or the framework
+// cannot read the source state and every move fails with the recipe.
+func legacyHostGroupSchema() schema.Schema {
+	return schema.Schema{
+		Attributes: map[string]schema.Attribute{
+			"id":         schema.Int64Attribute{Computed: true},
+			"name":       schema.StringAttribute{Required: true},
+			"position":   schema.Int64Attribute{Optional: true, Computed: true},
+			"created_at": schema.StringAttribute{Computed: true},
+			"updated_at": schema.StringAttribute{Computed: true},
+		},
+	}
+}
+
+// hostGroupMoveRecipe is the fallback every failed move points at. Not a
+// `removed` block: Terraform cannot read a state entry whose type the provider
+// no longer has, so it refuses one (TestServicePlan_RemovedBlockCannotForgetAHostGroup).
+const hostGroupMoveRecipe = "Import the service instead: drop the `moved` block, run `terraform state rm " +
+	"fivenines_host_group.<name>` so Terraform forgets the host group without deleting it, then look the " +
+	"service's UUID up with the `fivenines_service` data source (by name) and import it with an `import` " +
+	"block. The fivenines_service documentation shows the full configuration under \"Migrating from " +
+	"fivenines_host_group\"."
 
 func moveFromHostGroup(ctx context.Context, req resource.MoveStateRequest, resp *resource.MoveStateResponse) {
 	// Any provider address whose type is fivenines: a mirror, a dev override
@@ -606,7 +628,6 @@ func (r *serviceResource) serviceForHostGroup(ctx context.Context, groupID int64
 	}
 	diags.AddError("Unable to move host group state",
 		fmt.Sprintf("No service reports host_group_id %d. Either the host group was deleted, the API key "+
-			"cannot reach its service, or the API no longer publishes the host group ids (it does so for one "+
-			"release only). %s", groupID, hostGroupMoveRecipe))
+			"cannot reach its service, or the API no longer publishes host group ids. %s", groupID, hostGroupMoveRecipe))
 	return nil, diags
 }

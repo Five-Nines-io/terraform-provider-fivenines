@@ -105,8 +105,8 @@ func TestSweep_deletesOnlyOldTfAccResources(t *testing.T) {
 	f.indexes["status_pages"] = []map[string]any{
 		{"id": 7, "name": "tf-acc-page-1", "created_at": ago(time.Hour)},
 	}
-	f.indexes["host_groups"] = []map[string]any{
-		{"id": 9, "name": "tf-acc-group-1", "created_at": "2026-12-01T00:00:00.000Z"},
+	f.indexes["services"] = []map[string]any{
+		{"id": "s-old", "name": "tf-acc-service-1", "created_at": "2026-12-01T00:00:00.000Z"},
 	}
 
 	res := Sweep(context.Background(), c, now, false)
@@ -115,8 +115,8 @@ func TestSweep_deletesOnlyOldTfAccResources(t *testing.T) {
 		t.Fatalf("unexpected errors: %v", res.Errors)
 	}
 	want := []string{
-		"fivenines_host_group/9",
 		"fivenines_instance/h-old",
+		"fivenines_service/s-old",
 		"fivenines_status_page/7",
 		"fivenines_uptime_monitor/m-old",
 	}
@@ -128,12 +128,12 @@ func TestSweep_deletesOnlyOldTfAccResources(t *testing.T) {
 	}
 
 	// The DELETEs on the wire are exactly the four above, referencing types
-	// before referenced ones: the page before the monitor, the host before its group.
+	// before referenced ones: the page before the monitor, the host before its service.
 	wantWire := []string{
 		"/api/v1/status_pages/7",
 		"/api/v1/uptime_monitors/m-old",
 		"/api/v1/instances/h-old",
-		"/api/v1/host_groups/9",
+		"/api/v1/services/s-old",
 	}
 	if strings.Join(f.deletes, ",") != strings.Join(wantWire, ",") {
 		t.Errorf("DELETEs %v, want %v", f.deletes, wantWire)
@@ -223,7 +223,6 @@ func TestSweep_coversEveryKind(t *testing.T) {
 	f.indexes["mqtt_brokers"] = []map[string]any{{"id": "6", "name": "tf-acc-f", "created_at": old}}
 	f.indexes["network_devices"] = []map[string]any{{"id": "7", "name": "tf-acc-g", "created_at": old}}
 	f.indexes["instances"] = []map[string]any{{"id": "8", "display_name": "tf-acc-h", "created_at": old}}
-	f.indexes["host_groups"] = []map[string]any{{"id": 9, "name": "tf-acc-i", "created_at": old}}
 	f.indexes["services"] = []map[string]any{{"id": "0f2f1e9e-5b3a-4f6e-9a6a-00000000000a", "name": "tf-acc-j", "created_at": old}}
 	f.indexes["dashboards"] = []map[string]any{{"id": 11, "name": "tf-acc-k", "created_at": old}}
 

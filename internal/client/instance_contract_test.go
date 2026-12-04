@@ -118,27 +118,3 @@ func TestInstanceInputsNeverCarryHostGroupID(t *testing.T) {
 		}
 	}
 }
-
-// The read side keeps the legacy id while the API still reports it, and must
-// tolerate the key being null or gone once the API drops it.
-func TestInstance_HostGroupIDDecodesPresentNullOrAbsent(t *testing.T) {
-	for name, tc := range map[string]struct {
-		raw  string
-		want *int64
-	}{
-		"present": {`{"id":"a","host_group_id":7}`, func() *int64 { v := int64(7); return &v }()},
-		"null":    {`{"id":"a","host_group_id":null}`, nil},
-		"absent":  {`{"id":"a"}`, nil},
-	} {
-		var inst Instance
-		if err := json.Unmarshal([]byte(tc.raw), &inst); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		switch {
-		case tc.want == nil && inst.HostGroupID != nil:
-			t.Errorf("%s: expected nil, got %d", name, *inst.HostGroupID)
-		case tc.want != nil && (inst.HostGroupID == nil || *inst.HostGroupID != *tc.want):
-			t.Errorf("%s: expected %d, got %v", name, *tc.want, inst.HostGroupID)
-		}
-	}
-}

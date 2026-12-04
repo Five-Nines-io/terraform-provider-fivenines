@@ -90,9 +90,10 @@ func serviceAttributes() map[string]schema.Attribute {
 		"task_ids":           idSet("tasks"),
 		"network_device_ids": idSet("network devices"),
 		"host_group_id": schema.Int64Attribute{
-			Description: "Deprecated: the integer id this service answers to on the deprecated host group " +
-				"API, the id a `fivenines_host_group` resource held. Published for one release, to join an " +
-				"existing host group to its service; null once the API stops reporting it.",
+			Description: "Deprecated: the integer id this service answered to on the retired host group " +
+				"API, the id a `fivenines_host_group` resource held (that resource is gone since v0.29.0). " +
+				"Use it to find the service an existing host group became; null once the API stops " +
+				"reporting it.",
 			Computed: true,
 		},
 		"created_at": schema.StringAttribute{

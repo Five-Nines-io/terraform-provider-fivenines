@@ -476,7 +476,7 @@ What ends up there:
 | `fivenines_instance.redis_password`, `postgresql_password`, `mysql_password`, `mongodb_password`, `rabbitmq_password`, `haproxy_password`, `proxmox_token_secret`, `tsdb_auth_header_value`, `tsdb_basic_auth_password`, `vllm_auth_header_value`, `sglang_auth_header_value` | Write-only: the API never returns a collector credential, so state holds the value you configured. The paired `_set` booleans report whether the server holds one. |
 | `fivenines_integration.url`, `secret`, `routing_key`, `user_key`, `app_token` | Write-only — the API never serializes an integration's metadata, so state holds the value you configured. |
 | `fivenines_integration.webhook_signing_secret`, `webhook_verification_token` | Returned once, by the create call, and never readable again. State is the **only** copy: lose it and the signing key has to be rotated by replacing the channel. |
-| `fivenines_dashboard_share.share_url`, `fivenines_dashboard.share_url` | Returned on every read to a token that may share the dashboard (null to any other). The slug in it is the credential: anyone holding the URL reads the dashboard without signing in. Destroying the `fivenines_dashboard_share` resource revokes it, and `terraform apply -replace` rotates it. |
+| `fivenines_dashboard_share.share_url`, `fivenines_dashboard.share_url` | Returned on every read to a token that may share the dashboard (null to any other). The slug in it is the credential: anyone holding the URL reads the dashboard without signing in. Destroying the `fivenines_dashboard_share` resource revokes it, and `terraform apply -replace` rotates it, destroy-then-create only: under `create_before_destroy`, set on the share or inherited from a resource that depends on it and sets it, the replacement adopts the old link and the destroy then revokes it, so the apply ends with no live link and the next plan shares the dashboard again. |
 | `fivenines_api_token.token` | Returned once, by the create call. The server keeps only a SHA-256 digest, so state is the **only** copy — and unlike the rows above, it is a key to the API itself. Anyone who can read the state file can act as that token, up to its scopes. An imported token has no value here at all. |
 
 ## Upgrading
@@ -640,6 +640,60 @@ sensitive value in the plan diff but not inside a provider diagnostic. Its
 validator reports the offending character and where it is, never the value, so a
 bearer token with a trailing newline no longer echoes itself into `terraform
 plan` output and CI logs.
+
+### Upgrading: `fivenines_uptime_monitor.ip_version` is deprecated
+
+`ip_version` is the API's deprecated alias of `ip_families`, the list of IP
+versions a monitor checks. The provider no longer sends `ip_version = "auto"`
+on every apply: that default turned back on, at each apply, an IP version
+switched off in the dashboard. Left out, the attribute now reads back the
+server's setting without planning a change.
+
+Migrate each monitor that sets it, in one apply:
+
+- To pin the versions, replace the line with `ip_families`: `"auto"` becomes
+  `["ipv4", "ipv6"]`, `"ipv4"` becomes `["ipv4"]`. On a monitor that checks
+  IPv4 and IPv6 separately the list is strict: `["ipv4", "ipv6"]` turns back on
+  a version whose rollout trial failed, which `"auto"` leaves off.
+- To keep the server's setting (and whatever the dashboard switches), delete the
+  line. Nothing is sent, so the monitor keeps its versions.
+
+Never set both: they conflict, and the plan says so. Configuration generated at
+import (`terraform plan -generate-config-out`) writes both, so delete
+`ip_version` from it.
+
+### Upgrading: uptime monitor thresholds take the server's defaults
+
+`confirmation_count` and `recovery_count` no longer default to 1 in the
+provider. A new monitor that leaves them out gets the server's defaults: every
+probe region it checks from must fail before it reads down
+(`confirmation_count` is the region count), and 3 passing rounds bring it back
+up. To keep the old behaviour on new monitors, set `confirmation_count = 1` and
+`recovery_count = 1`.
+
+Existing monitors keep theirs: an attribute the configuration leaves out keeps
+the stored value, so a monitor created with the old defaults plans no change and
+stays at 1 and 1 until you set another value.
+
+Because an omitted `confirmation_count` keeps the stored value, narrowing
+`probe_region_ids` below it would leave the monitor needing more failing
+regions than it checks from. The plan now refuses that, naming both attributes
+and the fix (lower `confirmation_count`, or keep more regions), where the apply
+used to fail with the API's `422`. A region list known only at apply (another
+resource's output) is still the API's to refuse.
+
+### Upgrading: workflows are marked "Managed by Terraform"
+
+`fivenines_workflow` has a computed `managed_by` attribute, always
+`"terraform"`, which the provider sends on create and on every update. The
+dashboard then shows the workflow as "Managed by Terraform" and asks before an
+edit there, since the next apply overwrites it.
+
+The first plan after upgrading proposes one in-place update per existing or
+imported `fivenines_workflow`, changing nothing but `managed_by`, to mark it.
+That apply needs a token allowed to update the workflow: a read-only token gets
+a `403`. A `fivenines_alert` imported from the dashboard plans the same one-time
+update.
 
 ## Importing existing resources
 

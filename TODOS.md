@@ -738,20 +738,6 @@
   add them to `ImportStateVerifyIgnore` or fall back to the schema default
 - Found by: /ship testing specialist + red team, 2026-09-02
 
-### A repeated target id still fails the apply as an inconsistent result
-- Since #87 a visualization target list keeps its written order when the API
-  reads back the same ids (`keepListOrder`), compared as a multiset. A list that
-  names one id twice is a different list: `Api::V1::PanelInput` resolves
-  `ids.uniq`, so the API holds the id once, and the apply fails as "Provider
-  produced inconsistent result after apply", as it always has
-- Fix: `listvalidator.UniqueValues()` on `targetListAttribute`, so the plan
-  refuses it with the attribute named. `probe_region_ids` would take the same
-  validator (unverified what the API does with a repeated region:
-  `UptimeMonitorRegion` validates one row per region, so likely a 422)
-- Pinned by `TestDashboardVisualizationPlan_RepeatedTargetIsNotHidden`
-- Found by: #87, 2026-12-04
-
-
 ### Unescaped resource ids in request paths
 - #9 applied `url.PathEscape` across the uptime monitor endpoints; instances,
   tasks, workflows, network devices and status pages still concatenate the raw id

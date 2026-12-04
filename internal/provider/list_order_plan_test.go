@@ -2,7 +2,6 @@ package provider_test
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -282,21 +281,5 @@ func TestUptimeMonitorPlan_ProbeRegionIDsOutOfOrder(t *testing.T) {
 				},
 			},
 		},
-	})
-}
-
-// A repeated id is not the same list: the API keeps each target once, so the
-// apply still fails as an inconsistent result rather than storing a list the
-// server does not hold.
-func TestDashboardVisualizationPlan_RepeatedTargetIsNotHidden(t *testing.T) {
-	api := newFakeDashboardAPI()
-	planTest(t, api.handler())
-
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		Steps: []resource.TestStep{{
-			Config:      targetsConfig("hosts", "cpu_usage", idB, idA, idB),
-			ExpectError: regexp.MustCompile(`(?s)inconsistent result after apply`),
-		}},
 	})
 }

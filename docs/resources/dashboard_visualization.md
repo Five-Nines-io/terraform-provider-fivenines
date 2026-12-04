@@ -255,12 +255,12 @@ Optional:
 
 Optional:
 
-- `ceph_clusters` (List of String) Ceph cluster UUIDs.
-- `hosts` (List of String) Instance (host) UUIDs.
-- `network_devices` (List of String) Network device UUIDs.
-- `proxmox_clusters` (List of String) Proxmox cluster ids, the `id` of an entry in the `fivenines_proxmox_clusters` data source (not its `cluster_key`), for a `proxmox_cluster_*` metric.
-- `tasks` (List of String) Task UUIDs.
-- `uptime_monitors` (List of String) Uptime monitor UUIDs.
+- `ceph_clusters` (List of String) Ceph cluster UUIDs. Each id at most once.
+- `hosts` (List of String) Instance (host) UUIDs. Each id at most once.
+- `network_devices` (List of String) Network device UUIDs. Each id at most once.
+- `proxmox_clusters` (List of String) Proxmox cluster ids, the `id` of an entry in the `fivenines_proxmox_clusters` data source (not its `cluster_key`), for a `proxmox_cluster_*` metric. Each id at most once.
+- `tasks` (List of String) Task UUIDs. Each id at most once.
+- `uptime_monitors` (List of String) Uptime monitor UUIDs. Each id at most once.
 
 ## Import
 

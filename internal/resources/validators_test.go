@@ -6,6 +6,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -74,5 +76,83 @@ func TestNotBlankValidator(t *testing.T) {
 				t.Errorf("%q: unexpected diagnostic %q", blank, got[0])
 			}
 		}
+	}
+}
+
+func runListValidator(v validator.List, p path.Path, value types.List) validator.ListResponse {
+	var resp validator.ListResponse
+	v.ValidateList(context.Background(), validator.ListRequest{Path: p, ConfigValue: value}, &resp)
+	return resp
+}
+
+// #92: `probe_region_ids = []` is refused with the reason; an unknown list is
+// left for the apply, when it is known.
+func TestNotEmptyList(t *testing.T) {
+	v := NotEmptyList("the reason")
+	p := path.Root("probe_region_ids")
+	for name, tc := range map[string]struct {
+		value types.List
+		want  bool
+	}{
+		"empty":    {int64List(t), true},
+		"one":      {int64List(t, 1), false},
+		"null":     {types.ListNull(types.Int64Type), false},
+		"unknown":  {types.ListUnknown(types.Int64Type), false},
+		"unknown1": {types.ListValueMust(types.Int64Type, []attr.Value{types.Int64Unknown()}), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp := runListValidator(v, p, tc.value)
+			if resp.Diagnostics.HasError() != tc.want {
+				t.Fatalf("expected an error: %v, got %v", tc.want, resp.Diagnostics)
+			}
+			if tc.want && resp.Diagnostics[0].Detail() != "the reason" {
+				t.Errorf("expected the detail to be the reason, got %q", resp.Diagnostics[0].Detail())
+			}
+		})
+	}
+}
+
+// #92: a repeated id is one diagnostic per repeated value, naming the
+// attribute (Terraform does not, for a list nested in `targets`) and the id.
+func TestNoRepeatedIDs(t *testing.T) {
+	v := NoRepeatedIDs()
+	p := path.Root("targets").AtName("hosts")
+	one, two := types.StringValue("a"), types.StringValue("b")
+	strList := func(elems ...attr.Value) types.List { return types.ListValueMust(types.StringType, elems) }
+
+	resp := runListValidator(v, p, strList(two, one, two, two, one))
+	if n := resp.Diagnostics.ErrorsCount(); n != 2 {
+		t.Fatalf("expected one error per repeated value (2), got %d: %v", n, resp.Diagnostics)
+	}
+	// Each diagnostic points at the first repeat of its value: [b,a,b,b,a] at
+	// indexes 2 ("b") and 4 ("a"), where Terraform shows a top-level list's error.
+	for i, want := range []path.Path{p.AtListIndex(2), p.AtListIndex(4)} {
+		withPath, ok := resp.Diagnostics[i].(diag.DiagnosticWithPath)
+		if !ok || !withPath.Path().Equal(want) {
+			t.Errorf("diagnostic %d: expected it at %s, got %v", i, want, resp.Diagnostics[i])
+		}
+	}
+	if got, want := resp.Diagnostics[0].Detail(), `targets.hosts names "b" more than once. `+repeatedIDDetail; got != want {
+		t.Errorf("detail:\n got %q\nwant %q", got, want)
+	}
+
+	for name, value := range map[string]types.List{
+		"distinct":         strList(one, two),
+		"empty":            strList(),
+		"null":             types.ListNull(types.StringType),
+		"unknown":          types.ListUnknown(types.StringType),
+		"unknown elements": strList(types.StringUnknown(), types.StringUnknown()),
+		"null elements":    strList(types.StringNull(), types.StringNull()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if resp := runListValidator(v, p, value); resp.Diagnostics.HasError() {
+				t.Errorf("expected no error, got %v", resp.Diagnostics)
+			}
+		})
+	}
+
+	resp = runListValidator(v, path.Root("probe_region_ids"), int64List(t, 3, 3))
+	if !resp.Diagnostics.HasError() || resp.Diagnostics[0].Detail() != "probe_region_ids names 3 more than once. "+repeatedIDDetail {
+		t.Errorf("expected the int64 repeat named, got %v", resp.Diagnostics)
 	}
 }

@@ -1079,8 +1079,9 @@ func TestMapUptimeMonitorToState_CustomBodyEmptyVsNull(t *testing.T) {
 }
 
 func TestMapUptimeMonitorToState_ProbeRegionIDsPinnedEmpty(t *testing.T) {
-	// Sending [] is only half of clearable; the read side has to preserve it too,
-	// or the plan re-proposes [] and every apply fails.
+	// The schema refuses `probe_region_ids = []` since #92, but an older
+	// provider could clear the regions with it: a stored [] stays [] on a
+	// refresh while the API reads none, rather than turning null.
 	state := &uptimeMonitorModel{ProbeRegionIDs: types.ListValueMust(types.Int64Type, []attr.Value{})}
 	mapUptimeMonitor(t, &client.UptimeMonitor{ID: "mon-uuid"}, state)
 	if state.ProbeRegionIDs.IsNull() {

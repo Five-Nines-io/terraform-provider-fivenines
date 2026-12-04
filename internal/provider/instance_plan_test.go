@@ -2,6 +2,7 @@ package provider_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"regexp"
@@ -33,7 +34,7 @@ var instanceSecretKeys = client.InstanceSecretKeys
 func freshInstanceBody() map[string]interface{} {
 	return map[string]interface{}{
 		"id": "instance-uuid", "display_name": "web-01",
-		"description": nil, "hostname": nil, "host_group_id": nil, "service_ids": []interface{}{},
+		"description": nil, "hostname": nil, "service_ids": []interface{}{},
 		"cluster_name": nil,
 		"enabled":      true, "maintenance_mode": false,
 		"operating_system_name": nil, "kernel_version": nil, "cpu_architecture": nil,
@@ -621,9 +622,10 @@ resource "fivenines_instance" "test" {
 	})
 }
 
-// host_group_id is read-only: the API refuses a write carrying it, so a
-// configuration that still sets it must fail at plan time with Terraform's
-// read-only error, before any request, rather than with a 422 at apply.
+// host_group_id is read-only (and always null since v0.29.0), and the API
+// refuses a write carrying it, so a configuration that still sets it must fail
+// at plan time with Terraform's read-only error, before any request, rather
+// than with a 422 at apply.
 func TestInstancePlan_ConfiguringHostGroupIDFailsAtPlan(t *testing.T) {
 	planTest(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("no request expected for a configuration refused at plan time, got %s %s", r.Method, r.URL.Path)
@@ -646,13 +648,13 @@ resource "fivenines_instance" "test" {
 	})
 }
 
-// The legacy group id the API still reports is read into state and stays
-// stable: create, an update, and an unchanged config all plan clean, and the
-// handler 422s if any write carries the key. This is the end-to-end proof of
-// the fix: before it, every create and update sent "host_group_id": null.
-func TestInstancePlan_HostGroupIDIsReadNeverWritten(t *testing.T) {
+// Until the server stops sending it (fivenines_server#2822), an instance row
+// still carries host_group_id. The provider ignores the key and reads the
+// attribute null: create, an update and an unchanged configuration all plan
+// clean, and the handler 422s if any write carries it.
+func TestInstancePlan_HostGroupIDFromTheAPIReadsNull(t *testing.T) {
 	inst := freshInstanceBody()
-	inst["host_group_id"] = 7 // the server derives it from the host's services
+	inst["host_group_id"] = 7
 	planTest(t, instanceHandlerFrom(t, inst))
 
 	cfg := func(description string) string {
@@ -667,14 +669,14 @@ resource "fivenines_instance" "test" {
 		Steps: []resource.TestStep{
 			{
 				Config: cfg("primary"),
-				Check:  resource.TestCheckResourceAttr("fivenines_instance.test", "host_group_id", "7"),
+				Check:  resource.TestCheckNoResourceAttr("fivenines_instance.test", "host_group_id"),
 			},
 			{Config: cfg("primary"), PlanOnly: true},
 			{
 				Config: cfg("secondary"),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("fivenines_instance.test", "description", "secondary"),
-					resource.TestCheckResourceAttr("fivenines_instance.test", "host_group_id", "7"),
+					resource.TestCheckNoResourceAttr("fivenines_instance.test", "host_group_id"),
 				),
 			},
 			{Config: cfg("secondary"), PlanOnly: true},
@@ -682,25 +684,76 @@ resource "fivenines_instance" "test" {
 	})
 }
 
-// Once the API stops reporting host_group_id, the key is simply absent from
-// the body: the read maps that to null, and the resource still plans clean.
-func TestInstancePlan_HostGroupIDAbsentFromTheAPI(t *testing.T) {
+// A state written by v0.28.0 holds a host_group_id value, which the API no
+// longer returns. Every plan, refresh and apply over it must succeed with no
+// diff and leave the attribute null, and `terraform show -json` must render
+// that state (it refuses an attribute the schema does not have, which is why
+// the attribute stays, deprecated, instead of going in v0.29.0).
+func TestInstancePlan_V028StateHoldingHostGroupIDPlansAndRefreshesClean(t *testing.T) {
 	inst := freshInstanceBody()
-	delete(inst, "host_group_id")
+	inst["host_group_id"] = 7 // the facade era's row; the provider ignores it
 	planTest(t, instanceHandlerFrom(t, inst))
+	dir := t.TempDir()
 
-	cfg := providerConfig + `
+	cfg := func(description string) string {
+		return providerConfig + `
 resource "fivenines_instance" "test" {
   display_name = "web-01"
+  description  = "` + description + `"
 }`
+	}
+	// instanceAttrs is the instance's attributes in the state file.
+	instanceAttrs := func(state map[string]interface{}) map[string]interface{} {
+		for _, r := range state["resources"].([]interface{}) {
+			m := r.(map[string]interface{})
+			if m["type"] == "fivenines_instance" {
+				return m["instances"].([]interface{})[0].(map[string]interface{})["attributes"].(map[string]interface{})
+			}
+		}
+		t.Fatal("no fivenines_instance in the state file")
+		return nil
+	}
+	// asV028 writes the value as v0.28.0 stored it.
+	asV028 := func() {
+		state := readLegacyState(t, dir)
+		instanceAttrs(state)["host_group_id"] = 7
+		writeLegacyState(t, dir, state)
+	}
+	stored := func() interface{} { return instanceAttrs(readLegacyState(t, dir))["host_group_id"] }
+	expectStored := func(want interface{}, when string) func() {
+		return func() {
+			if got := stored(); fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("%s: the state file holds host_group_id %v, want %v", when, got, want)
+			}
+		}
+	}
+
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		WorkingDir:               dir,
 		Steps: []resource.TestStep{
+			{Config: cfg("primary")},
+			// Plan: no error, no diff (the harness renders the plan file with
+			// `terraform show -json`). A plan writes no state.
+			{PreConfig: asV028, Config: cfg("primary"), PlanOnly: true},
+			// Refresh: the harness first renders the v0.28.0 state with
+			// `terraform show -json`, then refreshes, then plans for no diff.
 			{
-				Config: cfg,
-				Check:  resource.TestCheckNoResourceAttr("fivenines_instance.test", "host_group_id"),
+				PreConfig:    expectStored(7, "before the refresh"),
+				RefreshState: true,
+				Check:        resource.TestCheckNoResourceAttr("fivenines_instance.test", "host_group_id"),
 			},
-			{Config: cfg, PlanOnly: true},
+			{PreConfig: expectStored(nil, "after the refresh"), Config: cfg("primary"), PlanOnly: true},
+			// An apply over the same legacy state.
+			{
+				PreConfig: asV028,
+				Config:    cfg("secondary"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_instance.test", "description", "secondary"),
+					resource.TestCheckNoResourceAttr("fivenines_instance.test", "host_group_id"),
+				),
+			},
+			{PreConfig: expectStored(nil, "after the apply"), Config: cfg("secondary"), PlanOnly: true},
 		},
 	})
 }

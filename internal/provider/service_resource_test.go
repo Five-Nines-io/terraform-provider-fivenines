@@ -3,11 +3,13 @@ package provider_test
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 func testAccCheckServiceDestroyed() resource.TestCheckFunc {
@@ -105,10 +107,15 @@ func TestAccService_lifecycle(t *testing.T) {
 	})
 }
 
-// The migration the deprecation points at: a moved block adopts the service
-// the host group already is, with no destroy and no create.
+// The way out of fivenines_host_group, gone since v0.29.0 with the API's
+// /api/v1/host_groups: a moved block adopts the service a v0.28.0 state's host
+// group already is, with no destroy and no create, through the host_group_id
+// the API still publishes on services. This provider cannot create a host
+// group any more, so the test creates the service and then rewrites the state
+// into the host group v0.28.0 would have stored for it.
 func TestAccService_movedFromHostGroup(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-service-moved")
+	dir := t.TempDir()
 	moved := fmt.Sprintf(providerConfig+`
 moved {
   from = fivenines_host_group.test
@@ -120,24 +127,48 @@ resource "fivenines_service" "test" {
 }
 `, name)
 
+	var serviceID string
+	var groupID int64
 	resource.Test(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t) },
 		// A fresh provider per Terraform run, as the CLI starts one: Terraform
 		// moves state before it configures the provider.
 		ProtoV6ProviderFactories: freshProviderFactories(),
+		WorkingDir:               dir,
 		CheckDestroy:             testAccCheckServiceDestroyed(),
 		Steps: []resource.TestStep{
-			{Config: testAccHostGroupConfig(name)},
 			{
-				Config: moved,
+				Config: fmt.Sprintf(providerConfig+`
+resource "fivenines_service" "test" {
+  name = %[1]q
+}
+`, name),
+				Check: func(s *terraform.State) error {
+					rs := s.RootModule().Resources["fivenines_service.test"].Primary
+					serviceID = rs.ID
+					n, err := strconv.ParseInt(rs.Attributes["host_group_id"], 10, 64)
+					if err != nil {
+						return fmt.Errorf("the API reported no host_group_id for the service (%q): the move cannot resolve without it", rs.Attributes["host_group_id"])
+					}
+					groupID = n
+					return nil
+				},
+			},
+			{
+				PreConfig: func() { seedLegacyState(t, dir, v028HostGroup("test", groupID, name)) },
+				Config:    moved,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction("fivenines_service.test", plancheck.ResourceActionNoop),
 					},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
+					// The service created above, adopted: serviceID is only
+					// known once the first step ran.
+					func(s *terraform.State) error {
+						return resource.TestCheckResourceAttr("fivenines_service.test", "id", serviceID)(s)
+					},
 					resource.TestCheckResourceAttr("fivenines_service.test", "name", name),
-					resource.TestCheckResourceAttrSet("fivenines_service.test", "host_group_id"),
 				),
 			},
 			{Config: moved, PlanOnly: true},

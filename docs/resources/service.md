@@ -42,10 +42,12 @@ Services are listed by name everywhere in FiveNines. The API's deprecated
 
 ## Migrating from `fivenines_host_group`
 
-A host group is a service now: the same container, with the same name, that
-the dashboard, status pages and incidents already point at. `fivenines_host_group`
-is deprecated, and the API removes its host group endpoints in its next
-release. Move each one to `fivenines_service` without destroying it.
+A host group is a service: the same container, with the same name, that the
+dashboard, status pages and incidents already point at. The API is retiring its
+host group endpoints, so v0.29.0 of this provider removed
+`fivenines_host_group`. A plan with a host group still in the configuration or
+the state fails and destroys nothing. Move each one to `fivenines_service`
+without destroying it, straight from a v0.27.x or v0.28.x state.
 
 ### Terraform 1.8 and later: a `moved` block
 
@@ -65,17 +67,22 @@ resource "fivenines_service" "production" {
 The plan shows the move and no change, provided the configuration matches the
 service: a host group had no description, so if the service has one now, add
 `description` to the resource or the plan clears it. The provider finds the
-service through
-its `host_group_id`, the integer the host group resource held, which the API
-publishes for one release only: move before you upgrade past it. The hosts
-already in the group stay in the service, and since `host_ids` is unset,
-Terraform leaves them alone until you set it.
+service through its `host_group_id`, the integer the host group resource held,
+which the API still publishes on each service. The hosts already in the group
+stay in the service, and since `host_ids` is unset, Terraform leaves them alone
+until you set it.
 
-### Older Terraform: import, then forget the host group
+### Older Terraform: forget the host group, then import the service
 
-Look the service up by name, import it, and remove the host group from state
-without deleting it (Terraform 1.7 for `removed`, 1.6 for an `import` id taken
-from a data source):
+Remove the `fivenines_host_group` block and forget the host group without
+deleting it:
+
+```shell
+terraform state rm fivenines_host_group.production
+```
+
+Then look the service up by name and import it (Terraform 1.6 for an `import`
+id taken from a data source):
 
 ```terraform
 data "fivenines_service" "production" {
@@ -90,19 +97,13 @@ import {
 resource "fivenines_service" "production" {
   name = "Production"
 }
-
-removed {
-  from = fivenines_host_group.production
-  lifecycle {
-    destroy = false
-  }
-}
 ```
 
-On Terraform before 1.7, run `terraform import fivenines_service.production <uuid>`
-and `terraform state rm fivenines_host_group.production` instead. Do not just
-delete the `fivenines_host_group` block: Terraform would destroy the group,
-which is the service.
+On Terraform before 1.6, run `terraform import fivenines_service.production <uuid>`
+instead. A `removed` block from `fivenines_host_group` does not work with this
+provider version: Terraform reads a state entry before it forgets it, and
+cannot without the provider's schema for its type. Run it with v0.28.x before
+upgrading, while the API still serves host groups, or use `terraform state rm`.
 
 ## Example Usage
 
@@ -150,7 +151,7 @@ resource "fivenines_instance" "checkout_web" {
 ### Read-Only
 
 - `created_at` (String) Creation timestamp.
-- `host_group_id` (Number) Read-only and deprecated: the integer id this service answers to on the deprecated host group API, which is the id a `fivenines_host_group` resource held. Published for one release so an existing host group state can be joined to this resource (see the migration section). Null once the API stops reporting it.
+- `host_group_id` (Number) Read-only and deprecated: the integer id this service answered to on the retired host group API, which is the id a `fivenines_host_group` resource held (that resource is gone since v0.29.0). The API still publishes it so a `moved` block can carry a host group's state over to this resource (see the migration section). Null once the API stops reporting it.
 - `id` (String) Unique identifier (UUID).
 - `updated_at` (String) Last update timestamp. A rename and any membership change move it.
 

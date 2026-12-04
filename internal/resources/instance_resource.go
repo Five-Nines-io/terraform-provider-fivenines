@@ -310,22 +310,18 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Required:    true,
 			},
 			"description": settingString("Free-form description of the host."),
-			// Read-only since the API made a host a member of many services: a
-			// write carrying the key, null included, is refused with 422
-			// deprecated_parameter, so the provider never sends it. No
-			// UseStateForUnknown: the value is derived from the host's services,
-			// so it can change on an apply that writes membership.
+			// Kept, always null, so a state or plan file holding the v0.28.0
+			// value still renders with `terraform show -json`, which refuses an
+			// attribute the schema no longer has. No plan modifier: an
+			// untouched instance keeps whatever its state holds until a refresh
+			// nulls it, and an update plans it unknown and applies null.
 			"host_group_id": schema.Int64Attribute{
-				Description: "Read-only and deprecated: the legacy host group id the API reports for " +
-					"this instance, derived from the services it belongs to (the lowest, when it is in " +
-					"several). Write membership with `service_ids`, or with `host_ids` on a " +
-					"`fivenines_service`; setting this attribute is a plan-time error. Null once the API " +
-					"stops reporting it.",
+				Description: "Deprecated, always null: the API no longer returns an instance's legacy host " +
+					"group id. Read `service_ids`, the services this instance belongs to. Removed in a future " +
+					"major version.",
 				Computed: true,
-				DeprecationMessage: "host_group_id is read-only and deprecated: a host belongs to many " +
-					"services now and the API no longer accepts host_group_id on a write. Remove it " +
-					"from the configuration, and write membership with the service_ids attribute or " +
-					"with host_ids on a fivenines_service resource.",
+				DeprecationMessage: "The API no longer returns an instance's host_group_id, so this attribute " +
+					"is always null and will be removed in a future major version. Use service_ids instead.",
 			},
 			// Optional+Computed and sent only when configured, like the
 			// member lists on fivenines_service: unset, the provider neither
@@ -588,8 +584,7 @@ func (r *instanceResource) Configure(_ context.Context, req resource.ConfigureRe
 // update inputs. Attributes the plan holds no value for — null because they
 // are not configured, or unknown because a fresh plan has not resolved a
 // Computed value yet — become nil pointers, which the input structs omit, so
-// the server keeps what it stores. host_group_id is read-only and has no
-// field here: the API refuses a write that carries it.
+// the server keeps what it stores.
 func instanceSettingsFromPlan(plan *instanceModel) client.InstanceSettingsInput {
 	return client.InstanceSettingsInput{
 		Description: stringPtr(plan.Description),
@@ -861,7 +856,8 @@ func mapInstanceToState(i *client.Instance, state *instanceModel) {
 	state.ID = types.StringValue(i.ID)
 	state.DisplayName = types.StringValue(i.DisplayName)
 	state.Description = optionalString(i.Description)
-	state.HostGroupID = optionalInt64(i.HostGroupID)
+	// The API no longer returns it; null also clears a v0.28.0 state's value.
+	state.HostGroupID = types.Int64Null()
 	state.ServiceIDs = idSetValue(i.ServiceIDs)
 	state.ClusterName = optionalString(i.ClusterName)
 	state.Enabled = types.BoolValue(i.Enabled)

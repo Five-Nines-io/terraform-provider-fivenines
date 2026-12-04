@@ -17,16 +17,16 @@ import (
 )
 
 // Service plan tests: real Terraform against a stateful fake of
-// /api/v1/services and the deprecated /api/v1/host_groups facade over the same
-// rows. The hazards only a real plan sees:
+// /api/v1/services. The hazards only a real plan sees:
 //
 //   - Four Optional+Computed member sets. Sent only when configured, so a
 //     membership written elsewhere must read back with no diff, and a set the
 //     API stores differently from the plan must not end the apply in
 //     "Provider produced inconsistent result after apply".
-//   - A `moved` block from fivenines_host_group, which goes through
-//     MoveResourceState: a call the framework makes on a resource it never
-//     configures, so only Terraform itself can prove the mover reaches the API.
+//   - A `moved` block from fivenines_host_group, a type this provider no
+//     longer has, which goes through MoveResourceState: a call the framework
+//     makes on a resource it never configures, so only Terraform itself can
+//     prove the mover reaches the API.
 
 const (
 	svcHost1 = "11111111-1111-4111-8111-111111111111"
@@ -59,7 +59,9 @@ func (s *fakeService) json() map[string]interface{} {
 	return out
 }
 
-// serviceFake is the services API: one table, served through both doors.
+// serviceFake is the services API. Each row keeps the host_group_id the API
+// still publishes; the retired /api/v1/host_groups is not served, so any call
+// to it fails the test.
 type serviceFake struct {
 	t      *testing.T
 	mu     sync.Mutex
@@ -70,7 +72,7 @@ type serviceFake struct {
 	writes []map[string]interface{}
 	calls  []string
 	// hideHostGroupIDs serves host_group_id as null on /services, as the API
-	// will once it drops the legacy id; the facade keeps answering.
+	// will once it drops the legacy id.
 	hideHostGroupIDs bool
 }
 
@@ -232,32 +234,6 @@ func (f *serviceFake) handler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"svc"`)
 		json.NewEncoder(w).Encode(map[string]interface{}{"service": s.json()})
 
-	case r.URL.Path == "/api/v1/host_groups" && r.Method == http.MethodPost:
-		s := f.addLocked(body["host_group"]["name"].(string), nil)
-		w.WriteHeader(http.StatusCreated)
-		json.NewEncoder(w).Encode(map[string]interface{}{"host_group": map[string]interface{}{
-			"id": s.hostGroupID, "name": s.name, "position": 0,
-			"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
-		}})
-
-	case strings.HasPrefix(r.URL.Path, "/api/v1/host_groups/"):
-		gid, _ := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/api/v1/host_groups/"), 10, 64)
-		s := f.find(func(s *fakeService) bool { return s.hostGroupID == gid })
-		if s == nil {
-			notFound()
-			return
-		}
-		if r.Method == http.MethodDelete {
-			f.remove(s)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		w.Header().Set("ETag", `"hg"`)
-		json.NewEncoder(w).Encode(map[string]interface{}{"host_group": map[string]interface{}{
-			"id": s.hostGroupID, "name": s.name, "position": 0,
-			"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
-		}})
-
 	default:
 		f.t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		notFound()
@@ -271,12 +247,17 @@ func servicePlanTest(t *testing.T) *serviceFake {
 	return f
 }
 
-// The migration the deprecation points every user at: a `moved` block from a
-// fivenines_host_group to a fivenines_service must adopt the service the group
-// already is. A plan that destroys the group and creates a service would
-// delete the container the dashboard, status pages and incidents point at.
+// The way out of fivenines_host_group, gone since v0.29.0: a `moved` block
+// from a host group a v0.27.x or v0.28.x state still holds must adopt the
+// service the group already is, although this provider no longer registers
+// the type. A plan that destroys the group and creates a service would delete
+// the container the dashboard, status pages and incidents point at.
 func TestServicePlan_MovedFromHostGroupAdoptsTheService(t *testing.T) {
 	f := servicePlanTest(t)
+	// The group the old state names, with hosts joined outside Terraform: the
+	// move must leave them where they are, not plan them away.
+	f.add("Production", map[string][]string{"host_ids": {svcHost1}})
+	dir := t.TempDir()
 
 	moved := providerConfig + `
 moved {
@@ -288,29 +269,15 @@ resource "fivenines_service" "prod" {
   name = "Production"
 }`
 
-	var groupID string
 	resource.Test(t, resource.TestCase{
 		// A fresh provider per Terraform run, as the CLI starts one: the move
-		// must find a configured client without one left over from the step
-		// that created the host group.
+		// must find a configured client without one left over from a step.
 		ProtoV6ProviderFactories: freshProviderFactories(),
+		WorkingDir:               dir,
 		Steps: []resource.TestStep{
 			{
-				Config: providerConfig + `
-resource "fivenines_host_group" "prod" {
-  name = "Production"
-}`,
-				Check: func(s *terraform.State) error {
-					groupID = s.RootModule().Resources["fivenines_host_group.prod"].Primary.ID
-					// Hosts joined the group outside Terraform: the move must
-					// leave them where they are, not plan them away.
-					f.setMembers(f.find(func(fs *fakeService) bool { return fs.name == "Production" }).id,
-						"host_ids", []string{svcHost1})
-					return nil
-				},
-			},
-			{
-				Config: moved,
+				PreConfig: func() { seedLegacyState(t, dir, v028HostGroup("prod", 7, "Production")) },
+				Config:    moved,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction("fivenines_service.prod", plancheck.ResourceActionNoop),
@@ -323,42 +290,41 @@ resource "fivenines_host_group" "prod" {
 					resource.TestCheckTypeSetElemAttr("fivenines_service.prod", "host_ids.*", svcHost1),
 				),
 			},
-			{Config: moved, PlanOnly: true},
+			{
+				PreConfig: func() {
+					if got := legacyStateResources(t, dir); !slices.Equal(got, []string{"fivenines_service.prod"}) {
+						t.Errorf("state after the move holds %v, want only the service", got)
+					}
+					// Checked here: the post-test destroy deletes the service.
+					if n := f.countCalls("POST /api/v1/services"); n != 0 {
+						t.Errorf("the move created a service (%d POST)", n)
+					}
+					if n := f.countCalls("DELETE "); n != 0 {
+						t.Errorf("the move deleted something (%d DELETE)", n)
+					}
+				},
+				Config:   moved,
+				PlanOnly: true,
+			},
 		},
 	})
-
-	if groupID != "7" {
-		t.Errorf("the host group was created with id %q, expected 7", groupID)
-	}
-	if n := f.countCalls("DELETE /api/v1/host_groups/"); n != 0 {
-		t.Errorf("the move deleted the host group (%d DELETE)", n)
-	}
-	if n := f.countCalls("POST /api/v1/services"); n != 0 {
-		t.Errorf("the move created a service (%d POST)", n)
-	}
 }
 
 // A moved block whose host group the API no longer reports fails the plan with
-// the import recipe, rather than planning a create.
+// the import recipe, rather than planning a create, and leaves the state as it
+// was.
 func TestServicePlan_MovedFromUnknownHostGroupFailsWithTheRecipe(t *testing.T) {
 	f := servicePlanTest(t)
+	f.add("Production", nil)
+	f.hideHostGroupIDs = true
+	dir := t.TempDir()
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: freshProviderFactories(),
+		WorkingDir:               dir,
 		Steps: []resource.TestStep{
 			{
-				Config: providerConfig + `
-resource "fivenines_host_group" "prod" {
-  name = "Production"
-}`,
-				Check: func(*terraform.State) error {
-					f.mu.Lock()
-					f.hideHostGroupIDs = true
-					f.mu.Unlock()
-					return nil
-				},
-			},
-			{
+				PreConfig: func() { seedLegacyState(t, dir, v028HostGroup("prod", 7, "Production")) },
 				Config: providerConfig + `
 moved {
   from = fivenines_host_group.prod
@@ -368,19 +334,64 @@ moved {
 resource "fivenines_service" "prod" {
   name = "Production"
 }`,
-				ExpectError: regexp.MustCompile(`(?s)No service reports host_group_id 7.*removed`),
+				ExpectError: regexp.MustCompile(`(?s)No service reports host_group_id 7.*terraform\s+state\s+rm`),
 			},
-			// The failed move changed nothing: the group is still managed as a
-			// host group (and the post-test destroy runs this configuration).
+			// The failed move changed nothing: the state still holds the host
+			// group. Then forget it, so the post-test destroy has nothing to do.
 			{
-				Config: providerConfig + `
-resource "fivenines_host_group" "prod" {
-  name = "Production"
-}`,
-				PlanOnly: true,
+				PreConfig: func() {
+					if got := legacyStateResources(t, dir); !slices.Equal(got, []string{"fivenines_host_group.prod"}) {
+						t.Errorf("state after the failed move holds %v, want the host group alone", got)
+					}
+					seedLegacyState(t, dir)
+				},
+				Config: providerConfig,
 			},
 		},
 	})
+
+	if n := f.countCalls("POST /api/v1/services"); n != 0 {
+		t.Errorf("the failed move created a service (%d POST)", n)
+	}
+}
+
+// Why the recipe for Terraform older than 1.8 (which has no cross-type move)
+// is `terraform state rm` and not a `removed` block: Terraform reads the state
+// entry before it forgets it, and cannot without the provider's schema for the
+// type, which this provider no longer has. Nothing is destroyed; the plan
+// fails. If a Terraform release learns to forget such an entry, this test
+// fails and the recipe can offer the block again.
+func TestServicePlan_RemovedBlockCannotForgetAHostGroup(t *testing.T) {
+	f := servicePlanTest(t)
+	dir := t.TempDir()
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: freshProviderFactories(),
+		WorkingDir:               dir,
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() { seedLegacyState(t, dir, v028HostGroup("prod", 7, "Production")) },
+				Config: providerConfig + `
+removed {
+  from = fivenines_host_group.prod
+  lifecycle {
+    destroy = false
+  }
+}`,
+				ExpectError: regexp.MustCompile(`no schema available for fivenines_host_group.prod`),
+			},
+			// What `terraform state rm` leaves, so the post-test destroy has
+			// nothing to do.
+			{
+				PreConfig: func() { seedLegacyState(t, dir) },
+				Config:    providerConfig,
+			},
+		},
+	})
+
+	if n := len(f.calls); n != 0 {
+		t.Errorf("a refused plan reached the API: %v", f.calls)
+	}
 }
 
 // Configured member sets: created as configured, stable on a re-plan, changed

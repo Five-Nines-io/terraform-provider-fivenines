@@ -217,9 +217,24 @@ func TestServiceSchema_NoPositionAndDeprecatedHostGroupID(t *testing.T) {
 	}
 }
 
-func TestHostGroupSchemas_AreDeprecated(t *testing.T) {
-	if s := hostGroupSchema(t); !strings.Contains(s.DeprecationMessage, "fivenines_service") {
-		t.Errorf("fivenines_host_group must be deprecated in favour of fivenines_service, got %q", s.DeprecationMessage)
+// The move decodes a v0.27.x or v0.28.x host group state with the copy of its
+// schema MoveState carries: a renamed or retyped attribute there makes every
+// source state undecodable, and every move fails with the import recipe.
+func TestServiceMoveState_SourceSchemaIsTheV028HostGroup(t *testing.T) {
+	movers := (&serviceResource{}).MoveState(context.Background())
+	if len(movers) != 1 || movers[0].SourceSchema == nil {
+		t.Fatalf("expected one mover with a source schema, got %+v", movers)
+	}
+	got := map[string]string{}
+	for name, a := range movers[0].SourceSchema.Attributes {
+		got[name] = a.GetType().String()
+	}
+	want := map[string]string{
+		"id": "basetypes.Int64Type", "name": "basetypes.StringType", "position": "basetypes.Int64Type",
+		"created_at": "basetypes.StringType", "updated_at": "basetypes.StringType",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("host group source schema = %v, want the v0.28.0 attributes %v", got, want)
 	}
 }
 
@@ -237,9 +252,15 @@ func TestServiceImport_RefusesAHostGroupID(t *testing.T) {
 func moveRequest(t *testing.T, sourceType string, groupID int64) (resource.MoveStateRequest, *resource.MoveStateResponse) {
 	t.Helper()
 	ctx := context.Background()
-	src := hostGroupSchema(t)
+	src := legacyHostGroupSchema()
 	srcState := tfsdk.State{Schema: src}
-	if d := srcState.Set(ctx, &hostGroupModel{
+	if d := srcState.Set(ctx, &struct {
+		ID        types.Int64  `tfsdk:"id"`
+		Name      types.String `tfsdk:"name"`
+		Position  types.Int64  `tfsdk:"position"`
+		CreatedAt types.String `tfsdk:"created_at"`
+		UpdatedAt types.String `tfsdk:"updated_at"`
+	}{
 		ID: types.Int64Value(groupID), Name: types.StringValue("Checkout"), Position: types.Int64Value(0),
 		CreatedAt: types.StringValue("x"), UpdatedAt: types.StringValue("x"),
 	}); d.HasError() {
@@ -297,7 +318,7 @@ func TestServiceMoveState(t *testing.T) {
 		req.SourceState = nil
 		moveFromHostGroup(ctx, req, resp)
 		if !hasErrorContaining(resp.Diagnostics, "could not be read") ||
-			!hasErrorContaining(resp.Diagnostics, "a `removed` block from fivenines_host_group") {
+			!hasErrorContaining(resp.Diagnostics, "`terraform state rm fivenines_host_group.<name>`") {
 			t.Errorf("expected the unreadable-state error with the import recipe, got %v", resp.Diagnostics)
 		}
 	})
@@ -354,7 +375,7 @@ func TestServiceRead_ResolvesAPendingHostGroupMove(t *testing.T) {
 
 	t.Run("no service with that host_group_id fails with the import recipe", func(t *testing.T) {
 		resp := read(8)
-		if !hasErrorContaining(resp.Diagnostics, "a `removed` block from fivenines_host_group") {
+		if !hasErrorContaining(resp.Diagnostics, "`terraform state rm fivenines_host_group.<name>`") {
 			t.Errorf("expected the import recipe, got %v", resp.Diagnostics)
 		}
 		if resp.State.Raw.IsNull() {

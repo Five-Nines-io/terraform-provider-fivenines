@@ -592,9 +592,9 @@ resource "fivenines_dashboard" "test" {
 // --- Sections ---
 
 // A configured position must survive plan validation and produce a completed
-// apply even when the API's resequencing answers a different number. The same
-// shape as the host group, and for the same reason: the alternative designs
-// abort at plan time or at apply time instead of reporting the difference.
+// apply even when the API's resequencing answers a different number. The
+// alternative designs abort at plan time or at apply time instead of reporting
+// the difference.
 func TestDashboardSectionPlan_ConfiguredPositionSurvivesResequencing(t *testing.T) {
 	api := newFakeDashboardAPI()
 	clamped := int64(0)

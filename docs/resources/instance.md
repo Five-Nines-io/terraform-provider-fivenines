@@ -198,7 +198,7 @@ resource "fivenines_instance" "mongo_x509" {
 - `created_at` (String) Creation timestamp.
 - `first_sync_at` (String) First agent sync time.
 - `haproxy_password_set` (Boolean) Whether an HAProxy password is stored. The value itself is never returned.
-- `host_group_id` (Number, Deprecated) Read-only and deprecated: the legacy host group id the API reports for this instance, derived from the services it belongs to (the lowest, when it is in several). Write membership with `service_ids`, or with `host_ids` on a `fivenines_service`; setting this attribute is a plan-time error. Null once the API stops reporting it.
+- `host_group_id` (Number, Deprecated) Deprecated, always null: the API no longer returns an instance's legacy host group id. Read `service_ids`, the services this instance belongs to. Removed in a future major version.
 - `hostname` (String) Hostname reported by the agent.
 - `id` (String) Unique identifier (UUID).
 - `ipv4` (String) IPv4 address.

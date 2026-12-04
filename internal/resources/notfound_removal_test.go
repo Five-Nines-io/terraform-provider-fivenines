@@ -157,7 +157,7 @@ func TestRead_RemovesResourceDeletedOutOfBand(t *testing.T) {
 			// being planned for recreation; fails_when=service Read stops
 			// calling RemoveResource on a 404 (every plan then fails on the
 			// gone id); why_new=no service test drove Read against a 404;
-			// seam=none; no_claim=does not cover the host_group facade.
+			// seam=none; no_claim=none.
 			name:   "service",
 			schema: serviceSchema,
 			seed: func(t *testing.T, ctx context.Context, s tfsdk.State) tfsdk.State {

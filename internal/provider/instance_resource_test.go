@@ -27,8 +27,8 @@ resource "fivenines_instance" "test" {
 
 // The writable host-settings surface against the real API: configured
 // settings and a credential land and read back, the credential drops without
-// wiping the stored value, and no write carries the read-only host_group_id
-// (the API answers 422 deprecated_parameter to one that does). The PlanOnly steps are the live half of what the plan tests assert
+// wiping the stored value, and no write carries host_group_id (the API
+// answers 422 deprecated_parameter to one that does). The PlanOnly steps are the live half of what the plan tests assert
 // against a fake — no setting may plan a permanent diff.
 func TestAccInstance_settings(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-instance")

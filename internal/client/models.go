@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -440,7 +441,41 @@ type WorkflowVersion struct {
 	VersionNumber  int                    `json:"version_number"`
 	ExecutionGraph map[string]interface{} `json:"execution_graph"`
 	CanvasData     map[string]interface{} `json:"canvas_data"`
-	CreatedAt      string                 `json:"created_at"`
+	// Alert is the same graph in the alert page's format, derived by the
+	// server on each read (fivenines_alert's read back). Kept as raw bytes so
+	// a number reads back exactly as the server wrote it: 900 and 900.0 are
+	// two values to the server's "Not kept as sent" check. JSON null when the
+	// page cannot read the graph, AlertRefusal then says why.
+	Alert        json.RawMessage `json:"alert,omitempty"`
+	AlertRefusal *AlertRefusal   `json:"alert_refusal,omitempty"`
+	CreatedAt    string          `json:"created_at"`
+}
+
+// HasAlert reports whether the version reads as an alert (Alert is neither
+// absent nor JSON null).
+func (v *WorkflowVersion) HasAlert() bool {
+	trimmed := bytes.TrimSpace(v.Alert)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+// AlertRefusal is why the alert page cannot read a version's graph: a stable
+// code, the page's message, and the node that breaks the grammar when there is
+// one (a string id, or an integer in a legacy graph).
+type AlertRefusal struct {
+	Code    string          `json:"code"`
+	Message string          `json:"message"`
+	NodeID  json.RawMessage `json:"node_id,omitempty"`
+}
+
+// WriteAlertInput is the body of PUT /api/v1/workflows/{id}/alert. Alert is
+// sent as the configuration wrote it (raw JSON), never re-encoded: the server
+// compares every value sent with its read back.
+type WriteAlertInput struct {
+	Alert json.RawMessage `json:"alert"`
+	// IntervalSeconds is omitted when nil: the workflow keeps its interval.
+	IntervalSeconds *int64 `json:"interval_seconds,omitempty"`
+	// ManagedBy is omitted when nil, which keeps the mark as it is.
+	ManagedBy *string `json:"managed_by,omitempty"`
 }
 
 // CreateWorkflowInput is the request body for creating a workflow.

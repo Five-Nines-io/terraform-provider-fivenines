@@ -261,13 +261,15 @@ var kinds = []kind{
 }
 
 // ResourceTypes lists the Terraform resource types Sweep covers, plus the ones
-// it covers through their parent's deletion.
+// it covers through another kind: a topic monitor goes with its broker, and a
+// fivenines_alert is a workflow on the server, listed and archived by the
+// fivenines_workflow kind.
 func ResourceTypes() []string {
-	types := make([]string, 0, len(kinds)+1)
+	types := make([]string, 0, len(kinds)+2)
 	for _, k := range kinds {
 		types = append(types, k.resourceType)
 	}
-	return append(types, "fivenines_mqtt_topic_monitor")
+	return append(types, "fivenines_mqtt_topic_monitor", "fivenines_alert")
 }
 
 // Sweep deletes every resource whose name starts with Prefix and that was

@@ -238,10 +238,23 @@
 - Extended in #97 to every list and set a resource's configuration can set
   (`NoNullEntries`): a null region id was sent as 0, a null target was dropped.
   `TestResourceSchemas_ConfigurableCollectionsRefuseANullElement` fails offline
-  when a new one misses it. The data sources' id lists still reach `Read` with
-  the null and fail there, with the framework's "report this to the provider
-  developer" conversion error rather than a message naming the attribute
+  when a new one misses it. The data sources are still open, next entry
 - Found by: /ship testing specialist, 2026-09-04
+
+### Data sources accept a null element in their id lists
+- #97 refuses a null element at plan time in every resource list and set, not
+  in the data sources. `stringSlice` (`internal/datasources/metrics.go`) reads
+  their lists with `ElementsAs` into `[]string`, so a null in `hosts`,
+  `monitors`, `tasks`, `devices` (`fivenines_metric_query`, `fivenines_uptime`,
+  `fivenines_ssl_status`, `fivenines_cve_stats`), `severity`
+  (`fivenines_vulnerabilities`) or a `filters` / `exclude` value fails in `Read`
+  with the framework's "report this to the provider developer" conversion
+  error, naming no attribute. Nothing wrong is sent: it is a bad message, not
+  a bad request
+- Fix: a `NoNullEntries` for the datasources package (the validators live in
+  `internal/resources`, which the data sources do not import), and the schema
+  walk in `null_list_elements_test.go` extended to data sources
+- Found by: #97's /ship red team, 2026-12-04
 
 
 ### Index filters are trusted without verification

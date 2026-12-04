@@ -120,7 +120,7 @@ checked, a null `vulnerability_count` means never scanned, a null
 QEMU tombstones, stale Proxmox rows, loopback sockets — are returned and
 flagged rather than filtered out.
 
-### Ceph and Proxmox cluster inventory
+### Ceph, Proxmox and MongoDB cluster inventory
 
 Clusters are organization-owned, not host-owned: one cluster has one set of
 nodes, guests and storages however many hosts report it, because only the
@@ -666,9 +666,9 @@ SNMP secrets on `fivenines_network_device`, they are write-only and preserve on
 omission — setting one rotates it, dropping it from the configuration leaves the
 stored value alone. Clear a credential in the dashboard.
 
-An instance imports its whole monitoring configuration, but not its ten collector
+An instance imports its whole monitoring configuration, but not its eleven collector
 credentials: `redis_password`, `postgresql_password`, `mysql_password`,
-`rabbitmq_password`, `haproxy_password`, `proxmox_token_secret`,
+`mongodb_password`, `rabbitmq_password`, `haproxy_password`, `proxmox_token_secret`,
 `tsdb_auth_header_value`, `tsdb_basic_auth_password`, `vllm_auth_header_value` and
 `sglang_auth_header_value` are write-only on exactly those terms, each paired with a
 `<name>_set` boolean reporting whether the server holds one. Collector settings you

@@ -246,8 +246,7 @@ func instanceSecret(description string, notes ...string) schema.StringAttribute 
 			"configuration leaves that value alone rather than wiping a credential Terraform cannot " +
 			"read back. A stored value can be replaced but not cleared: the API and the dashboard both " +
 			"read an empty or null value as \"keep the stored one\". Turning the collector off stops " +
-			"sending it to the agent but keeps it stored, and turning the collector back on sends it " +
-			"again." + strings.Join(notes, ""),
+			"sending it to the agent, but the server keeps it stored." + strings.Join(notes, ""),
 		Optional:  true,
 		Sensitive: true,
 		Validators: []validator.String{

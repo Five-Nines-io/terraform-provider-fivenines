@@ -791,9 +791,9 @@ credentials, sending null does not clear one: the API reads an empty or null val
 "keep the stored one", as the dashboard does, so a stored collector credential can be
 replaced but not cleared (the one exception is the dashboard's "Enable MongoDB on the
 other members", described under `mongodb_password`). Turning a collector off stops
-sending its credential to the agent but keeps it stored. Collector settings you
-do not put in the configuration keep their server-side values, so adopting an
-instance does not flatten choices made in the dashboard.
+sending its credential to the agent, but the server keeps it stored. Collector
+settings you do not put in the configuration keep their server-side values, so
+adopting an instance does not flatten choices made in the dashboard.
 
 ## Development
 

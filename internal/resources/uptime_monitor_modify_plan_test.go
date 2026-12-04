@@ -66,6 +66,7 @@ func TestUptimeMonitorModifyPlan(t *testing.T) {
 		plan, config, state map[string]tftypes.Value
 		wantError           string // substring of the error detail, "" for none
 		wantWarning         string // substring of the warning detail, "" for none
+		warnAttribute       string // the warning's attribute, ip_families when empty
 	}{
 		{
 			name:      "a configured count above configured regions is refused on create",
@@ -115,6 +116,15 @@ func TestUptimeMonitorModifyPlan(t *testing.T) {
 			state:  with(https, map[string]tftypes.Value{"confirmation_count": num(1), "probe_region_ids": regions(1)}),
 		},
 		{
+			// Value: protects=a region list with an element known only at
+			// apply is left to the server; fails_when=an unknown element is
+			// counted as region 0, so [1, x, y] reads as 2 regions and a count
+			// of 3 is falsely refused; why_new=the other unknown rows make the
+			// whole list unknown; seam=none; no_claim=that the server accepts it.
+			name: "a region list with elements from another resource is left to the server",
+			plan: with(https, map[string]tftypes.Value{"id": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "confirmation_count": num(3), "probe_region_ids": tftypes.NewValue(tftypes.List{ElementType: tftypes.Number}, []tftypes.Value{num(1), unknownNum, unknownNum})}),
+		},
+		{
 			// An empty list sets no limit on an update (the server's
 			// validation skips it) and means every region on a create.
 			name:   "an empty region list is left to the server",
@@ -153,6 +163,29 @@ func TestUptimeMonitorModifyPlan(t *testing.T) {
 			}),
 			state:       with(dns, map[string]tftypes.Value{"ip_families": families("ipv4")}),
 			wantWarning: "remove ip_families from the configuration for this apply",
+		},
+		{
+			// Value: protects=no warning when the planned protocol is known
+			// only at apply; fails_when=the unknown check is dropped and the
+			// plan warns of a move from "dns" to ""; why_new=every other row
+			// has a known protocol; seam=none; no_claim=what the apply sends.
+			name: "a protocol known only at apply does not warn",
+			plan: with(https, map[string]tftypes.Value{"protocol": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "ip_families": families("ipv4")}),
+			config: with(https, map[string]tftypes.Value{
+				"id": tftypes.NewValue(tftypes.String, nil), "protocol": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "ip_families": families("ipv4"),
+			}),
+			state: with(dns, map[string]tftypes.Value{"ip_families": families("ipv4")}),
+		},
+		{
+			// The alias meets the same two-request rule.
+			name: "a move out of dns with ip_version set warns about ip_version",
+			plan: with(https, map[string]tftypes.Value{"ip_version": str("ipv4"), "ip_families": unknownFamilies}),
+			config: with(https, map[string]tftypes.Value{
+				"id": tftypes.NewValue(tftypes.String, nil), "ip_version": str("ipv4"),
+			}),
+			state:         with(dns, map[string]tftypes.Value{"ip_version": str("ipv4"), "ip_families": families("ipv4")}),
+			wantWarning:   `changes the protocol from "dns" to "https" with ip_version set`,
+			warnAttribute: "ip_version",
 		},
 		{
 			name:   "a move out of dns without ip_families does not warn",
@@ -200,7 +233,11 @@ func TestUptimeMonitorModifyPlan(t *testing.T) {
 			}, resp)
 
 			checkDiag(t, "error", resp.Diagnostics.Errors(), tt.wantError, "confirmation_count")
-			checkDiag(t, "warning", resp.Diagnostics.Warnings(), tt.wantWarning, "ip_families")
+			warnAttribute := tt.warnAttribute
+			if warnAttribute == "" {
+				warnAttribute = "ip_families"
+			}
+			checkDiag(t, "warning", resp.Diagnostics.Warnings(), tt.wantWarning, warnAttribute)
 			if !resp.Plan.Raw.Equal(planRaw) {
 				t.Errorf("ModifyPlan must not change the plan")
 			}

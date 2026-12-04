@@ -218,7 +218,8 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					`and this attribute reads it back: the API reads back the word last written while it ` +
 					`still names the versions on, else a word derived from them. Set, it is also sent with a ` +
 					`move into dns, whose monitor reads it from the stored setting rather than the dashboard's ` +
-					`switches. Configuration generated ` +
+					`switches. A move out of dns can take two applies, as for ip_families (the plan warns). ` +
+					`Configuration generated ` +
 					`at import (terraform plan -generate-config-out) writes both attributes: delete ` +
 					`ip_version from it.`,
 				DeprecationMessage: "Use ip_families instead. ip_version is the API's deprecated alias of it, " +
@@ -247,7 +248,8 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					`version (no AAAA record, say). A version the target cannot use (an IP-literal url or ` +
 					`hostname of the other version) is refused too. The API takes a move out of dns and the IP ` +
 					`versions in two requests: leave ip_families out for the apply that changes the ` +
-					`protocol from dns, then set it again (a plan that moves out of dns with it set warns). ` +
+					`protocol from dns, then set it again (a plan that moves out of dns with it set warns; ` +
+					`the API takes the two together on a monitor that never checked versions separately). ` +
 					`Conflicts with ip_version.`,
 				Optional:    true,
 				Computed:    true,
@@ -299,8 +301,12 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					"a larger value is refused there. Left out on create, the server " +
 					"sets it to the number of regions the monitor checks from (every one must fail). Left " +
 					"out later, the stored value is kept: it is not recomputed when probe_region_ids " +
-					"changes, so a smaller region list can make it too large, which the plan refuses (a " +
-					"region list known only at apply gets the API's 422 instead). Monitors created by " +
+					"changes, so a smaller region list can make it too large, which the plan refuses. A " +
+					"region list known only at apply is not checked: the API refuses a value above it with a " +
+					"422 on an update, and lowers it on a create, which fails the apply. A plan that replaces " +
+					"the monitor (-replace, replace_triggered_by) is checked against the stored value too, " +
+					"before Terraform plans the replacement: set confirmation_count in such a plan if it also " +
+					"narrows the regions. Monitors created by " +
 					"provider releases that defaulted it to 1 keep that 1 until you set another value.",
 				Optional: true,
 				Computed: true,
@@ -704,7 +710,7 @@ func (r *uptimeMonitorResource) ModifyPlan(ctx context.Context, req resource.Mod
 	if state == nil || !req.Plan.Raw.Equal(req.State.Raw) {
 		checkQuorumWithinRegions(plan, config, state, &resp.Diagnostics)
 	}
-	warnIPFamiliesOnMoveOutOfDNS(config, state, &resp.Diagnostics)
+	warnIPVersionsOnMoveOutOfDNS(config, state, &resp.Diagnostics)
 }
 
 // checkQuorumWithinRegions refuses a confirmation_count above the number of
@@ -761,34 +767,42 @@ func checkQuorumWithinRegions(plan, config uptimeMonitorModel, state *uptimeMoni
 	)
 }
 
-// warnIPFamiliesOnMoveOutOfDNS warns on the plan that changes the protocol
-// from dns with ip_families set. The API refuses the IP versions in the
-// request that takes a monitor out of dns ("in two requests",
-// UptimeMonitor#read_api_ip_versions), so Update does not resend an unchanged
-// list on that move, and a changed one is refused: either way the list is
-// settled by a second apply. A warning, not an error: the move itself is
-// valid, and an unchanged list that the monitor's versions still match needs
-// nothing more.
-func warnIPFamiliesOnMoveOutOfDNS(config uptimeMonitorModel, state *uptimeMonitorModel, diags *diag.Diagnostics) {
+// warnIPVersionsOnMoveOutOfDNS warns on the plan that changes the protocol
+// from dns with ip_families or ip_version set. On a monitor that has version
+// rows (it checked IPv4 and IPv6 separately before it became a dns monitor),
+// the API refuses either attribute in the request that takes it out of dns
+// ("in two requests", UptimeMonitor#read_api_ip_versions), so Update does not
+// resend an unchanged value on that move, and a changed one is refused: either
+// way the value is settled by a second apply. The provider cannot see whether
+// the monitor has those rows (a dns monitor reads families as []), so the
+// warning says when it applies. A warning, not an error: the move itself is
+// valid, and on a monitor without rows the API takes the value at once.
+func warnIPVersionsOnMoveOutOfDNS(config uptimeMonitorModel, state *uptimeMonitorModel, diags *diag.Diagnostics) {
 	if state == nil || state.Protocol.ValueString() != "dns" {
 		return
 	}
 	if config.Protocol.IsNull() || config.Protocol.IsUnknown() || config.Protocol.ValueString() == "dns" {
 		return
 	}
+	// ip_version and ip_families conflict, so at most one is set.
+	name := "ip_families"
 	if config.IPFamilies.IsNull() {
-		return
+		if config.IPVersion.IsNull() {
+			return
+		}
+		name = "ip_version"
 	}
 	diags.AddAttributeWarning(
-		path.Root("ip_families"),
-		"Moving out of dns takes a second apply for ip_families",
-		fmt.Sprintf("This plan changes the protocol from \"dns\" to %q with ip_families set. The API "+
-			"refuses the IP versions in the request that moves a monitor out of dns, so this apply cannot "+
-			"set them: a list that differs from the monitor's is refused (422), and an unchanged one is "+
-			"not sent, so if the versions the monitor checks once it leaves dns differ from it, this apply "+
-			"ends with an inconsistent-result error and the next one sends the list. To move in two clean "+
-			"steps, remove ip_families from the configuration for this apply (the monitor keeps its IP "+
-			"versions), then set it again and apply once more.", config.Protocol.ValueString()),
+		path.Root(name),
+		"Moving out of dns can take a second apply for "+name,
+		fmt.Sprintf("This plan changes the protocol from \"dns\" to %[1]q with %[2]s set. If the monitor "+
+			"checked IPv4 and IPv6 separately before it became a dns monitor, the API refuses the IP "+
+			"versions in the request that moves it out of dns, so this apply cannot set them: a value that "+
+			"differs from the monitor's is refused (422), and an unchanged one is not sent, so if the "+
+			"versions the monitor checks once it leaves dns differ from it, this apply ends with an "+
+			"inconsistent-result error and the next one sends the value. To move in two clean steps, "+
+			"remove %[2]s from the configuration for this apply (the monitor keeps its IP versions), then "+
+			"set it again and apply once more.", config.Protocol.ValueString(), name),
 	)
 }
 

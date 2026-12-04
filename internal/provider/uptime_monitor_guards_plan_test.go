@@ -79,6 +79,33 @@ func TestUptimeMonitorPlan_ConfirmationCountWithinRegions(t *testing.T) {
 		},
 	})
 
+	// Value: protects=a plan that changes nothing is never refused, even when
+	// the server holds a count above the regions (a region removed under the
+	// monitor); fails_when=real Terraform's no-op plan is not Raw-equal to the
+	// state (a plan modifier marking something unknown, say), so the guard in
+	// ModifyPlan never fires and every plan of the configuration is refused;
+	// why_new=TestUptimeMonitorModifyPlan builds the equal plan by hand, which
+	// cannot show that Terraform plans one; seam=none; no_claim=what an apply
+	// that changes something else on such a monitor gets from the API.
+	t.Run("a monitor already above its regions plans clean", func(t *testing.T) {
+		fake := newUptimeFake(t)
+		planTest(t, fake.handler)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{
+					Config: monitorConfig(`  probe_region_ids = [1]`),
+					Check:  resource.TestCheckResourceAttr(monitorAddr, "confirmation_count", "1"),
+				},
+				{
+					PreConfig: func() { fake.set("confirmation_count", 3) },
+					Config:    monitorConfig(`  probe_region_ids = [1]`),
+					PlanOnly:  true,
+				},
+			},
+		})
+	})
+
 	t.Run("on create", func(t *testing.T) {
 		fake := newUptimeFake(t)
 		planTest(t, fake.handler)
@@ -142,7 +169,8 @@ func TestUptimeMonitorPlan_IPVersionGoesWithMoveIntoDNS(t *testing.T) {
 // Item 3: moving out of dns with ip_families set. The plan warns (the warning
 // itself is pinned by TestUptimeMonitorModifyPlan: the testing framework does
 // not surface warnings) and goes ahead. An unchanged list is not sent, so the
-// move lands; a changed one is the API's 422, and the two-apply path the
+// move lands. A changed one lands too on a monitor that never checked versions
+// separately; on one that did, it is the API's 422, and the two-apply path the
 // warning gives (drop the list for the move, set it again after) converges.
 func TestUptimeMonitorPlan_MoveOutOfDNSWithIPFamilies(t *testing.T) {
 	https := func(extra string) string { return monitorConfig(extra) }
@@ -167,12 +195,38 @@ func TestUptimeMonitorPlan_MoveOutOfDNSWithIPFamilies(t *testing.T) {
 		})
 	})
 
-	t.Run("changed list takes two applies", func(t *testing.T) {
+	// The API refuses a list on the move only for a monitor with version rows,
+	// and one created as dns has none: there the changed list goes and lands.
+	t.Run("changed list, never checked separately", func(t *testing.T) {
 		fake := newUptimeFake(t)
 		planTest(t, fake.handler)
 		resource.Test(t, resource.TestCase{
 			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 			Steps: []resource.TestStep{
+				{Config: dnsMonitorConfig(`  ip_families = ["ipv4"]`)},
+				{
+					Config: https(`  ip_families = ["ipv4", "ipv6"]`),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						func(_ *terraform.State) error { return sentSet(fake, "ip_families", "ipv4", "ipv6") },
+						resource.TestCheckResourceAttr(monitorAddr, "protocol", "https"),
+						resource.TestCheckResourceAttr(monitorAddr, "ip_families.#", "2"),
+					),
+				},
+				{Config: https(`  ip_families = ["ipv4", "ipv6"]`), PlanOnly: true},
+			},
+		})
+	})
+
+	// A monitor that checked each version separately before it moved into dns
+	// keeps its version rows, and the API refuses the list on the way out.
+	t.Run("changed list after version rows takes two applies", func(t *testing.T) {
+		fake := newUptimeFake(t)
+		fake.familyMode = true
+		planTest(t, fake.handler)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{Config: https(`  ip_families = ["ipv4"]`)},
 				{Config: dnsMonitorConfig(`  ip_families = ["ipv4"]`)},
 				{
 					Config:      https(`  ip_families = ["ipv4", "ipv6"]`),

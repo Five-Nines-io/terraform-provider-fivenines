@@ -45,7 +45,12 @@ type uptimeFake struct {
 	// attribute last stored. The dashboard's switches never write it
 	// (switchIPv6Off), and a dns monitor reads its versions from it.
 	column string
-	writes []map[string]interface{} // every POST and PATCH body, in order
+	// versionRows is set once the monitor has checked each version
+	// separately: the API keeps its version rows through a move into dns,
+	// and only such a monitor has a move out of dns refused with IP
+	// versions ("in two requests"). A monitor created as dns never gets any.
+	versionRows bool
+	writes      []map[string]interface{} // every POST and PATCH body, in order
 }
 
 func newUptimeFake(t *testing.T) *uptimeFake {
@@ -126,6 +131,9 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			f.column = "auto"
 		}
+		if f.familyMode {
+			f.versionRows = true
+		}
 		if refusal := f.refusal(r.Method, attrs, wasDNS); refusal != "" {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			json.NewEncoder(w).Encode(map[string]interface{}{"errors": []string{refusal}})
@@ -166,6 +174,10 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 			// a monitor names every version it can check: here IPv4 alone.
 			f.mon["ip_families"] = []interface{}{"ipv4"}
 		}
+		if wasDNS && f.mon["protocol"] != "dns" && f.versionRows {
+			// Back out of dns, the versions are the switches again.
+			f.familyMode = true
+		}
 		if f.mon["protocol"] == "dns" {
 			// A dns monitor checks no version separately (AAAA is a record
 			// type there): both IP attributes read the column.
@@ -204,16 +216,16 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 
 // refusal is the 422 the API answers a write with, "" when it takes it.
 // Called with the lock held, before anything is written.
-//   - Leaving dns with either IP attribute: UptimeMonitor#read_api_ip_versions
-//     on a monitor with version rows, which this fake always assumes a dns
-//     monitor has.
+//   - Leaving dns with either IP attribute, on a monitor with version rows:
+//     UptimeMonitor#read_api_ip_versions (`families.any? && !dns? &&
+//     attribute_in_database(:protocol) == "dns"`).
 //   - An update leaving confirmation_count above the regions:
 //     confirmation_count_within_region_count (a create clamps instead).
 func (f *uptimeFake) refusal(method string, attrs map[string]interface{}, wasDNS bool) string {
 	protocol, _ := attrs["protocol"].(string)
 	_, version := attrs["ip_version"]
 	_, families := attrs["ip_families"]
-	if wasDNS && protocol != "" && protocol != "dns" && (version || families) {
+	if wasDNS && f.versionRows && protocol != "" && protocol != "dns" && (version || families) {
 		return "Change the protocol and the IP versions in two requests: once it leaves dns, " +
 			"this monitor's IP versions are its switches."
 	}

@@ -33,8 +33,9 @@ var instanceSecretKeys = client.InstanceSecretKeys
 func freshInstanceBody() map[string]interface{} {
 	return map[string]interface{}{
 		"id": "instance-uuid", "display_name": "web-01",
-		"description": nil, "hostname": nil, "host_group_id": nil, "cluster_name": nil,
-		"enabled": true, "maintenance_mode": false,
+		"description": nil, "hostname": nil, "host_group_id": nil, "service_ids": []interface{}{},
+		"cluster_name": nil,
+		"enabled":      true, "maintenance_mode": false,
 		"operating_system_name": nil, "kernel_version": nil, "cpu_architecture": nil,
 		"cpu_model": nil, "cpu_count": 1, "memory_size": nil, "ipv4": nil, "ipv6": nil,
 		"source": "agent", "client_version": nil, "status": "waiting",
@@ -125,7 +126,9 @@ func instanceHandlerFrom(t *testing.T, inst map[string]interface{}) func(http.Re
 		mu.Lock()
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			var body map[string]map[string]interface{}
-			json.NewDecoder(r.Body).Decode(&body)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("undecodable %s body: %v", r.Method, err)
+			}
 			if refuseHostGroupID(t, w, r, body) {
 				mu.Unlock()
 				return
@@ -344,7 +347,9 @@ func TestInstancePlan_DashboardClearedSecretPlansResend(t *testing.T) {
 		mu.Lock()
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			var body map[string]map[string]interface{}
-			json.NewDecoder(r.Body).Decode(&body)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("undecodable %s body: %v", r.Method, err)
+			}
 			if refuseHostGroupID(t, w, r, body) {
 				mu.Unlock()
 				return
@@ -453,7 +458,9 @@ func TestInstancePlan_UnrelatedUpdateOmitsUnmanagedSettings(t *testing.T) {
 		mu.Lock()
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			var body map[string]map[string]interface{}
-			json.NewDecoder(r.Body).Decode(&body)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("undecodable %s body: %v", r.Method, err)
+			}
 			if refuseHostGroupID(t, w, r, body) {
 				mu.Unlock()
 				return
@@ -560,7 +567,9 @@ func TestInstancePlan_ServerDroppedSettingFailsTheApply(t *testing.T) {
 		mu.Lock()
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			var body map[string]map[string]interface{}
-			json.NewDecoder(r.Body).Decode(&body)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("undecodable %s body: %v", r.Method, err)
+			}
 			if refuseHostGroupID(t, w, r, body) {
 				mu.Unlock()
 				return

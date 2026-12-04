@@ -3,30 +3,25 @@
 page_title: "fivenines_host_groups Data Source - terraform-provider-fivenines"
 subcategory: ""
 description: |-
-  Lists the host groups in the organization, so a group id can be looked up by name instead of hardcoded. All filters are optional and are combined; omitting them returns every group, in the dashboard's display order.
+  Deprecated: use fivenines_services. A host group is a service now, and the API's host group endpoints are removed in its next release. Lists the host groups in the organization, so a group id can be looked up by name instead of hardcoded. All filters are optional and are combined; omitting them returns every group, by name.
 ---
 
 # fivenines_host_groups (Data Source)
 
-Lists the host groups in the organization, so a group id can be looked up by name instead of hardcoded. All filters are optional and are combined; omitting them returns every group, in the dashboard's display order.
+Deprecated: use `fivenines_services`. A host group is a service now, and the API's host group endpoints are removed in its next release. Lists the host groups in the organization, so a group id can be looked up by name instead of hardcoded. All filters are optional and are combined; omitting them returns every group, by name.
 
 ## Example Usage
 
 ```terraform
-# Every host group, in the dashboard's display order
+# DEPRECATED: use the fivenines_services data source, or fivenines_service to
+# read one by name.
+
+# Every host group, by name
 data "fivenines_host_groups" "all" {}
 
 # Server-side filter on a case-insensitive substring of the group name
 data "fivenines_host_groups" "production" {
   query = "prod"
-}
-
-# Look a group id up by name instead of hardcoding the integer
-output "production_group_id" {
-  value = one([
-    for g in data.fivenines_host_groups.production.host_groups :
-    g.id if lower(g.name) == "production"
-  ])
 }
 ```
 
@@ -35,8 +30,8 @@ output "production_group_id" {
 
 ### Optional
 
-- `direction` (String) Sort direction: "asc" or "desc". Defaults to "asc", the top of the dashboard list.
-- `order` (String) Column to sort by. Defaults to `position`, the display order rather than `created_at`; sorting by `position` breaks ties on `name`.
+- `direction` (String) Sort direction: "asc" or "desc". Defaults to "asc".
+- `order` (String) Column to sort by. Defaults to `name` (case-insensitive, ties broken by id), the order the dashboard lists groups in. `position` is deprecated: it still sorts by the stored column (ties on `name`), which no longer orders anything in FiveNines.
 - `query` (String) Case-insensitive substring match on the group name (the API's `q` filter). A `%` in the term matches a literal percent sign.
 - `updated_since` (String) Only return groups updated at or after this ISO8601 timestamp. Inclusive, and it surfaces creates and updates only — a deleted group leaves no tombstone.
 
@@ -50,7 +45,7 @@ output "production_group_id" {
 Read-Only:
 
 - `created_at` (String) Creation timestamp.
-- `id` (Number) Host group ID, the value `fivenines_instance.host_group_id` reports.
+- `id` (Number) Host group ID, the value `fivenines_instance.host_group_id` and `fivenines_service.host_group_id` report.
 - `name` (String) Host group name. Unique within the organization, case-insensitively.
-- `position` (Number) 1-based display order. Groups never explicitly ordered keep the default 0.
-- `updated_at` (String) Last update timestamp. A reposition does not move it.
+- `position` (Number) Deprecated, and orders nothing: groups are listed by name. The stored value, the 1-based slot a write set, or 0 for a group never given one.
+- `updated_at` (String) Last update timestamp. Writing the deprecated position does not move it.

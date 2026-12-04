@@ -224,6 +224,7 @@ func TestSweep_coversEveryKind(t *testing.T) {
 	f.indexes["network_devices"] = []map[string]any{{"id": "7", "name": "tf-acc-g", "created_at": old}}
 	f.indexes["instances"] = []map[string]any{{"id": "8", "display_name": "tf-acc-h", "created_at": old}}
 	f.indexes["host_groups"] = []map[string]any{{"id": 9, "name": "tf-acc-i", "created_at": old}}
+	f.indexes["services"] = []map[string]any{{"id": "0f2f1e9e-5b3a-4f6e-9a6a-00000000000a", "name": "tf-acc-j", "created_at": old}}
 
 	res := Sweep(context.Background(), c, now, false)
 

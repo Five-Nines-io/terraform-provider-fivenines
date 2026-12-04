@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	dschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
@@ -173,5 +176,55 @@ func TestHostGroupsDataSource_Read_Error(t *testing.T) {
 	_, resp := readDataSource(t, &hostGroupsDataSource{client: c}, nil)
 	if !resp.Diagnostics.HasError() {
 		t.Fatal("expected an error diagnostic for a 500")
+	}
+}
+
+// A host group is a service now: the data source points at its successor.
+func TestHostGroupsDataSource_IsDeprecated(t *testing.T) {
+	resp := &datasource.SchemaResponse{}
+	NewHostGroupsDataSource().Schema(context.Background(), datasource.SchemaRequest{}, resp)
+	if !strings.Contains(resp.Schema.DeprecationMessage, "fivenines_services") {
+		t.Errorf("fivenines_host_groups must be deprecated in favour of fivenines_services, got %q",
+			resp.Schema.DeprecationMessage)
+	}
+}
+
+// The services data sources must be wired for Configure, or Read panics.
+var (
+	_ datasource.DataSourceWithConfigure = &servicesDataSource{}
+	_ datasource.DataSourceWithConfigure = &serviceDataSource{}
+)
+
+// The dashboard saves an empty description as "": the data sources report it
+// as null, the way they document "none".
+func TestServiceEntry_EmptyDescriptionIsNull(t *testing.T) {
+	empty := ""
+	if d := serviceEntry(client.Service{ID: "x", Name: "Checkout", Description: &empty}).Description; !d.IsNull() {
+		t.Errorf("an empty description must read as null, got %s", d)
+	}
+}
+
+// An uppercase id would be read back as written and then refused by every
+// member list it is fed into: the data source refuses it itself.
+func TestServiceDataSource_IDMustBeALowercaseUUID(t *testing.T) {
+	resp := &datasource.SchemaResponse{}
+	(&serviceDataSource{}).Schema(context.Background(), datasource.SchemaRequest{}, resp)
+	id := resp.Schema.Attributes["id"].(dschema.StringAttribute)
+	for value, wantErr := range map[string]bool{
+		"0f2f1e9e-5b3a-4f6e-9a6a-2f0c2b7a1d44": false,
+		"0F2F1E9E-5B3A-4F6E-9A6A-2F0C2B7A1D44": true,
+		"7":                                    true,
+	} {
+		refused := false
+		for _, v := range id.Validators {
+			vresp := &validator.StringResponse{}
+			v.ValidateString(context.Background(), validator.StringRequest{
+				Path: path.Root("id"), ConfigValue: types.StringValue(value),
+			}, vresp)
+			refused = refused || vresp.Diagnostics.HasError()
+		}
+		if refused != wantErr {
+			t.Errorf("id %q: refused=%t, want %t", value, refused, wantErr)
+		}
 	}
 }

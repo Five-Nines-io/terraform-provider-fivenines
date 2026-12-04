@@ -3,48 +3,30 @@
 page_title: "fivenines_host_group Resource - terraform-provider-fivenines"
 subcategory: ""
 description: |-
-  Manages a FiveNines host group. A group deleted outside Terraform is treated as removed and recreated on the next apply.
+  Deprecated: use fivenines_service. A host group is a service now, and the API's host group endpoints are removed in its next release. Manages a FiveNines host group. A group deleted outside Terraform is treated as removed and recreated on the next apply.
 ---
 
 # fivenines_host_group (Resource)
 
-Manages a FiveNines host group. A group deleted outside Terraform is treated as removed and recreated on the next apply.
+Deprecated: use `fivenines_service`. A host group is a service now, and the API's host group endpoints are removed in its next release. Manages a FiveNines host group. A group deleted outside Terraform is treated as removed and recreated on the next apply.
 
 ## Example Usage
 
 ```terraform
-# Group your hosts by environment. Positions are 1-based and shared across the
-# whole organization: slotting a group in renumbers the ones below it.
-resource "fivenines_host_group" "production" {
-  name     = "Production"
-  position = 1
-}
-
-resource "fivenines_host_group" "staging" {
-  name     = "Staging"
-  position = 2
-}
-
-resource "fivenines_host_group" "lab" {
-  name     = "Lab"
-  position = 3
-}
-
-# Either pin every group, as above, or pin none of them:
+# DEPRECATED: a host group is a service now. Use fivenines_service, and move
+# existing host groups to it with a `moved` block (see the fivenines_service
+# documentation):
 #
-#   resource "fivenines_host_group" "lab" {
-#     name = "Lab"
+#   moved {
+#     from = fivenines_host_group.production
+#     to   = fivenines_service.production
 #   }
-#
-# An unpinned group lands on top and renumbers the rest, so mixing the two in one
-# configuration means the unpinned group pushes the pinned ones out of the slots
-# they ask for, and every later plan shows a diff for them.
+resource "fivenines_host_group" "production" {
+  name = "Production"
+}
 
-# A host group is a service now, and a host can belong to several, so
-# membership is no longer written from the instance: the API refuses a
-# host_group_id on an instance write, and fivenines_instance.host_group_id is
-# read-only (deprecated). Add hosts to a group in the dashboard, or with the
-# API's service_ids, for now.
+# `position` is deprecated and orders nothing: groups (services) are listed by
+# name everywhere in FiveNines. Leave it out.
 #
 # Deleting a group only ungroups its hosts: the hosts themselves are never
 # removed.
@@ -59,13 +41,13 @@ resource "fivenines_host_group" "lab" {
 
 ### Optional
 
-- `position` (Number) 1-based position in the group list. Setting it slots the group in and renumbers the others, so repositioning one group shifts the position of every other group in the organization. Omit it to let new groups land on top, which is the right choice unless you intend to manage the whole ordering. A configured position is the position you are asking for: the API clamps anything beyond the number of existing groups without reporting an error, so a position past the end settles at the last slot and every later plan shows a diff that can never converge. Keep configured positions within the number of groups you manage.
+- `position` (Number) Deprecated, and orders nothing: groups (services) are listed by name everywhere in FiveNines since 2026-12-02. Leave it out. The API still stores it: setting it slots the group in at that 1-based position and renumbers the others in their stored order, and a position beyond the number of groups is clamped to the last slot without an error, so it plans a diff that never converges. `fivenines_service` does not have this attribute.
 
 ### Read-Only
 
 - `created_at` (String) Creation timestamp.
 - `id` (Number) Unique identifier.
-- `updated_at` (String) Last update timestamp. Position changes do not bump it.
+- `updated_at` (String) Last update timestamp. Writing the deprecated position does not bump it.
 
 ## Import
 
@@ -74,7 +56,7 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
-# Host groups are identified by a numeric id, not a UUID like instances or
-# uptime monitors.
+# DEPRECATED: import a fivenines_service instead (by UUID). Host groups are
+# identified by a numeric id.
 terraform import fivenines_host_group.production 42
 ```

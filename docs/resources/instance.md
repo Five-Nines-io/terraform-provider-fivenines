@@ -116,6 +116,7 @@ resource "fivenines_instance" "db_server" {
 - `redis_enabled` (Boolean) Whether Redis monitoring is enabled.
 - `redis_password` (String, Sensitive) Redis password. Write-only — the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
 - `redis_port` (Number) Redis port (usually 6379).
+- `service_ids` (Set of String) IDs (UUIDs) of the services (`fivenines_service`) this instance belongs to. This is the WHOLE set: setting it replaces the instance's memberships on every apply, and `[]` removes it from every service. Left unset, Terraform does not manage it: it reads back the services the instance is in and never sends it, and removing it from the configuration leaves the memberships as they are rather than emptying them. Only services the API key can reach are written: a service the key cannot reach that already holds the instance is kept. Both doors write a whole set, so they cannot be mixed: while `service_ids` is set, no `fivenines_service` may list this instance in `host_ids`, and no service named here may set `host_ids` at all, or the two resources undo each other's write on every apply.
 - `sglang_auth_header_name` (String) Name of the auth header sent to SGLang.
 - `sglang_auth_header_value` (String, Sensitive) Value of the auth header sent to SGLang. Write-only — the API never returns it; the paired `_set` attribute reports whether one is stored. Setting it rotates the stored value; dropping it from the configuration leaves that value alone rather than wiping a credential Terraform cannot read back. Clear one from the dashboard.
 - `sglang_enabled` (Boolean) Whether SGLang monitoring is enabled.
@@ -148,7 +149,7 @@ resource "fivenines_instance" "db_server" {
 - `created_at` (String) Creation timestamp.
 - `first_sync_at` (String) First agent sync time.
 - `haproxy_password_set` (Boolean) Whether an HAProxy password is stored. The value itself is never returned.
-- `host_group_id` (Number, Deprecated) Read-only: the legacy host group id the API reports for this instance, derived from the services it belongs to (the lowest, when it is in several). Membership is written through services now, not through this attribute; setting it is a plan-time error. Null once the API stops reporting it.
+- `host_group_id` (Number, Deprecated) Read-only and deprecated: the legacy host group id the API reports for this instance, derived from the services it belongs to (the lowest, when it is in several). Write membership with `service_ids`, or with `host_ids` on a `fivenines_service`; setting this attribute is a plan-time error. Null once the API stops reporting it.
 - `hostname` (String) Hostname reported by the agent.
 - `id` (String) Unique identifier (UUID).
 - `ipv4` (String) IPv4 address.

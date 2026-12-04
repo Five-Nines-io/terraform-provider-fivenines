@@ -549,10 +549,14 @@ func TestHostGroupUpdate_RetriesOnETagMismatch(t *testing.T) {
 	}
 }
 
-// A group that was auto-deleted between refresh and apply cannot be updated.
+// A group deleted outside Terraform (the dashboard, another client) between
+// refresh and apply cannot be updated. The server no longer auto-deletes an
+// emptied group: a host group is a service now, and a service stays until
+// someone deletes it.
+//
 // Terraform has no "turn this into a create" affordance, so the least confusing
-// thing available is a diagnostic that names the auto-delete behaviour instead
-// of a bare "API error 404".
+// thing available is a diagnostic that says the group was removed outside
+// Terraform instead of a bare "API error 404".
 func TestHostGroupUpdate_ExplainsVanishedGroup(t *testing.T) {
 	ctx := context.Background()
 	s := hostGroupSchema(t)
@@ -741,7 +745,7 @@ func TestHostGroupUpdate_ExplainsExhaustedETagRetries(t *testing.T) {
 
 // --- Delete ---
 
-// Delete races the same auto-deletion, so a 404 means the desired end state has
+// Delete races the same out-of-band deletion, so a 404 means the desired end state has
 // already been reached.
 func TestHostGroupDelete_ToleratesAlreadyDeleted(t *testing.T) {
 	ctx := context.Background()

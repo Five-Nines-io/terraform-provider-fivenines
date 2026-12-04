@@ -199,7 +199,7 @@ func (m customDomainEnabledModifier) PlanModifyBool(ctx context.Context, req pla
 	resp.PlanValue = planned
 
 	// Under the DNS proof rule a page that kept a stored `false` beside its
-	// domain is not served. The provider up to v0.27.0 created every page that
+	// domain is not served. The provider up to v0.27.1 created every page that
 	// way, and the server's migration only turned on the pages it found at its
 	// deploy, so say so instead of leaving custom_domain_status = "disabled" as
 	// the only hint. Turning it on here would override a domain switched off on

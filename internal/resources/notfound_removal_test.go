@@ -42,7 +42,7 @@ func TestRead_RemovesResourceDeletedOutOfBand(t *testing.T) {
 			name:   "instance",
 			schema: instanceSchemaForTest,
 			seed: func(t *testing.T, ctx context.Context, s tfsdk.State) tfsdk.State {
-				m := instanceModel{ID: types.StringValue("host-uuid")}
+				m := instanceModel{ID: types.StringValue("host-uuid"), ServiceIDs: types.SetNull(types.StringType)}
 				if d := s.Set(ctx, &m); d.HasError() {
 					t.Fatalf("seeding state: %v", d.Errors())
 				}
@@ -148,6 +148,33 @@ func TestRead_RemovesResourceDeletedOutOfBand(t *testing.T) {
 			},
 		},
 		{
+			// Value: protects=a fivenines_service deleted outside Terraform
+			// being planned for recreation; fails_when=service Read stops
+			// calling RemoveResource on a 404 (every plan then fails on the
+			// gone id); why_new=no service test drove Read against a 404;
+			// seam=none; no_claim=does not cover the host_group facade.
+			name:   "service",
+			schema: serviceSchema,
+			seed: func(t *testing.T, ctx context.Context, s tfsdk.State) tfsdk.State {
+				m := serviceModel{
+					ID:               types.StringValue(testServiceID),
+					HostIDs:          types.SetNull(types.StringType),
+					UptimeMonitorIDs: types.SetNull(types.StringType),
+					TaskIDs:          types.SetNull(types.StringType),
+					NetworkDeviceIDs: types.SetNull(types.StringType),
+				}
+				if d := s.Set(ctx, &m); d.HasError() {
+					t.Fatalf("seeding state: %v", d.Errors())
+				}
+				return s
+			},
+			read: func(c *client.Client) interface {
+				Read(context.Context, resource.ReadRequest, *resource.ReadResponse)
+			} {
+				return &serviceResource{client: c}
+			},
+		},
+		{
 			// The singleton addresses no id, but the contract is the same: a
 			// 404 means the key no longer resolves an organization, and that is
 			// drift rather than an error on every subsequent plan.
@@ -218,7 +245,7 @@ func TestRead_KeepsResourceOnServerError(t *testing.T) {
 	s := instanceSchemaForTest(t)
 	objType := s.Type().TerraformType(ctx).(tftypes.Object)
 	state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, nil)}
-	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid")}); d.HasError() {
+	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid"), ServiceIDs: types.SetNull(types.StringType)}); d.HasError() {
 		t.Fatalf("seeding state: %v", d.Errors())
 	}
 
@@ -278,7 +305,7 @@ func TestDelete_ToleratesResourceAlreadyGone(t *testing.T) {
 	s := instanceSchemaForTest(t)
 	objType := s.Type().TerraformType(ctx).(tftypes.Object)
 	state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, nil)}
-	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid")}); d.HasError() {
+	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid"), ServiceIDs: types.SetNull(types.StringType)}); d.HasError() {
 		t.Fatalf("seeding state: %v", d.Errors())
 	}
 
@@ -307,7 +334,7 @@ func TestDelete_SurfacesRealErrors(t *testing.T) {
 	s := instanceSchemaForTest(t)
 	objType := s.Type().TerraformType(ctx).(tftypes.Object)
 	state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(objType, nil)}
-	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid")}); d.HasError() {
+	if d := state.Set(ctx, &instanceModel{ID: types.StringValue("host-uuid"), ServiceIDs: types.SetNull(types.StringType)}); d.HasError() {
 		t.Fatalf("seeding state: %v", d.Errors())
 	}
 

@@ -276,7 +276,7 @@ func TestMapInstanceToState_EveryFieldLandsInItsOwnAttribute(t *testing.T) {
 	// A state as Read receives it: the configured credentials present, since
 	// the API cannot echo them back.
 	seed := func() *instanceModel {
-		m := &instanceModel{}
+		m := &instanceModel{ServiceIDs: types.SetNull(types.StringType)}
 		mv := reflect.ValueOf(m).Elem()
 		for _, name := range instanceSecretAttrs {
 			mv.Field(modelFields[name]).Set(reflect.ValueOf(types.StringValue("configured-" + name)))
@@ -342,6 +342,9 @@ func TestMapInstanceToState_EveryFieldLandsInItsOwnAttribute(t *testing.T) {
 		case *int64:
 			fv.Set(reflect.ValueOf(ptr(int64(4242))))
 			want = types.Int64Value(4242)
+		case []string:
+			fv.Set(reflect.ValueOf([]string{"probe-" + key}))
+			want = types.SetValueMust(types.StringType, []attr.Value{types.StringValue("probe-" + key)})
 		default:
 			t.Fatalf("unhandled Instance field type %T for %s", fv.Interface(), key)
 		}
@@ -487,8 +490,10 @@ func TestInstanceSchema_SettingsFollowTheServerNotProviderDefaults(t *testing.T)
 	for name, a := range s.Attributes {
 		// Configurable in the schema ⇒ actually sent: an Optional attribute
 		// outside the input would accept configuration and silently drop it.
+		// service_ids rides on the create and update inputs themselves, built
+		// from the configuration rather than the plan.
 		if a.IsOptional() && !inputKeys[name] &&
-			name != "display_name" && name != "enabled" && name != "maintenance_mode" {
+			name != "display_name" && name != "enabled" && name != "maintenance_mode" && name != "service_ids" {
 			t.Errorf("%s is Optional in the schema but absent from InstanceSettingsInput — configuring it would do nothing", name)
 		}
 

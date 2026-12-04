@@ -45,6 +45,7 @@ type networkDeviceModel struct {
 	SNMPPrivPassword    types.String `tfsdk:"snmp_priv_password"`
 	MaintenanceMode     types.Bool   `tfsdk:"maintenance_mode"`
 	Status              types.String `tfsdk:"status"`
+	NotPolledReason     types.String `tfsdk:"not_polled_reason"`
 	Vendor              types.String `tfsdk:"vendor"`
 	Model               types.String `tfsdk:"model"`
 	SysName             types.String `tfsdk:"sys_name"`
@@ -184,6 +185,16 @@ func (r *networkDeviceResource) Schema(_ context.Context, _ resource.SchemaReque
 			"status": schema.StringAttribute{
 				Description: "Current status (up, down, unknown, unreachable). Flips to `unreachable` after 3 consecutive failed polls.",
 				Computed:    true,
+			},
+			"not_polled_reason": schema.StringAttribute{
+				Description: "Why nothing is polling the device right now, or null while it is being polled. When it " +
+					"is set, `status` is the last poll's result and stale. `unassigned`: no polling host. " +
+					"`host_not_reporting`: the polling host is disabled, has never checked in, or has gone silent. " +
+					"`host_in_maintenance`: the polling host is in maintenance and silent. `snmp_tools_missing`: " +
+					"the agent on the polling host reports no net-snmp. `poll_overdue`: nothing blocks a poll, yet " +
+					"no successful result arrived in time. Like `status`, it changes on its own, and a refresh " +
+					"records the new value without planning a change.",
+				Computed: true,
 			},
 			"vendor": schema.StringAttribute{
 				Description: "Detected vendor.",
@@ -471,6 +482,7 @@ func mapNetworkDeviceToState(d *client.NetworkDevice, state *networkDeviceModel)
 	// returned by the API, so we preserve whatever the user set in config.
 	state.MaintenanceMode = types.BoolValue(d.MaintenanceMode)
 	state.Status = optionalString(d.Status)
+	state.NotPolledReason = optionalString(d.NotPolledReason)
 	state.Vendor = optionalString(d.Vendor)
 	state.Model = optionalString(d.Model)
 	state.SysName = optionalString(d.SysName)

@@ -94,6 +94,7 @@ output "switch_reachability" {
 - `last_error_type` (String) Category of the most recent polling failure as reported by the polling agent (e.g. `timeout`). Null once a poll succeeds.
 - `last_polled_at` (String) Last poll timestamp.
 - `model` (String) Detected model.
+- `not_polled_reason` (String) Why nothing is polling the device right now, or null while it is being polled. When it is set, `status` is the last poll's result and stale. `unassigned`: no polling host. `host_not_reporting`: the polling host is disabled, has never checked in, or has gone silent. `host_in_maintenance`: the polling host is in maintenance and silent. `snmp_tools_missing`: the agent on the polling host reports no net-snmp. `poll_overdue`: nothing blocks a poll, yet no successful result arrived in time. Like `status`, it changes on its own, and a refresh records the new value without planning a change.
 - `status` (String) Current status (up, down, unknown, unreachable). Flips to `unreachable` after 3 consecutive failed polls.
 - `sys_name` (String) SNMP sysName.
 - `updated_at` (String) Last update timestamp.

@@ -1084,10 +1084,14 @@ type NetworkDevice struct {
 	SNMPPrivProtocol  *string `json:"snmp_priv_protocol"`
 	MaintenanceMode   bool    `json:"maintenance_mode"`
 	Status            *string `json:"status"`
-	Vendor            *string `json:"vendor"`
-	Model             *string `json:"model"`
-	SysName           *string `json:"sys_name"`
-	LastPolledAt      *string `json:"last_polled_at"`
+	// NotPolledReason says why nothing is polling the device right now, null
+	// while it is being polled. When it is set, Status is the last poll's
+	// result and stale.
+	NotPolledReason *string `json:"not_polled_reason"`
+	Vendor          *string `json:"vendor"`
+	Model           *string `json:"model"`
+	SysName         *string `json:"sys_name"`
+	LastPolledAt    *string `json:"last_polled_at"`
 	// Reachability. ConsecutiveFailures counts failed polls in a row and resets
 	// on success; Status flips to "unreachable" at 3. LastErrorType/Message are
 	// cleared on the next successful poll (message truncated at 500 chars).

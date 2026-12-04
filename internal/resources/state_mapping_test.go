@@ -136,6 +136,21 @@ func TestMapNetworkDeviceToState_ReachabilityClearedOnSuccess(t *testing.T) {
 	}
 }
 
+// not_polled_reason is set while nothing polls the device and cleared to null
+// once polling resumes; both directions overwrite what state held.
+func TestMapNetworkDeviceToState_NotPolledReason(t *testing.T) {
+	state := &networkDeviceModel{NotPolledReason: types.StringUnknown()}
+	mapNetworkDeviceToState(&client.NetworkDevice{ID: "dev-uuid", NotPolledReason: ptr("host_not_reporting")}, state)
+	if got := state.NotPolledReason; got.ValueString() != "host_not_reporting" {
+		t.Errorf("expected host_not_reporting, got %q (unknown=%v)", got.ValueString(), got.IsUnknown())
+	}
+
+	mapNetworkDeviceToState(&client.NetworkDevice{ID: "dev-uuid", Status: ptr("up")}, state)
+	if !state.NotPolledReason.IsNull() {
+		t.Errorf("expected not_polled_reason cleared to null once polled, got %q", state.NotPolledReason.ValueString())
+	}
+}
+
 // snmp_version is Optional+Computed with no schema default, so an unconfigured
 // create plans it as unknown. The API documents only name and ip_address as
 // required and need not echo it back; leaving the unknown in state fails the

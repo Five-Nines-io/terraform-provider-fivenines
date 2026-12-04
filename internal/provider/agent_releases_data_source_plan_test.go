@@ -9,7 +9,10 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
 // fivenines_agent_releases reads a capped catalogue, not a paginated index, so
@@ -116,5 +119,35 @@ data "fivenines_agent_releases" "test" {
 }`,
 			ExpectError: regexp.MustCompile(`(?s)since.*at least 1`),
 		}},
+	})
+}
+
+// A response without its meta block leaves the four meta attributes null: 0/0
+// would read as "nothing matched".
+func TestAgentReleasesDataSourcePlan_MissingMetaStaysNull(t *testing.T) {
+	planTest(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"agent_releases": [{"version": "1.18.0", "tag": "v1.18.0",
+			"published_at": "2026-09-13T10:13:05Z", "url": "https://example.com/v1.18.0", "notes": null}]}`))
+	})
+
+	const ds = "data.fivenines_agent_releases.all"
+	cfg := providerConfig + `
+data "fivenines_agent_releases" "all" {}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg,
+				Check:  resource.TestCheckResourceAttr(ds, "agent_releases.#", "1"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(ds, tfjsonpath.New("returned_count"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(ds, tfjsonpath.New("matching_count"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(ds, tfjsonpath.New("fetched_at"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(ds, tfjsonpath.New("stale"), knownvalue.Null()),
+				},
+			},
+			{Config: cfg, PlanOnly: true},
+		},
 	})
 }

@@ -9,7 +9,10 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
 // Plan tests for the organization surface. They drive REAL Terraform against a
@@ -413,6 +416,10 @@ func TestOrganizationDataSourcePlan_UnlimitedAndLocked(t *testing.T) {
 		org["monitors_limit"], org["monitors_remaining"] = nil, nil
 		org["status_pages_limit"], org["status_pages_remaining"] = nil, nil
 		org["uptime_min_interval_seconds"] = nil
+		// A server that leaves the two objects out: null, never {} (which
+		// would read as "this plan grants nothing").
+		delete(org, "features")
+		delete(org, "monitors_by_type")
 		json.NewEncoder(w).Encode(map[string]interface{}{"organization": org})
 	})
 
@@ -433,6 +440,11 @@ data "fivenines_organization" "this" {}`
 					resource.TestCheckNoResourceAttr(ds, "status_pages_remaining"),
 					resource.TestCheckNoResourceAttr(ds, "uptime_min_interval_seconds"),
 				),
+				// TestCheckNoResourceAttr cannot tell null from an empty object.
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(ds, tfjsonpath.New("features"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(ds, tfjsonpath.New("monitors_by_type"), knownvalue.Null()),
+				},
 			},
 			{
 				PreConfig: func() { monitorsUsed.Store(9) },

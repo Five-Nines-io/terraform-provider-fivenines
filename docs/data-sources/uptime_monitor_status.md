@@ -25,12 +25,26 @@ data "fivenines_uptime_monitor_status" "website" {
 }
 
 output "website_status" {
-  # One of: unknown, up, down, paused, recovering.
+  # One of: unknown, up, down, paused, recovering, degraded.
   value = data.fivenines_uptime_monitor_status.website.status
 }
 
+output "website_latency_ms" {
+  # The last SUCCESSFUL check's latency: a down monitor still reports the one
+  # measured before the outage.
+  value = data.fivenines_uptime_monitor_status.website.response_time_ms
+}
+
+output "website_ipv6_status" {
+  # Empty families: the monitor runs a single check.
+  value = one([
+    for f in data.fivenines_uptime_monitor_status.website.families : f.status if f.family == "ipv6"
+  ])
+}
+
+# The certificate expiry is on the monitor itself, not on the status read.
 output "website_certificate_expiry" {
-  value = data.fivenines_uptime_monitor_status.website.ssl_expires_at
+  value = fivenines_uptime_monitor.website.ssl_expires_at
 }
 ```
 
@@ -43,9 +57,21 @@ output "website_certificate_expiry" {
 
 ### Read-Only
 
+- `families` (Attributes List) Each IP version's state, IPv4 first, on a monitor that checks IPv4 and IPv6 separately; empty on a monitor that runs a single check. (see [below for nested schema](#nestedatt--families))
 - `last_check_at` (String) Last check time.
 - `last_error` (String) Last error message.
 - `next_check_at` (String) Next scheduled check time.
 - `paused` (Boolean) Whether the monitor is currently paused.
-- `ssl_expires_at` (String) SSL certificate expiration date.
-- `status` (String) Current status: "unknown", "up", "down", "paused" or "recovering".
+- `response_time_ms` (Number) The last SUCCESSFUL check's latency, in milliseconds. A failing check does not update it, so a monitor that is down still reports the latency measured before the outage; read it beside status. Null before the first successful check.
+- `ssl_expires_at` (String, Deprecated) Always null: the status endpoint has never returned a certificate expiry. Read ssl_expires_at on the fivenines_uptime_monitor resource or the fivenines_uptime_monitors data source, or use fivenines_ssl_status.
+- `status` (String) Current status: "unknown", "up", "down", "paused", "recovering" or "degraded" (the monitor checks IPv4 and IPv6 separately and one of them fails while the other does not).
+
+<a id="nestedatt--families"></a>
+### Nested Schema for `families`
+
+Read-Only:
+
+- `enabled` (Boolean) Whether this version is checked.
+- `family` (String) The IP version: "ipv4" or "ipv6".
+- `last_result_at` (String) When this version's last result landed: the field to poll after checking that version.
+- `status` (String) This version's verdict: "unknown", "up", "down" or "recovering"; null while it is off.

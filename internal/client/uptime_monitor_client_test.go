@@ -189,10 +189,12 @@ func TestUptimeMonitorFilters(t *testing.T) {
 			opts: &ListUptimeMonitorsOptions{
 				Status: "up", Protocol: "dns", Query: "a",
 				UpdatedSince: "2026-01-01T00:00:00Z", Order: "name", Direction: "asc",
+				HostID: "3cac0e44-0000-4000-8000-00000000000a",
 			},
 			want: map[string]string{
 				"status": "up", "protocol": "dns", "q": "a",
 				"updated_since": "2026-01-01T00:00:00Z", "order": "name", "direction": "asc",
+				"host_id": "3cac0e44-0000-4000-8000-00000000000a",
 			},
 		},
 	}
@@ -439,6 +441,95 @@ func TestUnwrapEnvelope(t *testing.T) {
 			got := string(unwrapEnvelope([]byte(tt.body), tt.keys...))
 			if got != tt.want {
 				t.Errorf("unwrapEnvelope(%q) = %q, want %q", tt.body, got, tt.want)
+			}
+		})
+	}
+}
+
+// The fields the UptimeMonitor schema gained for #57 and #64, decoded from the
+// shape fivenines_server's UptimeMonitorSerializer renders.
+func TestClient_GetUptimeMonitor_IPVersionsLinksAndCertificate(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"uptime_monitor": {
+			"id": "mon-uuid", "ip_version": "ipv4", "ip_families": ["ipv4"],
+			"families": [
+				{"family": "ipv4", "enabled": true, "status": "up", "disabled_reason": null,
+				 "address": "203.0.113.7", "last_result_at": "2026-12-01T00:00:00Z", "last_error": null,
+				 "certificate": {"fingerprint": "ab12", "dns_names": [], "ip_addresses": null}},
+				{"family": "ipv6", "enabled": false, "status": null, "disabled_reason": "no_record",
+				 "address": null, "last_result_at": null, "last_error": null, "certificate": null}
+			],
+			"host_ids": ["3cac0e44-0000-4000-8000-00000000000a"],
+			"ssl_issued_at": "2026-12-01T00:00:00Z",
+			"ssl_certificate": {
+				"fingerprint": "ab12", "common_name": "example.com", "dns_names": ["example.com"],
+				"ip_addresses": [], "names_truncated": false, "serial": "4A3F", "issuer": "/CN=R11",
+				"issued_at": "2026-12-01T00:00:00Z", "expires_at": "2027-03-01T00:00:00Z",
+				"signature_algorithm": "ecdsa-with-SHA384",
+				"public_key": {"type": "EC", "bits": 256, "curve": "P-256"},
+				"tls_version": "TLSv1.3", "cipher": "TLS_AES_256_GCM_SHA384",
+				"chain": [{"subject": "/CN=example.com", "issuer": "/CN=R11", "fingerprint": "ab12",
+				           "issued_at": "2026-12-01T00:00:00Z", "expires_at": "2027-03-01T00:00:00Z", "is_ca": false}]
+			}
+		}}`))
+	})
+
+	mon, _, err := c.GetUptimeMonitor(context.Background(), "mon-uuid")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(mon.IPFamilies) != 1 || mon.IPFamilies[0] != "ipv4" || mon.IPVersion != "ipv4" {
+		t.Errorf("unexpected IP versions: %v / %q", mon.IPFamilies, mon.IPVersion)
+	}
+	if len(mon.Families) != 2 {
+		t.Fatalf("expected two families, got %+v", mon.Families)
+	}
+	if v6 := mon.Families[1]; v6.Enabled || v6.Status != nil || v6.DisabledReason == nil || *v6.DisabledReason != "no_record" {
+		t.Errorf("unexpected ipv6 entry: %+v", v6)
+	}
+	// [] and null stay apart: a certificate naming no DNS name is not one whose
+	// names were never read.
+	if cert := mon.Families[0].Certificate; cert == nil || cert.DNSNames == nil || cert.IPAddresses != nil {
+		t.Errorf("unexpected ipv4 certificate: %+v", cert)
+	}
+	if len(mon.HostIDs) != 1 {
+		t.Errorf("unexpected host_ids: %v", mon.HostIDs)
+	}
+	cert := mon.SSLCertificate
+	if cert == nil || cert.PublicKey == nil || *cert.PublicKey.Bits != 256 || len(cert.Chain) != 1 || *cert.Chain[0].IsCA {
+		t.Fatalf("unexpected certificate: %+v", cert)
+	}
+	if mon.SSLIssuedAt == nil || *mon.SSLIssuedAt != "2026-12-01T00:00:00Z" {
+		t.Errorf("unexpected ssl_issued_at: %v", mon.SSLIssuedAt)
+	}
+}
+
+// host_ids is not nullable on the API: a null is dropped, so the only clear
+// is an explicit []. A pointer to an empty slice must marshal as exactly that.
+func TestUpdateUptimeMonitorInput_HostIDsClearAsEmptyArray(t *testing.T) {
+	empty := []string{}
+	for _, tt := range []struct {
+		name  string
+		input UpdateUptimeMonitorInput
+		want  string
+	}{
+		{"nil omits the key", UpdateUptimeMonitorInput{}, ""},
+		{"empty sends []", UpdateUptimeMonitorInput{HostIDs: &empty}, `"host_ids":[]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b, err := json.Marshal(tt.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(b)
+			if tt.want == "" && strings.Contains(got, "host_ids") {
+				t.Errorf("expected no host_ids key, got %s", got)
+			}
+			if tt.want != "" && !strings.Contains(got, tt.want) {
+				t.Errorf("expected %s in %s", tt.want, got)
+			}
+			if strings.Contains(got, "ip_families") {
+				t.Errorf("an unset ip_families must be omitted, got %s", got)
 			}
 		})
 	}

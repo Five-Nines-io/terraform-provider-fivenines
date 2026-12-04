@@ -42,6 +42,15 @@ func TestAccUptimeMonitor_httpsLifecycle(t *testing.T) {
 					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "url", "https://example.com/health"),
 					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "http_method", "GET"),
 					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "ip_version", "auto"),
+					// Nothing IP-related was sent (#57), so the server's choice:
+					// both versions, the alias's "auto".
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "ip_families.#", "2"),
+					resource.TestCheckResourceAttrSet("fivenines_uptime_monitor.test", "families.#"),
+					// #60: the thresholds were not sent either, so the server's
+					// create defaults (every region must fail, 3 to recover).
+					resource.TestCheckResourceAttrSet("fivenines_uptime_monitor.test", "confirmation_count"),
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "recovery_count", "3"),
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "host_ids.#", "0"),
 					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "follow_redirects", "true"),
 					// Unset optional attributes must read back as null.
 					resource.TestCheckNoResourceAttr("fivenines_uptime_monitor.test", "keyword"),
@@ -62,6 +71,9 @@ func TestAccUptimeMonitor_httpsLifecycle(t *testing.T) {
 					"next_check_at",
 					"last_error",
 					"ssl_expires_at",
+					"ssl_issued_at",
+					"ssl_certificate",
+					"families",
 					"updated_at",
 				},
 			},
@@ -192,6 +204,86 @@ resource "fivenines_uptime_monitor" "test" {
 `, name),
 				PlanOnly:    true,
 				ExpectError: regexpMissingRequired,
+			},
+		},
+	})
+}
+
+// #57 and #64 against the real API: ip_families is written and read back as a
+// set, and the instance links are linked, relinked, cleared with [] and
+// imported, each followed by the empty plan the framework checks after every
+// apply step.
+func TestAccUptimeMonitor_ipFamiliesAndHostLinks(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-monitor")
+
+	config := func(families, hosts string) string {
+		return fmt.Sprintf(providerConfig+`
+resource "fivenines_instance" "a" {
+  display_name = "%[1]s-a"
+}
+
+resource "fivenines_instance" "b" {
+  display_name = "%[1]s-b"
+}
+
+resource "fivenines_uptime_monitor" "test" {
+  name        = %[1]q
+  protocol    = "https"
+  url         = "https://example.com/health"
+  ip_families = %[2]s
+  host_ids    = %[3]s
+}
+`, name, families, hosts)
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckUptimeMonitorDestroyed(),
+		Steps: []resource.TestStep{
+			{
+				Config: config(`["ipv4"]`, `[fivenines_instance.a.id]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "ip_families.#", "1"),
+					resource.TestCheckTypeSetElemAttr("fivenines_uptime_monitor.test", "ip_families.*", "ipv4"),
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "ip_version", "ipv4"),
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "host_ids.#", "1"),
+					resource.TestCheckTypeSetElemAttrPair("fivenines_uptime_monitor.test", "host_ids.*", "fivenines_instance.a", "id"),
+				),
+			},
+			{
+				Config: config(`["ipv6", "ipv4"]`, `[fivenines_instance.b.id, fivenines_instance.a.id]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "ip_families.#", "2"),
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "host_ids.#", "2"),
+				),
+			},
+			{
+				Config: config(`["ipv4", "ipv6"]`, `[fivenines_instance.b.id]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "host_ids.#", "1"),
+					resource.TestCheckTypeSetElemAttrPair("fivenines_uptime_monitor.test", "host_ids.*", "fivenines_instance.b", "id"),
+				),
+			},
+			{
+				ResourceName:      "fivenines_uptime_monitor.test",
+				ImportState:       true,
+				ImportStateVerify: true,
+				ImportStateVerifyIgnore: []string{
+					"status",
+					"last_check_at",
+					"next_check_at",
+					"last_error",
+					"ssl_expires_at",
+					"ssl_issued_at",
+					"ssl_certificate",
+					"families",
+					"updated_at",
+				},
+			},
+			{
+				Config: config(`["ipv4", "ipv6"]`, `[]`),
+				Check:  resource.TestCheckResourceAttr("fivenines_uptime_monitor.test", "host_ids.#", "0"),
 			},
 		},
 	})

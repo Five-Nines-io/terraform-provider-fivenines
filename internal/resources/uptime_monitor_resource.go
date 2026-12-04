@@ -7,9 +7,11 @@ import (
 	"slices"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/uptimeattr"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -18,7 +20,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -76,6 +80,12 @@ var protocolForbidden = map[string][]string{
 // are where an Authorization header goes.
 var headerNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
+// lowercaseUUIDPattern is the API's UUID_FORMAT without its /i: the API
+// accepts an uppercase host id but downcases it, so one written in uppercase
+// would read back different from the plan and fail the apply as an
+// inconsistent result. Refusing it at plan time names the fix instead.
+var lowercaseUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 // postOnly lists the attributes the API stores only for a POST request. Its
 // `clear_body_unless_post` callback nils BOTH of them whenever http_method is
 // anything else, so leaving either beside a GET or a HEAD plans a known value
@@ -98,6 +108,8 @@ type uptimeMonitorModel struct {
 	Port                types.Int64  `tfsdk:"port"`
 	HTTPMethod          types.String `tfsdk:"http_method"`
 	IPVersion           types.String `tfsdk:"ip_version"`
+	IPFamilies          types.Set    `tfsdk:"ip_families"`
+	Families            types.List   `tfsdk:"families"`
 	IntervalSeconds     types.Int64  `tfsdk:"interval_seconds"`
 	TimeoutSeconds      types.Int64  `tfsdk:"timeout_seconds"`
 	ConfirmationCount   types.Int64  `tfsdk:"confirmation_count"`
@@ -106,8 +118,11 @@ type uptimeMonitorModel struct {
 	FollowRedirects     types.Bool   `tfsdk:"follow_redirects"`
 	ExpectedStatusCodes types.List   `tfsdk:"expected_status_codes"`
 	ProbeRegionIDs      types.List   `tfsdk:"probe_region_ids"`
+	HostIDs             types.Set    `tfsdk:"host_ids"`
 	Status              types.String `tfsdk:"status"`
 	SSLExpiresAt        types.String `tfsdk:"ssl_expires_at"`
+	SSLIssuedAt         types.String `tfsdk:"ssl_issued_at"`
+	SSLCertificate      types.Object `tfsdk:"ssl_certificate"`
 	LastError           types.String `tfsdk:"last_error"`
 	NextCheckAt         types.String `tfsdk:"next_check_at"`
 	LastCheckAt         types.String `tfsdk:"last_check_at"`
@@ -196,12 +211,60 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 			},
 			"ip_version": schema.StringAttribute{
-				Description: `IP version: "auto", "ipv4", or "ipv6".`,
-				Optional:    true,
-				Computed:    true,
-				Default:     stringdefault.StaticString("auto"),
+				Description: `Deprecated alias of ip_families: "auto" (every version the monitor can check), ` +
+					`"ipv4" or "ipv6" (that one alone). Sent only when the configuration changes it, never ` +
+					`beside ip_families (the two conflict). Left out, the monitor keeps the server's value ` +
+					`and this attribute reads it back: the API reads back the word last written while it ` +
+					`still names the versions on, else a word derived from them. Configuration generated ` +
+					`at import (terraform plan -generate-config-out) writes both attributes: delete ` +
+					`ip_version from it.`,
+				DeprecationMessage: "Use ip_families instead. ip_version is the API's deprecated alias of it, " +
+					"and on a monitor that checks IPv4 and IPv6 separately \"auto\" does not turn back on a " +
+					"version whose rollout trial failed. Remove ip_version from the configuration (the " +
+					"monitor keeps its versions) and set ip_families only if you want to pin them.",
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					ipVersionsFollowState{},
+				},
 				Validators: []validator.String{
 					stringvalidator.OneOf("auto", "ipv4", "ipv6"),
+					stringvalidator.ConflictsWith(path.MatchRoot("ip_families")),
+				},
+			},
+			"ip_families": schema.SetAttribute{
+				Description: `The IP versions the monitor checks: "ipv4", "ipv6", or both. Left out, the ` +
+					`provider sends nothing and the monitor keeps the versions it has (the server's choice, ` +
+					`or what the dashboard switched), read back here without planning a change. Set, it is ` +
+					`sent whenever it differs from the monitor's and with every change of protocol, url or ` +
+					`hostname (so the API refuses a move the list does not allow, rather than turning a ` +
+					`version off under it), and it is strict once the monitor checks ` +
+					`each version separately (see families): ["ipv4", "ipv6"] turns back on a version whose ` +
+					`rollout trial failed, and answers 422 at every apply on a host with no address of one ` +
+					`version (no AAAA record, say). A version the target cannot use (an IP-literal url or ` +
+					`hostname of the other version) is refused too. The API takes a move out of dns and the IP ` +
+					`versions in two requests: leave ip_families out for the apply that changes the ` +
+					`protocol from dns, then set it again. Conflicts with ip_version.`,
+				Optional:    true,
+				Computed:    true,
+				ElementType: types.StringType,
+				PlanModifiers: []planmodifier.Set{
+					ipVersionsFollowState{},
+				},
+				Validators: []validator.Set{
+					setvalidator.SizeAtLeast(1),
+					setvalidator.ValueStringsAre(stringvalidator.OneOf("ipv4", "ipv6")),
+				},
+			},
+			"families": schema.ListNestedAttribute{
+				Description: "One entry per IP version, IPv4 first, on a monitor that checks IPv4 and IPv6 " +
+					"separately; empty on a monitor that runs a single check (every monitor before the " +
+					"server moves it, and while its per-version checks are on hold), which is the test for " +
+					"\"not checked separately yet\" rather than ip_families. Refreshed on every read " +
+					"without planning a change.",
+				Computed: true,
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: computedNestedAttributes(uptimeattr.FamilyFields),
 				},
 			},
 			"interval_seconds": schema.Int64Attribute{
@@ -224,17 +287,20 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 			},
 			"confirmation_count": schema.Int64Attribute{
-				Description: "Number of probe regions that must confirm status (quorum). At least 1, " +
-					"and at most the number of probe regions the monitor checks from. Going above that " +
-					"does NOT silently reduce: the API clamps on create, which fails the apply with an " +
-					"inconsistent-result error, and rejects the same value with a 422 on every later " +
-					"update. Keep it at or below `length(probe_region_ids)`. Note the provider defaults " +
-					"to 1 where the API defaults to 2: a monitor created through Terraform pages on a " +
-					"single region's failure, so set it explicitly when migrating monitors created in " +
-					"the dashboard.",
+				Description: "Number of probe regions that must fail for the monitor to read down (quorum). " +
+					"At least 1, and at most the number of probe regions the monitor checks from. Going " +
+					"above that does NOT silently reduce: the API clamps on create, which fails the apply " +
+					"with an inconsistent-result error, and rejects the same value with a 422 on every later " +
+					"update. Keep it at or below `length(probe_region_ids)`. Left out on create, the server " +
+					"sets it to the number of regions the monitor checks from (every one must fail). Left " +
+					"out later, the stored value is kept: it is not recomputed when probe_region_ids " +
+					"changes, so a smaller region list can make it too large (422). Monitors created by " +
+					"provider releases that defaulted it to 1 keep that 1 until you set another value.",
 				Optional: true,
 				Computed: true,
-				Default:  int64default.StaticInt64(1),
+				PlanModifiers: []planmodifier.Int64{
+					int64planmodifier.UseStateForUnknown(),
+				},
 				Validators: []validator.Int64{
 					int64validator.AtLeast(1),
 				},
@@ -273,6 +339,25 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.Int64Type,
+			},
+			"host_ids": schema.SetAttribute{
+				Description: "IDs of the instances (`fivenines_instance`) this monitor is linked to, for " +
+					"context only: probes never read it. Up to 1000 lowercase UUIDs. Left out, the provider " +
+					"sends nothing and links made in the dashboard are read back without planning a change; " +
+					"because the value is computed, removing the attribute later keeps the current links. " +
+					"Set it to [] to unlink every instance. A newly linked id must be an instance the API " +
+					"token can read.",
+				Optional:    true,
+				Computed:    true,
+				ElementType: types.StringType,
+				PlanModifiers: []planmodifier.Set{
+					setplanmodifier.UseStateForUnknown(),
+				},
+				Validators: []validator.Set{
+					setvalidator.SizeAtMost(1000),
+					setvalidator.ValueStringsAre(stringvalidator.RegexMatches(lowercaseUUIDPattern,
+						"must be a lowercase UUID, such as fivenines_instance.<name>.id")),
+				},
 			},
 			"dns_record_type": schema.StringAttribute{
 				Description: `DNS record type to query (required for dns protocol): "A", "AAAA", "CNAME", "MX", "TXT", "NS".`,
@@ -362,21 +447,42 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 			},
 			"recovery_count": schema.Int64Attribute{
-				Description: "Number of successful checks required to transition from down to up. 1-10.",
-				Optional:    true,
-				Computed:    true,
-				Default:     int64default.StaticInt64(1),
+				Description: "Number of consecutive passing check rounds before a down monitor reads up " +
+					"again. 1-10. Left out on create, the server's default applies (3). Left out later, the " +
+					"stored value is kept: monitors created by provider releases that defaulted it to 1 keep " +
+					"that 1 until you set another value.",
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.Int64{
+					int64planmodifier.UseStateForUnknown(),
+				},
 				Validators: []validator.Int64{
 					int64validator.Between(1, 10),
 				},
 			},
 			"status": schema.StringAttribute{
-				Description: `Current status: "unknown", "up", "down", "paused" or "recovering".`,
-				Computed:    true,
+				Description: `Current status: "unknown", "up", "down", "paused", "recovering" or ` +
+					`"degraded" (the monitor checks IPv4 and IPv6 separately and one of them fails while ` +
+					`the other does not).`,
+				Computed: true,
 			},
 			"ssl_expires_at": schema.StringAttribute{
 				Description: "SSL certificate expiration date.",
 				Computed:    true,
+			},
+			"ssl_issued_at": schema.StringAttribute{
+				Description: "When the certificate whose expiry ssl_expires_at reports was issued (its " +
+					"`notBefore`); null until a check has read it. Refreshed on every read without planning " +
+					"a change, so a certificate rotation shows up here and not as a diff.",
+				Computed: true,
+			},
+			"ssl_certificate": schema.SingleNestedAttribute{
+				Description: "The details of the certificate whose expiry ssl_expires_at reports, as the " +
+					"checks read it. Null for a monitor that has only ever run a single check (its " +
+					"certificate's details are not kept), before a certificate is seen, and for a non-TLS " +
+					"monitor. Refreshed on every read without planning a change.",
+				Computed:   true,
+				Attributes: computedNestedAttributes(uptimeattr.CertificateFields),
 			},
 			"last_error": schema.StringAttribute{
 				Description: "Last error message.",
@@ -604,6 +710,11 @@ func (r *uptimeMonitorResource) Create(ctx context.Context, req resource.CreateR
 	if !plan.IPVersion.IsNull() && !plan.IPVersion.IsUnknown() {
 		input.IPVersion = plan.IPVersion.ValueString()
 	}
+	// Known only when the configuration sets it: with no default, an omitted
+	// list is unknown on create and the server picks.
+	if families, ok := knownStrings(plan.IPFamilies); ok {
+		input.IPFamilies = families
+	}
 	if !plan.IntervalSeconds.IsNull() && !plan.IntervalSeconds.IsUnknown() {
 		v := int(plan.IntervalSeconds.ValueInt64())
 		input.IntervalSeconds = &v
@@ -615,6 +726,10 @@ func (r *uptimeMonitorResource) Create(ctx context.Context, req resource.CreateR
 	if !plan.ConfirmationCount.IsNull() && !plan.ConfirmationCount.IsUnknown() {
 		v := int(plan.ConfirmationCount.ValueInt64())
 		input.ConfirmationCount = &v
+	}
+	// An empty set needs no key on create: a new monitor links nothing.
+	if hostIDs, ok := knownStrings(plan.HostIDs); ok {
+		input.HostIDs = hostIDs
 	}
 	if !plan.Keyword.IsNull() && !plan.Keyword.IsUnknown() {
 		input.Keyword = plan.Keyword.ValueString()
@@ -764,9 +879,45 @@ func (r *uptimeMonitorResource) Update(ctx context.Context, req resource.UpdateR
 		v := plan.HTTPMethod.ValueString()
 		input.HTTPMethod = &v
 	}
-	if !plan.IPVersion.IsNull() && !plan.IPVersion.IsUnknown() {
+	// The IP versions and the instance links go only when the plan changes
+	// them. The provider used to send its ip_version default ("auto") on every
+	// apply, and on a monitor that checks each version separately that turns
+	// back on a version switched off in the dashboard. A value the
+	// configuration leaves out is the prior state (see ipVersionsFollowState
+	// and UseStateForUnknown), so it never differs and is never sent; and
+	// whichever IP attribute the configuration changes, the plan modifier
+	// leaves the other unknown, so the two are never sent together.
+	if !plan.IPVersion.IsNull() && !plan.IPVersion.IsUnknown() && !plan.IPVersion.Equal(state.IPVersion) {
 		v := plan.IPVersion.ValueString()
 		input.IPVersion = &v
+	}
+	// A configured list also goes with a target move, unchanged or not. On a
+	// monitor that checks each version separately, moving the target to an IP
+	// address turns the other version off server-side, so a list naming both
+	// that stayed home would read back shorter than planned ("inconsistent
+	// result after apply", after the move landed). Sent, the API refuses the
+	// move with the reason instead. The move is read from the configuration,
+	// as the plan modifier reads it: the plan holds unknowns for the computed
+	// hostname. A list the configuration leaves out is unknown in such a plan
+	// (ipVersionsFollowState), so it is never sent here. A move into dns
+	// needs it as much: a dns monitor reads its versions from the ip_version
+	// column, which the dashboard's switches never write, so the list is what
+	// keeps them as planned. Only a move out of dns goes without it: the API
+	// refuses any list in that request ("in two requests"), as the
+	// ip_families description tells.
+	leavesDNS := state.Protocol.ValueString() == "dns" && plan.Protocol.ValueString() != "dns"
+	if families, ok := knownStrings(plan.IPFamilies); ok &&
+		(!plan.IPFamilies.Equal(state.IPFamilies) ||
+			(!leavesDNS && ipVersionsMayMove(ctx, req.Config, req.State, &resp.Diagnostics))) {
+		input.IPFamilies = &families
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if hostIDs, ok := knownStrings(plan.HostIDs); ok && !plan.HostIDs.Equal(state.HostIDs) {
+		// knownStrings returns a non-nil slice, so host_ids = [] travels as the
+		// explicit [] that unlinks: the API drops a null on this key.
+		input.HostIDs = &hostIDs
 	}
 	if !plan.IntervalSeconds.IsNull() && !plan.IntervalSeconds.IsUnknown() {
 		v := int(plan.IntervalSeconds.ValueInt64())
@@ -966,6 +1117,8 @@ func (r *uptimeMonitorResource) mapToState(ctx context.Context, m *client.Uptime
 	}
 	state.HTTPMethod = types.StringValue(m.HTTPMethod)
 	state.IPVersion = types.StringValue(m.IPVersion)
+	state.IPFamilies = stringSet(m.IPFamilies)
+	state.Families = uptimeattr.FamiliesValue(m.Families)
 	state.IntervalSeconds = types.Int64Value(int64(m.IntervalSeconds))
 	state.TimeoutSeconds = types.Int64Value(int64(m.TimeoutSeconds))
 	state.ConfirmationCount = types.Int64Value(int64(m.ConfirmationCount))
@@ -1003,6 +1156,11 @@ func (r *uptimeMonitorResource) mapToState(ctx context.Context, m *client.Uptime
 	default:
 		state.ProbeRegionIDs = types.ListNull(types.Int64Type)
 	}
+
+	// Always a known set, empty when nothing is linked: a configuration of []
+	// reads back as [], and one that leaves the attribute out holds whatever
+	// the dashboard linked.
+	state.HostIDs = stringSet(m.HostIDs)
 
 	// DNS fields
 	if m.DNSRecordType != "" {
@@ -1056,6 +1214,8 @@ func (r *uptimeMonitorResource) mapToState(ctx context.Context, m *client.Uptime
 
 	state.Status = types.StringValue(m.Status)
 	state.SSLExpiresAt = optionalString(m.SSLExpiresAt)
+	state.SSLIssuedAt = optionalString(m.SSLIssuedAt)
+	state.SSLCertificate = uptimeattr.CertificateValue(m.SSLCertificate)
 	state.LastError = optionalString(m.LastError)
 	state.NextCheckAt = optionalString(m.NextCheckAt)
 	state.LastCheckAt = optionalString(m.LastCheckAt)

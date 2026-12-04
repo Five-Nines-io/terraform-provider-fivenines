@@ -1272,6 +1272,7 @@ func uptimeMonitorFilters(opts *ListUptimeMonitorsOptions) url.Values {
 		"protocol":      opts.Protocol,
 		"q":             opts.Query,
 		"updated_since": opts.UpdatedSince,
+		"host_id":       opts.HostID,
 		"order":         opts.Order,
 		"direction":     opts.Direction,
 	} {

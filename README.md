@@ -38,7 +38,7 @@ Manage your [FiveNines](https://fivenines.io) monitoring infrastructure as code.
 | `fivenines_workflow_templates` | Prebuilt workflow templates, instantiable by slug |
 | `fivenines_workflow_node_types` | Node types available to workflow execution graphs |
 | `fivenines_incidents` | Incidents, filterable by status, subject, active window and update time |
-| `fivenines_uptime_monitors` | Uptime monitors, filterable by status, protocol, name and update time |
+| `fivenines_uptime_monitors` | Uptime monitors, filterable by status, protocol, name, update time and linked instance |
 | `fivenines_tasks` | Cron & heartbeat tasks, filterable by status, schedule type, name and update time, with a `limit` |
 | `fivenines_uptime_monitor_status` | Lightweight current status of a single uptime monitor |
 | `fivenines_instance_capability_status` | What one agent can actually collect, as opposed to what is switched on |

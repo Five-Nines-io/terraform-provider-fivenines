@@ -19,16 +19,16 @@ Running a check on demand is deliberately outside Terraform's scope: it is a one
 data "fivenines_probe_regions" "all" {}
 
 resource "fivenines_uptime_monitor" "website" {
-  name                = "Production Website"
-  protocol            = "https"
-  url                 = "https://example.com"
-  http_method         = "GET"
-  interval_seconds    = 60
-  timeout_seconds     = 10
-  confirmation_count  = 2
-  follow_redirects    = true
+  name                  = "Production Website"
+  protocol              = "https"
+  url                   = "https://example.com"
+  http_method           = "GET"
+  interval_seconds      = 60
+  timeout_seconds       = 10
+  confirmation_count    = 2
+  follow_redirects      = true
   expected_status_codes = [200]
-  probe_region_ids    = data.fivenines_probe_regions.all.regions[*].id
+  probe_region_ids      = data.fivenines_probe_regions.all.regions[*].id
 }
 
 resource "fivenines_uptime_monitor" "api" {
@@ -59,11 +59,43 @@ resource "fivenines_uptime_monitor" "graphql" {
   }
 }
 
+resource "fivenines_instance" "db" {
+  display_name = "db-1"
+}
+
 resource "fivenines_uptime_monitor" "database" {
   name     = "Database TCP Check"
   protocol = "tcp"
   hostname = "db.example.com"
   port     = 5432
+
+  # Links the monitor to the instances it watches, for context: probes never
+  # read it. Set it to [] to unlink them all. Left out, links made in the
+  # dashboard are kept and read back.
+  host_ids = [fivenines_instance.db.id]
+}
+
+# Pins the IP versions checked. Leave ip_families out to keep the server's
+# choice (and whatever the dashboard switched). Once the monitor checks IPv4
+# and IPv6 separately, ["ipv4", "ipv6"] is strict: it fails on a host with no
+# AAAA record. ip_version is its deprecated alias; never set both.
+resource "fivenines_uptime_monitor" "ipv4_only" {
+  name        = "Legacy API (IPv4 only)"
+  protocol    = "https"
+  url         = "https://legacy.example.com/health"
+  ip_families = ["ipv4"]
+}
+
+output "legacy_api_versions" {
+  # One entry per IP version on a monitor that checks them separately, [] on
+  # one that runs a single check.
+  value = {
+    for f in fivenines_uptime_monitor.ipv4_only.families : f.family => coalesce(f.status, f.disabled_reason)
+  }
+}
+
+output "website_certificate_issuer" {
+  value = try(fivenines_uptime_monitor.website.ssl_certificate.issuer, null)
 }
 
 resource "fivenines_uptime_monitor" "dns" {
@@ -100,7 +132,7 @@ resource "fivenines_uptime_monitor" "staging" {
 
 ### Optional
 
-- `confirmation_count` (Number) Number of probe regions that must confirm status (quorum). At least 1, and at most the number of probe regions the monitor checks from. Going above that does NOT silently reduce: the API clamps on create, which fails the apply with an inconsistent-result error, and rejects the same value with a 422 on every later update. Keep it at or below `length(probe_region_ids)`. Note the provider defaults to 1 where the API defaults to 2: a monitor created through Terraform pages on a single region's failure, so set it explicitly when migrating monitors created in the dashboard.
+- `confirmation_count` (Number) Number of probe regions that must fail for the monitor to read down (quorum). At least 1, and at most the number of probe regions the monitor checks from. Going above that does NOT silently reduce: the API clamps on create, which fails the apply with an inconsistent-result error, and rejects the same value with a 422 on every later update. Keep it at or below `length(probe_region_ids)`. Left out on create, the server sets it to the number of regions the monitor checks from (every one must fail). Left out later, the stored value is kept: it is not recomputed when probe_region_ids changes, so a smaller region list can make it too large (422). Monitors created by provider releases that defaulted it to 1 keep that 1 until you set another value.
 - `content_type` (String) Content-Type header: "application/json", "application/x-www-form-urlencoded", or "text/plain". Stored only when http_method is "POST" — the API clears it otherwise, so setting it beside a GET or HEAD is rejected at plan time. https only: the other protocols reject it at plan time too.
 - `custom_body` (String, Sensitive) Request body for POST requests, up to 64KB. Stored only when http_method is "POST" — the API clears it otherwise, so setting it beside a GET or HEAD is rejected at plan time. https only: the other protocols reject it at plan time too.
 - `custom_headers` (Map of String, Sensitive) Custom HTTP headers as key-value pairs. Up to 20 headers; names may contain only ASCII letters, digits, hyphens and underscores, and values may not contain a NUL byte, carriage return or line feed, or exceed 4KB. https only: the other protocols reject it at plan time. Marked sensitive: this is where an Authorization header for the monitored endpoint goes.
@@ -108,26 +140,132 @@ resource "fivenines_uptime_monitor" "staging" {
 - `dns_record_type` (String) DNS record type to query (required for dns protocol): "A", "AAAA", "CNAME", "MX", "TXT", "NS".
 - `expected_status_codes` (List of Number) Expected HTTP status codes. 1-50 codes, each between 100 and 599. An empty list is rejected because it would match nothing. Defaults to [200] on create; because the value is computed, removing it later keeps the last applied codes rather than resetting to the default.
 - `follow_redirects` (Boolean) Whether to follow HTTP redirects.
+- `host_ids` (Set of String) IDs of the instances (`fivenines_instance`) this monitor is linked to, for context only: probes never read it. Up to 1000 lowercase UUIDs. Left out, the provider sends nothing and links made in the dashboard are read back without planning a change; because the value is computed, removing the attribute later keeps the current links. Set it to [] to unlink every instance. A newly linked id must be an instance the API token can read.
 - `hostname` (String) Hostname to monitor (required for tcp, icmp and dns protocols).
 - `http_method` (String) HTTP method: "GET", "HEAD", or "POST". Defaults to "GET"; custom_body and content_type are stored only when this is "POST".
 - `interval_seconds` (Number) Check interval in seconds. The organization's plan sets the floor, which only the API knows, so a too-frequent interval is rejected at apply time.
-- `ip_version` (String) IP version: "auto", "ipv4", or "ipv6".
+- `ip_families` (Set of String) The IP versions the monitor checks: "ipv4", "ipv6", or both. Left out, the provider sends nothing and the monitor keeps the versions it has (the server's choice, or what the dashboard switched), read back here without planning a change. Set, it is sent whenever it differs from the monitor's and with every change of protocol, url or hostname (so the API refuses a move the list does not allow, rather than turning a version off under it), and it is strict once the monitor checks each version separately (see families): ["ipv4", "ipv6"] turns back on a version whose rollout trial failed, and answers 422 at every apply on a host with no address of one version (no AAAA record, say). A version the target cannot use (an IP-literal url or hostname of the other version) is refused too. The API takes a move out of dns and the IP versions in two requests: leave ip_families out for the apply that changes the protocol from dns, then set it again. Conflicts with ip_version.
+- `ip_version` (String, Deprecated) Deprecated alias of ip_families: "auto" (every version the monitor can check), "ipv4" or "ipv6" (that one alone). Sent only when the configuration changes it, never beside ip_families (the two conflict). Left out, the monitor keeps the server's value and this attribute reads it back: the API reads back the word last written while it still names the versions on, else a word derived from them. Configuration generated at import (terraform plan -generate-config-out) writes both attributes: delete ip_version from it.
 - `keyword` (String) Keyword that must be present in the response body. https only: the other protocols reject it at plan time.
 - `keyword_absent` (Boolean) If true, alert when the keyword IS found (absent check).
 - `paused` (Boolean) Whether the monitor is paused.
 - `port` (Number) Port to monitor (required for tcp protocol). 1-65535.
 - `probe_region_ids` (List of Number) Probe region IDs to check from. Defaults to all active regions.
-- `recovery_count` (Number) Number of successful checks required to transition from down to up. 1-10.
+- `recovery_count` (Number) Number of consecutive passing check rounds before a down monitor reads up again. 1-10. Left out on create, the server's default applies (3). Left out later, the stored value is kept: monitors created by provider releases that defaulted it to 1 keep that 1 until you set another value.
 - `timeout_seconds` (Number) Timeout in seconds. 1-15.
 - `url` (String) URL to monitor (required for https protocol).
 
 ### Read-Only
 
 - `created_at` (String) Creation timestamp.
+- `families` (Attributes List) One entry per IP version, IPv4 first, on a monitor that checks IPv4 and IPv6 separately; empty on a monitor that runs a single check (every monitor before the server moves it, and while its per-version checks are on hold), which is the test for "not checked separately yet" rather than ip_families. Refreshed on every read without planning a change. (see [below for nested schema](#nestedatt--families))
 - `id` (String) Unique identifier (UUID).
 - `last_check_at` (String) Last check time.
 - `last_error` (String) Last error message.
 - `next_check_at` (String) Next scheduled check time.
+- `ssl_certificate` (Attributes) The details of the certificate whose expiry ssl_expires_at reports, as the checks read it. Null for a monitor that has only ever run a single check (its certificate's details are not kept), before a certificate is seen, and for a non-TLS monitor. Refreshed on every read without planning a change. (see [below for nested schema](#nestedatt--ssl_certificate))
 - `ssl_expires_at` (String) SSL certificate expiration date.
-- `status` (String) Current status: "unknown", "up", "down", "paused" or "recovering".
+- `ssl_issued_at` (String) When the certificate whose expiry ssl_expires_at reports was issued (its `notBefore`); null until a check has read it. Refreshed on every read without planning a change, so a certificate rotation shows up here and not as a diff.
+- `status` (String) Current status: "unknown", "up", "down", "paused", "recovering" or "degraded" (the monitor checks IPv4 and IPv6 separately and one of them fails while the other does not).
 - `updated_at` (String) Last update timestamp.
+
+<a id="nestedatt--families"></a>
+### Nested Schema for `families`
+
+Read-Only:
+
+- `address` (String) The last address this version's check tried (after any redirect, so possibly another host's); null before its first result.
+- `certificate` (Attributes) This version's TLS certificate as its checks read it; null until one is seen, and for a non-TLS monitor. (see [below for nested schema](#nestedatt--families--certificate))
+- `disabled_reason` (String) Why the version is off: "customer" (switched off), "rollout_failed" (left off by its trial checks or by a re-check after a target edit; it may answer now), "no_record" (the host has no address of that version) or "kept_ip_version" (the monitor's earlier ip_version setting kept it off). Null while it is on.
+- `enabled` (Boolean) Whether this version is checked.
+- `family` (String) The IP version: "ipv4" or "ipv6".
+- `last_error` (String) This version's last error.
+- `last_result_at` (String) When this version's last result landed.
+- `status` (String) This version's verdict: "unknown", "up", "down" or "recovering"; null while it is off.
+
+<a id="nestedatt--families--certificate"></a>
+### Nested Schema for `families.certificate`
+
+Read-Only:
+
+- `chain` (Attributes List) The chain the server sent, leaf first. (see [below for nested schema](#nestedatt--families--certificate--chain))
+- `cipher` (String) The cipher suite the check's connection negotiated.
+- `common_name` (String) The subject's common name (CN), null when it has none.
+- `dns_names` (List of String) The DNS names in its subjectAltName, at most 100. Null when not read; an empty list is a certificate naming none.
+- `expires_at` (String) Its `notAfter`.
+- `fingerprint` (String) SHA-256 of the certificate's DER encoding, hex.
+- `ip_addresses` (List of String) The IP addresses in its subjectAltName, at most 100. Null when not read; an empty list is a certificate naming none.
+- `issued_at` (String) Its `notBefore`.
+- `issuer` (String) The issuer's distinguished name.
+- `names_truncated` (Boolean) True when a name was left out of the two lists: more than 100 of a kind, or a name longer than 253 characters.
+- `public_key` (Attributes) The public key's type and size, never the key itself. (see [below for nested schema](#nestedatt--families--certificate--public_key))
+- `serial` (String) The serial number, uppercase hex.
+- `signature_algorithm` (String) OpenSSL's name of the algorithm the issuer signed it with (a SHA-1 one reads `sha1WithRSAEncryption`).
+- `tls_version` (String) The TLS version the check's connection negotiated.
+
+<a id="nestedatt--families--certificate--chain"></a>
+### Nested Schema for `families.certificate.chain`
+
+Read-Only:
+
+- `expires_at` (String) Its `notAfter`.
+- `fingerprint` (String) SHA-256 of the certificate's DER encoding, hex.
+- `is_ca` (Boolean) Whether it is a CA certificate.
+- `issued_at` (String) Its `notBefore`.
+- `issuer` (String) The certificate's issuer.
+- `subject` (String) The certificate's subject.
+
+
+<a id="nestedatt--families--certificate--public_key"></a>
+### Nested Schema for `families.certificate.public_key`
+
+Read-Only:
+
+- `bits` (Number) The key size in bits; null for a key read with no size (Ed25519).
+- `curve` (String) An EC key's curve (P-256, P-384, P-521, else OpenSSL's name).
+- `type` (String) RSA, EC, DSA, or the key's algorithm name (ED25519).
+
+
+
+
+<a id="nestedatt--ssl_certificate"></a>
+### Nested Schema for `ssl_certificate`
+
+Read-Only:
+
+- `chain` (Attributes List) The chain the server sent, leaf first. (see [below for nested schema](#nestedatt--ssl_certificate--chain))
+- `cipher` (String) The cipher suite the check's connection negotiated.
+- `common_name` (String) The subject's common name (CN), null when it has none.
+- `dns_names` (List of String) The DNS names in its subjectAltName, at most 100. Null when not read; an empty list is a certificate naming none.
+- `expires_at` (String) Its `notAfter`.
+- `fingerprint` (String) SHA-256 of the certificate's DER encoding, hex.
+- `ip_addresses` (List of String) The IP addresses in its subjectAltName, at most 100. Null when not read; an empty list is a certificate naming none.
+- `issued_at` (String) Its `notBefore`.
+- `issuer` (String) The issuer's distinguished name.
+- `names_truncated` (Boolean) True when a name was left out of the two lists: more than 100 of a kind, or a name longer than 253 characters.
+- `public_key` (Attributes) The public key's type and size, never the key itself. (see [below for nested schema](#nestedatt--ssl_certificate--public_key))
+- `serial` (String) The serial number, uppercase hex.
+- `signature_algorithm` (String) OpenSSL's name of the algorithm the issuer signed it with (a SHA-1 one reads `sha1WithRSAEncryption`).
+- `tls_version` (String) The TLS version the check's connection negotiated.
+
+<a id="nestedatt--ssl_certificate--chain"></a>
+### Nested Schema for `ssl_certificate.chain`
+
+Read-Only:
+
+- `expires_at` (String) Its `notAfter`.
+- `fingerprint` (String) SHA-256 of the certificate's DER encoding, hex.
+- `is_ca` (Boolean) Whether it is a CA certificate.
+- `issued_at` (String) Its `notBefore`.
+- `issuer` (String) The certificate's issuer.
+- `subject` (String) The certificate's subject.
+
+
+<a id="nestedatt--ssl_certificate--public_key"></a>
+### Nested Schema for `ssl_certificate.public_key`
+
+Read-Only:
+
+- `bits` (Number) The key size in bits; null for a key read with no size (Ed25519).
+- `curve` (String) An EC key's curve (P-256, P-384, P-521, else OpenSSL's name).
+- `type` (String) RSA, EC, DSA, or the key's algorithm name (ED25519).

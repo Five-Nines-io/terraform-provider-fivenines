@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/uptimeattr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -82,6 +83,10 @@ func TestRead_RemovesResourceDeletedOutOfBand(t *testing.T) {
 					ProbeRegionIDs:      types.ListNull(types.Int64Type),
 					DNSExpectedRecords:  types.ListNull(types.StringType),
 					CustomHeaders:       types.MapNull(types.StringType),
+					IPFamilies:          types.SetNull(types.StringType),
+					HostIDs:             types.SetNull(types.StringType),
+					Families:            types.ListNull(uptimeattr.ObjectType(uptimeattr.FamilyFields)),
+					SSLCertificate:      types.ObjectNull(uptimeattr.ObjectType(uptimeattr.CertificateFields).AttrTypes),
 				}
 				if d := s.Set(ctx, &m); d.HasError() {
 					t.Fatalf("seeding state: %v", d.Errors())

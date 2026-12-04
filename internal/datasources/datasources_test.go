@@ -168,23 +168,38 @@ func TestUptimeMonitorStatusDataSource_Read(t *testing.T) {
 		wantPaused bool
 		wantNulls  []string
 		wantErr    string
+		// wantResponse is response_time_ms when non-zero; wantFamilies the
+		// number of families entries (an absent key must read as []).
+		wantResponse  int64
+		wantFamilies  int
+		wantV6Enabled bool
 	}{
 		{
 			name: "up with every field populated",
 			body: map[string]interface{}{
 				"id": "mon-uuid", "status": "up",
 				"last_check_at": "2026-01-02T00:00:00Z", "next_check_at": "2026-01-02T00:01:00Z",
-				"last_error": nil, "ssl_expires_at": "2026-10-11T17:06:46Z",
+				"last_error": nil, "response_time_ms": 142,
+				"families": []interface{}{
+					map[string]interface{}{"family": "ipv4", "enabled": true, "status": "up", "last_result_at": "2026-01-02T00:00:00Z"},
+					map[string]interface{}{"family": "ipv6", "enabled": false, "status": nil, "last_result_at": nil},
+				},
+				// Never served by the status endpoint; even if it were, the
+				// deprecated attribute stays null rather than half-supported.
+				"ssl_expires_at": "2026-10-11T17:06:46Z",
 			},
-			wantStatus: "up",
-			wantNulls:  []string{"last_error"},
+			wantStatus:    "up",
+			wantNulls:     []string{"last_error", "ssl_expires_at"},
+			wantResponse:  142,
+			wantFamilies:  2,
+			wantV6Enabled: false,
 		},
 		{
 			name:       "paused derives the paused flag",
 			body:       map[string]interface{}{"id": "mon-uuid", "status": "paused"},
 			wantStatus: "paused",
 			wantPaused: true,
-			wantNulls:  []string{"last_check_at", "next_check_at", "last_error", "ssl_expires_at"},
+			wantNulls:  []string{"last_check_at", "next_check_at", "last_error", "ssl_expires_at", "response_time_ms"},
 		},
 		{
 			// Every non-paused status must read as paused=false, including the
@@ -257,14 +272,31 @@ func TestUptimeMonitorStatusDataSource_Read(t *testing.T) {
 			}
 
 			nullable := map[string]bool{
-				"last_check_at":  out.LastCheckAt.IsNull(),
-				"next_check_at":  out.NextCheckAt.IsNull(),
-				"last_error":     out.LastError.IsNull(),
-				"ssl_expires_at": out.SSLExpiresAt.IsNull(),
+				"last_check_at":    out.LastCheckAt.IsNull(),
+				"next_check_at":    out.NextCheckAt.IsNull(),
+				"last_error":       out.LastError.IsNull(),
+				"ssl_expires_at":   out.SSLExpiresAt.IsNull(),
+				"response_time_ms": out.ResponseTimeMs.IsNull(),
 			}
 			for _, name := range tt.wantNulls {
 				if !nullable[name] {
 					t.Errorf("expected %s to be null", name)
+				}
+			}
+			if tt.wantResponse != 0 && out.ResponseTimeMs.ValueInt64() != tt.wantResponse {
+				t.Errorf("expected response_time_ms %d, got %v", tt.wantResponse, out.ResponseTimeMs)
+			}
+			if out.Families.IsNull() || len(out.Families.Elements()) != tt.wantFamilies {
+				t.Fatalf("expected %d families (never null), got %v", tt.wantFamilies, out.Families)
+			}
+			if tt.wantFamilies == 2 {
+				v4 := out.Families.Elements()[0].(types.Object).Attributes()
+				v6 := out.Families.Elements()[1].(types.Object).Attributes()
+				if v4["family"].(types.String).ValueString() != "ipv4" || v4["status"].(types.String).ValueString() != "up" {
+					t.Errorf("unexpected ipv4 entry: %v", v4)
+				}
+				if v6["enabled"].(types.Bool).ValueBool() != tt.wantV6Enabled || !v6["status"].IsNull() || !v6["last_result_at"].IsNull() {
+					t.Errorf("unexpected ipv6 entry: %v", v6)
 				}
 			}
 		})
@@ -285,6 +317,16 @@ func TestUptimeMonitorsDataSource_Read(t *testing.T) {
 					"url": "https://example.com/health", "interval_seconds": 60,
 					"last_check_at": "2026-01-02T00:00:00Z", "ssl_expires_at": "2026-10-11T17:06:46Z",
 					"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
+					"ip_families": []interface{}{"ipv4", "ipv6"}, "host_ids": []interface{}{"host-a"},
+					"families": []interface{}{
+						map[string]interface{}{"family": "ipv4", "enabled": true, "status": "up"},
+						map[string]interface{}{"family": "ipv6", "enabled": false, "disabled_reason": "customer"},
+					},
+					"ssl_issued_at": "2026-07-13T17:06:46Z",
+					"ssl_certificate": map[string]interface{}{
+						"common_name": "example.com", "public_key": map[string]interface{}{"type": "EC", "bits": 256},
+						"chain": []interface{}{},
+					},
 				},
 				map[string]interface{}{
 					"id": "mon-2", "name": "DB", "protocol": "tcp", "status": "up",
@@ -303,6 +345,7 @@ func TestUptimeMonitorsDataSource_Read(t *testing.T) {
 		"updated_since": tftypes.NewValue(tftypes.String, "2026-01-01T00:00:00Z"),
 		"order":         tftypes.NewValue(tftypes.String, "name"),
 		"direction":     tftypes.NewValue(tftypes.String, "asc"),
+		"host_id":       tftypes.NewValue(tftypes.String, "host-a"),
 	})
 	if resp.Diagnostics.HasError() {
 		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics.Errors())
@@ -312,6 +355,7 @@ func TestUptimeMonitorsDataSource_Read(t *testing.T) {
 	for key, want := range map[string]string{
 		"status": "up", "protocol": "https", "q": "api",
 		"updated_since": "2026-01-01T00:00:00Z", "order": "name", "direction": "asc",
+		"host_id": "host-a",
 	} {
 		if got := gotQuery.Get(key); got != want {
 			t.Errorf("expected %s=%q in the request, got %q", key, want, got)
@@ -347,7 +391,31 @@ func TestUptimeMonitorsDataSource_Read(t *testing.T) {
 		t.Errorf("expected a null last_error, got %v", first.LastError)
 	}
 
+	if n := len(first.IPFamilies.Elements()); n != 2 {
+		t.Errorf("expected two ip_families, got %v", first.IPFamilies)
+	}
+	if n := len(first.HostIDs.Elements()); n != 1 {
+		t.Errorf("expected one host id, got %v", first.HostIDs)
+	}
+	if n := len(first.Families.Elements()); n != 2 {
+		t.Errorf("expected two families, got %v", first.Families)
+	}
+	if first.SSLIssuedAt.ValueString() != "2026-07-13T17:06:46Z" {
+		t.Errorf("unexpected ssl_issued_at %v", first.SSLIssuedAt)
+	}
+	if cn := first.SSLCertificate.Attributes()["common_name"].(types.String).ValueString(); cn != "example.com" {
+		t.Errorf("unexpected certificate common name %q", cn)
+	}
+
 	second := out.Monitors[1]
+	// A row without the keys (a monitor running one check, nothing linked, no
+	// certificate): empty lists, a null certificate.
+	if second.Families.IsNull() || len(second.Families.Elements()) != 0 || second.HostIDs.IsNull() {
+		t.Errorf("expected empty families and host_ids, got %v / %v", second.Families, second.HostIDs)
+	}
+	if !second.SSLCertificate.IsNull() || !second.SSLIssuedAt.IsNull() {
+		t.Errorf("expected a null certificate, got %v", second.SSLCertificate)
+	}
 	if second.Paused.ValueBool() {
 		t.Error("expected an up monitor to map to paused=false")
 	}

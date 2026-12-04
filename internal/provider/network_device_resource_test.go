@@ -3,6 +3,7 @@ package provider_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -23,6 +24,19 @@ resource "fivenines_network_device" "test" {
   ip_address       = %[2]q
   snmp_version     = "v2c"
   snmp_community   = "tf-acc-community"
+  polling_interval = %[3]d
+}
+`, name, ip, interval)
+}
+
+// testAccNetworkDeviceConfigWithoutCommunity is the v2c device with its
+// community dropped from the configuration.
+func testAccNetworkDeviceConfigWithoutCommunity(name, ip string, interval int) string {
+	return fmt.Sprintf(providerConfig+`
+resource "fivenines_network_device" "test" {
+  name             = %[1]q
+  ip_address       = %[2]q
+  snmp_version     = "v2c"
   polling_interval = %[3]d
 }
 `, name, ip, interval)
@@ -65,6 +79,14 @@ func TestAccNetworkDevice_lifecycle(t *testing.T) {
 					"snmp_auth_password",
 					"snmp_priv_password",
 				},
+			},
+			{
+				// The community dropped and the address moved: the server's
+				// credential re-entry rule refuses it, so the plan does first.
+				Config:   testAccNetworkDeviceConfigWithoutCommunity(name, "192.0.2.11", 60),
+				PlanOnly: true,
+				ExpectError: regexp.MustCompile(`(?s)Stored credentials must be set again.*changes\s+.ip_address.,` +
+					`.*no\s+longer\s+sets\s+.snmp_community.,`),
 			},
 			{
 				Config: testAccNetworkDeviceConfig(name+"-renamed", "192.0.2.11", 120),

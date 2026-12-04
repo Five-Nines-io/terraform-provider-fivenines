@@ -85,6 +85,10 @@
   `activate = active` and drops the pause
 - Server issue: Five-Nines-io/fivenines_server#2786. The provider behaviour
   stays as it is until that ships
+- `fivenines_alert` (#58) has the same gap: PUT /workflows/:id/alert activates
+  a draft as POST /publish does, so its create publishes, then pauses under
+  `active = false`. #2786's `activate` parameter is needed on the alert write
+  too; then both resources write with `activate = active` and drop the pause
 - Found by: #74's /ship state-machines review, 2026-12-03
 
 ### Uptime monitor update costs a round trip it cannot use

@@ -9,6 +9,7 @@ Manage your [FiveNines](https://fivenines.io) monitoring infrastructure as code.
 | `fivenines_instance` | Server/host instances, and every collector setting on them |
 | `fivenines_task` | Cron & heartbeat monitors |
 | `fivenines_uptime_monitor` | HTTP/HTTPS/TCP/ICMP/DNS uptime checks |
+| `fivenines_alert` | Alerts in the alert page's format: who is paged, and when, as one JSON document |
 | `fivenines_workflow` | Automation workflows with version management |
 | `fivenines_network_device` | SNMP-monitored network devices |
 | `fivenines_status_page` | Public status pages with items |
@@ -624,6 +625,7 @@ Import resources created outside of Terraform:
 terraform import fivenines_instance.web <instance-uuid>
 terraform import fivenines_task.backup <task-uuid>
 terraform import fivenines_uptime_monitor.api <monitor-uuid>
+terraform import fivenines_alert.down <workflow-id>
 terraform import fivenines_workflow.alert <workflow-id>
 terraform import fivenines_network_device.switch <device-uuid>
 terraform import fivenines_status_page.public <status-page-id>

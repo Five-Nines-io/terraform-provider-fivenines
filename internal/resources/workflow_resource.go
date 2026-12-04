@@ -598,38 +598,47 @@ func (r *workflowResource) publishGraph(ctx context.Context, workflowID int64, g
 // `active = false` pauses only a workflow that is active: a draft with nothing
 // published has nothing to pause and stays a draft.
 func (r *workflowResource) reconcileActive(ctx context.Context, id int64, wantActive bool) (*client.Workflow, diag.Diagnostics) {
+	workflow, _, diags := reconcileWorkflowActive(ctx, r.client, id, wantActive, activationErrorDetail)
+	return workflow, diags
+}
+
+// reconcileWorkflowActive is reconcileActive for any resource that owns a
+// workflow (fivenines_workflow, fivenines_alert): it returns the workflow as a
+// fresh read answers it, with that read's ETag. activationDetail words the
+// error of a refused /activate for the resource at hand.
+func reconcileWorkflowActive(ctx context.Context, c *client.Client, id int64, wantActive bool, activationDetail func(error) string) (*client.Workflow, string, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	workflow, _, err := r.client.GetWorkflow(ctx, id)
+	workflow, etag, err := c.GetWorkflow(ctx, id)
 	if err != nil {
 		diags.AddError("Error reading workflow", err.Error())
-		return nil, diags
+		return nil, "", diags
 	}
 
 	isActive := workflow.Status == "active"
 	switch {
 	case wantActive && !isActive:
-		if err := r.client.ActivateWorkflow(ctx, id); err != nil {
-			diags.AddError("Error activating workflow", activationErrorDetail(err))
-			return nil, diags
+		if err := c.ActivateWorkflow(ctx, id); err != nil {
+			diags.AddError("Error activating workflow", activationDetail(err))
+			return nil, "", diags
 		}
 	case !wantActive && isActive:
-		if err := r.client.PauseWorkflow(ctx, id); err != nil {
+		if err := c.PauseWorkflow(ctx, id); err != nil {
 			diags.AddError("Error pausing workflow", err.Error())
-			return nil, diags
+			return nil, "", diags
 		}
 	default:
-		return workflow, diags
+		return workflow, etag, diags
 	}
 
 	// Activating and pausing each move the workflow on, so the state written is
 	// what a fresh read answers.
-	workflow, _, err = r.client.GetWorkflow(ctx, id)
+	workflow, etag, err = c.GetWorkflow(ctx, id)
 	if err != nil {
 		diags.AddError("Error reading workflow", err.Error())
-		return nil, diags
+		return nil, "", diags
 	}
-	return workflow, diags
+	return workflow, etag, diags
 }
 
 // readPublishedGraph returns the execution graph and canvas layout of the

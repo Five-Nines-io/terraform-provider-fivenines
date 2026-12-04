@@ -53,8 +53,11 @@ created, already verified, only when Mattermost accepts that post:
   apply again.
 
 The webhook URL is the credential (whoever holds it can post to the channel), so
-`url` is sensitive: keep it in a sensitive variable rather than in the
-configuration itself.
+`url` is sensitive, for every type: keep it in a sensitive variable rather than
+in the configuration itself, and mark any output that references it
+`sensitive = true` (Terraform refuses the plan otherwise). An unnamed webhook is
+named after its URL, and `name` is not sensitive, so give a webhook whose URL is
+a credential a `name`.
 
 ## Secrets are write-once
 

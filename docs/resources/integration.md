@@ -53,8 +53,11 @@ created, already verified, only when Mattermost accepts that post:
   apply again.
 
 The webhook URL is the credential (whoever holds it can post to the channel), so
-`url` is sensitive: keep it in a sensitive variable rather than in the
-configuration itself.
+`url` is sensitive, for every type: keep it in a sensitive variable rather than
+in the configuration itself, and mark any output that references it
+`sensitive = true` (Terraform refuses the plan otherwise). An unnamed webhook is
+named after its URL, and `name` is not sensitive, so give a webhook whose URL is
+a credential a `name`.
 
 ## Secrets are write-once
 
@@ -119,6 +122,7 @@ output "webhook_verification_token" {
 # workflow notification nodes refuse to deliver to an unverified webhook.
 resource "fivenines_integration" "verified_webhook" {
   type           = "webhook"
+  name           = "Verified hook"
   url            = "https://example.com/hooks/fivenines-verified"
   verify_webhook = true
 }
@@ -171,10 +175,10 @@ locals {
 ### Optional
 
 - `app_token` (String, Sensitive) pushover only. API token of your own Pushover application (https://pushover.net/apps/build). Write-only: never returned by the API.
-- `name` (String) Display name. Required for pagerduty, pushover and mattermost (for mattermost, the channel's name: the URL does not say which channel it posts to, and the name may not contain the URL's hook id; at most 80 characters); optional for webhook, which falls back to the URL (cut to 40 characters, ending in "..." when longer). Must not be blank or start or end with whitespace: the API strips it.
+- `name` (String) Display name. Required for pagerduty, pushover and mattermost (for mattermost, the channel's name: the URL does not say which channel it posts to, and the name may not contain the URL's hook id; at most 80 characters); optional for webhook, which falls back to the URL (cut to 40 characters, ending in "..." when longer). An unnamed webhook's name is therefore its URL, which Terraform prints in plain text in apply output: name webhooks whose URL is a credential. Must not be blank or start or end with whitespace: the API strips it.
 - `routing_key` (String, Sensitive) pagerduty only. Events API v2 integration key. Write-only: never returned by the API.
 - `secret` (String, Sensitive) webhook only. HMAC-SHA256 key used to sign every delivery. One is generated for you if omitted; either way the effective key is exported as webhook_signing_secret. Write-only: never returned by the API.
-- `url` (String, Sensitive) webhook and mattermost. For webhook, the HTTP(S) endpoint to deliver to. For mattermost, the channel's incoming webhook URL, `https://<server>[/subpath]/hooks/<id>` (Mattermost: Integrations > Incoming Webhooks); FiveNines posts a short message to the channel to prove it, and only a URL Mattermost accepts creates the channel. Must be publicly reachable (private and internal addresses are rejected) and HTTPS is required in production. Sensitive, since whoever holds a webhook URL can post to it. Write-only: never returned by the API.
+- `url` (String, Sensitive) webhook and mattermost. For webhook, the HTTP(S) endpoint to deliver to. For mattermost, the channel's incoming webhook URL, `https://<server>[/subpath]/hooks/<id>` (Mattermost: Integrations > Incoming Webhooks); FiveNines posts a short message to the channel to prove it, and only a URL Mattermost accepts creates the channel. Must be publicly reachable (private and internal addresses are rejected) and HTTPS is required in production. Sensitive, since whoever holds a webhook URL can post to it: an output that references it needs `sensitive = true`. Write-only: never returned by the API.
 - `user_key` (String, Sensitive) pushover only. Pushover user or group key. Write-only: never returned by the API.
 - `verify_webhook` (Boolean) webhook only. Verify endpoint ownership as part of the apply. FiveNines sends a GET to the URL and expects a 200 echoing webhook_verification_token in the X-Fivenines-Verification header; the apply fails if it does not. Your endpoint must already be serving that header when you apply. Defaults to false, which leaves the webhook unverified — workflow notification nodes refuse to deliver to it until it is verified here or from the dashboard.
 

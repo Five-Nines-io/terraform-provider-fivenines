@@ -122,7 +122,7 @@ func (r *integrationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				},
 			},
 			"name": schema.StringAttribute{
-				Description: "Display name. Required for pagerduty, pushover and mattermost (for mattermost, the channel's name: the URL does not say which channel it posts to, and the name may not contain the URL's hook id; at most 80 characters); optional for webhook, which falls back to the URL (cut to 40 characters, ending in \"...\" when longer). Must not be blank or start or end with whitespace: the API strips it.",
+				Description: fmt.Sprintf("Display name. Required for pagerduty, pushover and mattermost (for mattermost, the channel's name: the URL does not say which channel it posts to, and the name may not contain the URL's hook id; at most %d characters); optional for webhook, which falls back to the URL (cut to 40 characters, ending in \"...\" when longer). An unnamed webhook's name is therefore its URL, which Terraform prints in plain text in apply output: name webhooks whose URL is a credential. Must not be blank or start or end with whitespace: the API strips it.", mattermostNameMax),
 				Optional:    true,
 				Computed:    true,
 				PlanModifiers: []planmodifier.String{
@@ -131,7 +131,7 @@ func (r *integrationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				},
 			},
 			"url": schema.StringAttribute{
-				Description: "webhook and mattermost. For webhook, the HTTP(S) endpoint to deliver to. For mattermost, the channel's incoming webhook URL, `https://<server>[/subpath]/hooks/<id>` (Mattermost: Integrations > Incoming Webhooks); FiveNines posts a short message to the channel to prove it, and only a URL Mattermost accepts creates the channel. Must be publicly reachable (private and internal addresses are rejected) and HTTPS is required in production. Sensitive, since whoever holds a webhook URL can post to it. Write-only: never returned by the API.",
+				Description: "webhook and mattermost. For webhook, the HTTP(S) endpoint to deliver to. For mattermost, the channel's incoming webhook URL, `https://<server>[/subpath]/hooks/<id>` (Mattermost: Integrations > Incoming Webhooks); FiveNines posts a short message to the channel to prove it, and only a URL Mattermost accepts creates the channel. Must be publicly reachable (private and internal addresses are rejected) and HTTPS is required in production. Sensitive, since whoever holds a webhook URL can post to it: an output that references it needs `sensitive = true`. Write-only: never returned by the API.",
 				Optional:    true,
 				Sensitive:   true,
 				PlanModifiers: []planmodifier.String{
@@ -366,6 +366,14 @@ func validateMattermost(config *integrationModel, resp *resource.ValidateConfigR
 // URL is one at all.
 func mattermostHookID(raw string) (string, bool) {
 	text := strings.TrimSuffix(strings.Trim(raw, rubyStripCutset), "/")
+	// Ruby's RFC 3986 parser refuses what Go's url.Parse tolerates: spaces,
+	// non-ASCII, a backslash and the other characters RFC 3986 excludes. A '#'
+	// anywhere is a fragment, even an empty one Go reports as "".
+	for _, r := range text {
+		if r <= ' ' || r > '~' || strings.ContainsRune(`"<>\^`+"`"+`{|}#`, r) {
+			return "", false
+		}
+	}
 	u, err := url.Parse(text)
 	if err != nil {
 		return "", false

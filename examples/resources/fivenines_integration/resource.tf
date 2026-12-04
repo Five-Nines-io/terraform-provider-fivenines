@@ -28,6 +28,7 @@ output "webhook_verification_token" {
 # workflow notification nodes refuse to deliver to an unverified webhook.
 resource "fivenines_integration" "verified_webhook" {
   type           = "webhook"
+  name           = "Verified hook"
   url            = "https://example.com/hooks/fivenines-verified"
   verify_webhook = true
 }

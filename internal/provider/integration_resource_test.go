@@ -227,7 +227,15 @@ func TestAccIntegration_mattermostLifecycle(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("fivenines_integration.test", "type", "mattermost"),
 					resource.TestCheckResourceAttr("fivenines_integration.test", "name", name),
-					resource.TestCheckResourceAttr("fivenines_integration.test", "url", hookURL),
+					// Not TestCheckResourceAttr: its failure message prints both
+					// values, and the go test -v log is uploaded as an artifact,
+					// where GitHub does not mask secrets.
+					resource.TestCheckResourceAttrWith("fivenines_integration.test", "url", func(got string) error {
+						if got != hookURL {
+							return fmt.Errorf("url in state differs from the configured webhook URL (values withheld)")
+						}
+						return nil
+					}),
 					// The connect message was the proof: verified from the start.
 					resource.TestCheckResourceAttr("fivenines_integration.test", "verified", "true"),
 					resource.TestCheckNoResourceAttr("fivenines_integration.test", "webhook_signing_secret"),

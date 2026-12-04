@@ -45,8 +45,12 @@ func (r *dashboardSectionResource) Schema(_ context.Context, _ resource.SchemaRe
 	resp.Schema = schema.Schema{
 		Description: "Manages a collapsible section (a Grafana-style row) on a FiveNines dashboard. " +
 			"Panels reference their section by name, not by id, which is what makes a dashboard " +
-			"definition portable between organizations. Deleting a section never deletes its panels: " +
-			"they return to the ungrouped grid at the top of the dashboard.",
+			"definition portable between organizations. Destroying a section never deletes its panels: " +
+			"the provider asks the API to release them (`panels=release`), and they move to the " +
+			"ungrouped grid at the top of the dashboard, below what is already there. A panel managed " +
+			"by a `fivenines_dashboard_visualization` therefore survives the destroy; it reads back " +
+			"with no `section` and its new `layout`, so declare it without the section (or destroy it " +
+			"too) in the same change.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{
 				Description: "Unique identifier.",

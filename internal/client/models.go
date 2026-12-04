@@ -1570,19 +1570,27 @@ type DashboardSection struct {
 // layout + targets + an allowlisted options object, with chart_type hoisted to
 // the top level.
 type Visualization struct {
-	ID             int64                `json:"id"`
-	Title          *string              `json:"title"`
-	Description    *string              `json:"description"`
-	Metric         string               `json:"metric"`
-	TargetKind     string               `json:"target_kind"`
-	ChartType      string               `json:"chart_type"`
-	Section        *string              `json:"section"`
-	Layout         VisualizationLayout  `json:"layout"`
-	Targets        VisualizationTargets `json:"targets"`
-	Options        VisualizationOptions `json:"options"`
-	QueryResources []string             `json:"query_resources"`
-	CreatedAt      string               `json:"created_at"`
-	UpdatedAt      string               `json:"updated_at"`
+	ID          int64                `json:"id"`
+	Title       *string              `json:"title"`
+	Description *string              `json:"description"`
+	Metric      string               `json:"metric"`
+	TargetKind  string               `json:"target_kind"`
+	ChartType   string               `json:"chart_type"`
+	Section     *string              `json:"section"`
+	Layout      VisualizationLayout  `json:"layout"`
+	Targets     VisualizationTargets `json:"targets"`
+	// HostScope is which instances the panel reads: "organization" or
+	// "selected" on a CVE panel (never null there); "organization" or null on
+	// an instance metric's panel, where null means it charts targets.hosts;
+	// null for every other metric.
+	HostScope *string `json:"host_scope"`
+	// SelectedHostsDeleted is read-only: host_scope is "selected" and none of
+	// those instances exists any more, so the panel answers nothing.
+	SelectedHostsDeleted bool                 `json:"selected_hosts_deleted"`
+	Options              VisualizationOptions `json:"options"`
+	QueryResources       []string             `json:"query_resources"`
+	CreatedAt            string               `json:"created_at"`
+	UpdatedAt            string               `json:"updated_at"`
 }
 
 // VisualizationLayout is a panel's grid geometry in 24-column gridstack space,
@@ -1595,14 +1603,16 @@ type VisualizationLayout struct {
 	H *int64 `json:"h,omitempty"`
 }
 
-// VisualizationTargets is the read shape of a panel's entities. All five keys
-// are always present; at most one is ever non-empty.
+// VisualizationTargets is the read shape of a panel's entities. All six keys
+// are always present; at most one is ever non-empty (a CVE panel's optional
+// instance filter aside).
 type VisualizationTargets struct {
-	Hosts          []string `json:"hosts"`
-	UptimeMonitors []string `json:"uptime_monitors"`
-	Tasks          []string `json:"tasks"`
-	NetworkDevices []string `json:"network_devices"`
-	CephClusters   []string `json:"ceph_clusters"`
+	Hosts           []string `json:"hosts"`
+	UptimeMonitors  []string `json:"uptime_monitors"`
+	Tasks           []string `json:"tasks"`
+	NetworkDevices  []string `json:"network_devices"`
+	CephClusters    []string `json:"ceph_clusters"`
+	ProxmoxClusters []string `json:"proxmox_clusters"`
 }
 
 // VisualizationTargetsInput is the write shape of a panel's entities. The
@@ -1610,11 +1620,12 @@ type VisualizationTargets struct {
 // a kind that is sent is replaced, so clearing one requires sending an explicit
 // empty array rather than dropping the key.
 type VisualizationTargetsInput struct {
-	Hosts          *[]string `json:"hosts,omitempty"`
-	UptimeMonitors *[]string `json:"uptime_monitors,omitempty"`
-	Tasks          *[]string `json:"tasks,omitempty"`
-	NetworkDevices *[]string `json:"network_devices,omitempty"`
-	CephClusters   *[]string `json:"ceph_clusters,omitempty"`
+	Hosts           *[]string `json:"hosts,omitempty"`
+	UptimeMonitors  *[]string `json:"uptime_monitors,omitempty"`
+	Tasks           *[]string `json:"tasks,omitempty"`
+	NetworkDevices  *[]string `json:"network_devices,omitempty"`
+	CephClusters    *[]string `json:"ceph_clusters,omitempty"`
+	ProxmoxClusters *[]string `json:"proxmox_clusters,omitempty"`
 }
 
 // VisualizationOptions is a panel's settings, on read and on write alike.
@@ -1632,6 +1643,12 @@ type VisualizationOptions struct {
 	IncidentOverlay *bool    `json:"incident_overlay"`
 	Sparkline       *bool    `json:"sparkline"`
 	Max             *float64 `json:"max"`
+	// ShowLegend: null (never set) is on, false hides the legend, and an
+	// explicit null clears it back to on.
+	ShowLegend *bool `json:"show_legend"`
+	// SeriesLimit is how many series a time-series panel keeps, 1 to 50; null
+	// is the metric's own cap. Not Limit, which is the top_n and pie cap.
+	SeriesLimit *int64 `json:"series_limit"`
 }
 
 // CreateDashboardInput is the request body for creating a dashboard. Sections
@@ -1671,7 +1688,12 @@ type VisualizationInput struct {
 	Section     *string                    `json:"section"`
 	Layout      *VisualizationLayout       `json:"layout,omitempty"`
 	Targets     *VisualizationTargetsInput `json:"targets,omitempty"`
-	Options     *VisualizationOptions      `json:"options,omitempty"`
+	// HostScope is omitted when the configuration does not set it: the API
+	// then derives it from targets.hosts when those are sent and leaves it alone
+	// otherwise, so sending nothing is what leaves a scope chosen in the
+	// dashboard in place.
+	HostScope *string               `json:"host_scope,omitempty"`
+	Options   *VisualizationOptions `json:"options,omitempty"`
 }
 
 // DashboardTemplate is one entry in the dashboard-template catalog.

@@ -3,12 +3,12 @@
 page_title: "fivenines_dashboard_section Resource - terraform-provider-fivenines"
 subcategory: ""
 description: |-
-  Manages a collapsible section (a Grafana-style row) on a FiveNines dashboard. Panels reference their section by name, not by id, which is what makes a dashboard definition portable between organizations. Deleting a section never deletes its panels: they return to the ungrouped grid at the top of the dashboard.
+  Manages a collapsible section (a Grafana-style row) on a FiveNines dashboard. Panels reference their section by name, not by id, which is what makes a dashboard definition portable between organizations. Destroying a section never deletes its panels: the provider asks the API to release them (panels=release), and they move to the ungrouped grid at the top of the dashboard, below what is already there. A panel managed by a fivenines_dashboard_visualization therefore survives the destroy; it reads back with no section and its new layout, so declare it without the section (or destroy it too) in the same change.
 ---
 
 # fivenines_dashboard_section (Resource)
 
-Manages a collapsible section (a Grafana-style row) on a FiveNines dashboard. Panels reference their section by name, not by id, which is what makes a dashboard definition portable between organizations. Deleting a section never deletes its panels: they return to the ungrouped grid at the top of the dashboard.
+Manages a collapsible section (a Grafana-style row) on a FiveNines dashboard. Panels reference their section by name, not by id, which is what makes a dashboard definition portable between organizations. Destroying a section never deletes its panels: the provider asks the API to release them (`panels=release`), and they move to the ungrouped grid at the top of the dashboard, below what is already there. A panel managed by a `fivenines_dashboard_visualization` therefore survives the destroy; it reads back with no `section` and its new `layout`, so declare it without the section (or destroy it too) in the same change.
 
 ## Example Usage
 
@@ -32,6 +32,10 @@ resource "fivenines_dashboard_section" "storage" {
   collapsed    = true
 }
 
+# Destroying a section never deletes its panels: they move to the ungrouped
+# grid at the top of the dashboard. When you remove a section, remove the
+# `section` from its panels (or the panels themselves) in the same change.
+#
 # Panels reference their section by NAME, which is what makes a dashboard
 # definition portable between organizations - and referencing the attribute is
 # also what tells Terraform to create the section first.

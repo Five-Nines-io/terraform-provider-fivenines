@@ -41,7 +41,8 @@ work is tracked in GitHub issues #5-#26.
   (`vars.FIVENINES_BASE_URL` stays unset), in a dedicated organisation created
   for CI with nothing else in it: slug `s2mdakqn`, id 1902 (created
   2026-12-03). Its plan has to allow everything the suite creates (status
-  pages, network devices, MQTT, integrations, workflows).
+  pages, network devices, MQTT, integrations, workflows, dashboards and their
+  public share links).
 - That id is enforced, not just documented: `FIVENINES_ACC_ORG_ID` (1902) is set
   in the workflow and defaulted in `GNUmakefile`, and `tf-acc-sweep` refuses a
   key of any other organisation. The workflow's "Confirm the acceptance

@@ -90,6 +90,31 @@ type kind struct {
 // TestSweeperCoversEveryAcceptanceResource in internal/provider fails until it is.
 var kinds = []kind{
 	{
+		// First: a dashboard's panels point at hosts, monitors, tasks and
+		// devices. Deleting one deletes its sections, its panels and its share
+		// link with it, so a crashed run's public link dies with the dashboard.
+		resourceType: "fivenines_dashboard",
+		list: func(ctx context.Context, c *client.Client) ([]Item, error) {
+			dashboards, err := c.ListDashboards(ctx)
+			items := make([]Item, 0, len(dashboards))
+			for _, d := range dashboards {
+				name := ""
+				if d.Name != nil {
+					name = *d.Name
+				}
+				items = append(items, Item{ID: strconv.FormatInt(d.ID, 10), Name: name, CreatedAt: d.CreatedAt})
+			}
+			return items, err
+		},
+		delete: func(ctx context.Context, c *client.Client, id string) error {
+			n, err := strconv.ParseInt(id, 10, 64)
+			if err != nil {
+				return err
+			}
+			return c.DeleteDashboard(ctx, n)
+		},
+	},
+	{
 		resourceType: "fivenines_status_page",
 		list: func(ctx context.Context, c *client.Client) ([]Item, error) {
 			pages, err := c.ListStatusPages(ctx)
@@ -261,15 +286,20 @@ var kinds = []kind{
 }
 
 // ResourceTypes lists the Terraform resource types Sweep covers, plus the ones
-// it covers through another kind: a topic monitor goes with its broker, and a
+// it covers through another kind: a topic monitor goes with its broker, a
 // fivenines_alert is a workflow on the server, listed and archived by the
-// fivenines_workflow kind.
+// fivenines_workflow kind, and a dashboard's sections, panels and share link
+// go with the dashboard.
 func ResourceTypes() []string {
-	types := make([]string, 0, len(kinds)+2)
+	covered := []string{
+		"fivenines_mqtt_topic_monitor", "fivenines_alert",
+		"fivenines_dashboard_section", "fivenines_dashboard_visualization", "fivenines_dashboard_share",
+	}
+	types := make([]string, 0, len(kinds)+len(covered))
 	for _, k := range kinds {
 		types = append(types, k.resourceType)
 	}
-	return append(types, "fivenines_mqtt_topic_monitor", "fivenines_alert")
+	return append(types, covered...)
 }
 
 // Sweep deletes every resource whose name starts with Prefix and that was

@@ -23,7 +23,8 @@ Manage your [FiveNines](https://fivenines.io) monitoring infrastructure as code.
 | `fivenines_enrollment_token` | Bootstrap credentials so hosts self-enroll |
 | `fivenines_dashboard` | Dashboards, empty or built from a gallery template |
 | `fivenines_dashboard_section` | Collapsible sections (Grafana-style rows) on a dashboard |
-| `fivenines_dashboard_visualization` | Panels: 10 chart types over instances, monitors, tasks, devices and org-wide metrics |
+| `fivenines_dashboard_visualization` | Panels: 10 chart types over instances, monitors, tasks, devices, Ceph and Proxmox clusters, and org-wide metrics |
+| `fivenines_dashboard_share` | A dashboard's public share link; destroying it revokes the link |
 | `fivenines_organization` | Organization settings (singleton — rename only) |
 | `fivenines_organization_member` | Member roles, and offboarding on destroy |
 | `fivenines_organization_invitation` | Invitations to join the organization |
@@ -475,6 +476,7 @@ What ends up there:
 | `fivenines_instance.redis_password`, `postgresql_password`, `mysql_password`, `mongodb_password`, `rabbitmq_password`, `haproxy_password`, `proxmox_token_secret`, `tsdb_auth_header_value`, `tsdb_basic_auth_password`, `vllm_auth_header_value`, `sglang_auth_header_value` | Write-only: the API never returns a collector credential, so state holds the value you configured. The paired `_set` booleans report whether the server holds one. |
 | `fivenines_integration.url`, `secret`, `routing_key`, `user_key`, `app_token` | Write-only — the API never serializes an integration's metadata, so state holds the value you configured. |
 | `fivenines_integration.webhook_signing_secret`, `webhook_verification_token` | Returned once, by the create call, and never readable again. State is the **only** copy: lose it and the signing key has to be rotated by replacing the channel. |
+| `fivenines_dashboard_share.share_url`, `fivenines_dashboard.share_url` | Returned on every read to a token that may share the dashboard (null to any other). The slug in it is the credential: anyone holding the URL reads the dashboard without signing in. Destroying the `fivenines_dashboard_share` resource revokes it, and `terraform apply -replace` rotates it. |
 | `fivenines_api_token.token` | Returned once, by the create call. The server keeps only a SHA-256 digest, so state is the **only** copy — and unlike the rows above, it is a key to the API itself. Anyone who can read the state file can act as that token, up to its scopes. An imported token has no value here at all. |
 
 ## Upgrading
@@ -672,6 +674,10 @@ terraform import fivenines_dashboard.fleet <dashboard-id>
 # ids carry it.
 terraform import fivenines_dashboard_section.compute <dashboard-id>:<section-id>
 terraform import fivenines_dashboard_visualization.cpu <dashboard-id>:<panel-id>
+
+# A share link is imported by its dashboard's id; an unshared dashboard has
+# nothing to import
+terraform import fivenines_dashboard_share.status_wall <dashboard-id>
 terraform import fivenines_organization.this organization          # the ID is ignored
 terraform import fivenines_organization_member.lead <membership-id-or-email>
 terraform import fivenines_organization_invitation.new_hire <invitation-id>

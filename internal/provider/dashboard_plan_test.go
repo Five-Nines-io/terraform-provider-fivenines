@@ -27,8 +27,8 @@ import (
 // So these drive REAL Terraform against a faithful fake API: one that applies
 // the same write semantics the server documents (an option key sent as null is
 // cleared, a target kind that is omitted is left alone, an omitted layout is
-// placed by the grid) and answers in the same shape (all five target kinds
-// always present, all eight option keys always present).
+// placed by the grid) and answers in the same shape (all six target kinds
+// always present, all ten option keys always present).
 
 // fakeDashboardAPI is a small stateful stand-in for /api/v1/dashboards. It
 // stores what it is told and renders the API's published shape back, which is
@@ -52,10 +52,29 @@ type fakeDashboardAPI struct {
 	sectionDeleted          bool
 
 	panel map[string]interface{}
+	// everyInstance is an instance metric's panel charting every instance
+	// that reports the metric (host_scope "organization"), which the server
+	// stores as a flag of its own, not as host_scope.
+	everyInstance bool
+	// cveScopeSelected is a CVE panel's recorded "selected" intent.
+	cveScopeSelected bool
 
 	// lastPanelWrite is the raw body of the most recent panel write, so a test
 	// can assert on what was OMITTED rather than only on what came back.
 	lastPanelWrite map[string]interface{}
+
+	// The share link. shareURL is what a share mints; shares counts POSTs and
+	// unshares DELETEs, so a test can tell an adoption from a fresh mint.
+	shared   bool
+	shareURL string
+	shares   int
+	unshares int
+	mints    int
+
+	// sectionDeletePanels is the `panels` query parameter of the last section
+	// DELETE ("" when absent), and sectionDeletes counts them.
+	sectionDeletePanels string
+	sectionDeletes      int
 }
 
 func newFakeDashboardAPI() *fakeDashboardAPI {
@@ -78,9 +97,13 @@ func (f *fakeDashboardAPI) dashboardBody() map[string]interface{} {
 	if f.panel != nil {
 		panels = append(panels, f.panel)
 	}
+	var shareURL interface{}
+	if f.shared {
+		shareURL = f.shareURL
+	}
 	return map[string]interface{}{
 		"id": 12, "name": f.name, "description": f.description,
-		"shared": false, "share_url": nil,
+		"shared": f.shared, "share_url": shareURL,
 		"section_count": len(sections), "visualization_count": len(panels),
 		"sections": sections, "visualizations": panels,
 		"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
@@ -98,10 +121,108 @@ func (f *fakeDashboardAPI) sectionBody() map[string]interface{} {
 	}
 }
 
+// fakeTargetKind is Visualization.target_kind_for for the metrics these tests
+// use.
+func fakeTargetKind(metric interface{}) string {
+	switch metric {
+	case "cve_count", "cve_actionable_count":
+		return "organization"
+	case "proxmox_cluster_quorate":
+		return "proxmox_clusters"
+	case "uptime":
+		return "uptime_monitors"
+	default:
+		return "hosts"
+	}
+}
+
+// renderHostScope is the serializer's host_scope: a CVE panel reads one of the
+// two values, an instance metric's panel "organization" or null, any other
+// panel null. selected_hosts_deleted is a CVE panel scoped to "selected" whose
+// instances are all gone.
+func (f *fakeDashboardAPI) renderHostScope() {
+	hosts, _ := f.panel["targets"].(map[string]interface{})["hosts"].([]interface{})
+	f.panel["selected_hosts_deleted"] = false
+	switch fakeTargetKind(f.panel["metric"]) {
+	case "organization":
+		if f.cveScopeSelected || len(hosts) > 0 {
+			f.panel["host_scope"] = "selected"
+			f.panel["selected_hosts_deleted"] = len(hosts) == 0
+		} else {
+			f.panel["host_scope"] = "organization"
+		}
+	case "hosts":
+		if f.everyInstance {
+			f.panel["host_scope"] = "organization"
+		} else {
+			f.panel["host_scope"] = nil
+		}
+	default:
+		f.panel["host_scope"] = nil
+	}
+}
+
+// applyHostScope is Api::V1::PanelInput#assign_host_scope, the parts these
+// tests reach. It answers the API's refusal, or "".
+// wasSealed is read before the write moves anything, as the server does.
+func (f *fakeDashboardAPI) applyHostScope(body map[string]interface{}, wasSealed bool) string {
+	scope, given := body["host_scope"]
+	hosts, _ := f.panel["targets"].(map[string]interface{})["hosts"].([]interface{})
+	var hostsSent []interface{}
+	sent := false
+	if raw, ok := body["targets"].(map[string]interface{}); ok {
+		if v, ok := raw["hosts"]; ok {
+			sent = true
+			hostsSent, _ = v.([]interface{})
+		}
+	}
+	switch fakeTargetKind(f.panel["metric"]) {
+	case "organization":
+		switch {
+		case given && scope == "organization":
+			if len(hosts) > 0 {
+				return "`host_scope: \"organization\"` counts the whole organization, so the panel cannot also name instances"
+			}
+			f.cveScopeSelected = false
+		case given && scope == "selected":
+			f.cveScopeSelected = true
+		case sent && len(hostsSent) > 0:
+			f.cveScopeSelected = true
+		case sent && !(len(hostsSent) == 0 && wasSealed):
+			f.cveScopeSelected = false
+		}
+		// record_host_scope: a panel saved with instances records the intent.
+		if len(hosts) > 0 {
+			f.cveScopeSelected = true
+		}
+	case "hosts":
+		switch {
+		case given && scope == "organization":
+			if len(hosts) > 0 {
+				return "`host_scope: \"organization\"` charts every instance that reports the metric, so the panel cannot also name instances"
+			}
+			f.everyInstance = true
+		case given && scope == "selected":
+			f.everyInstance = false
+		}
+		// Instances bind the panel to them, whatever it recorded.
+		if len(hosts) > 0 {
+			f.everyInstance = false
+		}
+	default:
+		if given && scope != nil {
+			return "`host_scope` applies only to cve_count and cve_actionable_count"
+		}
+	}
+	return ""
+}
+
 // applyPanel is the faithful half: it applies the documented write semantics so
 // a round trip actually tests them rather than echoing the request back whole.
-func (f *fakeDashboardAPI) applyPanel(body map[string]interface{}, create bool) {
+// It answers the API's 422 message, or "".
+func (f *fakeDashboardAPI) applyPanel(body map[string]interface{}, create bool) string {
 	if create || f.panel == nil {
+		f.everyInstance, f.cveScopeSelected = false, false
 		f.panel = map[string]interface{}{
 			"id": 88, "title": nil, "description": nil, "metric": "cpu_usage",
 			"target_kind": "hosts", "chart_type": "line", "section": nil,
@@ -109,16 +230,24 @@ func (f *fakeDashboardAPI) applyPanel(body map[string]interface{}, create bool) 
 			"targets": map[string]interface{}{
 				"hosts": []interface{}{}, "uptime_monitors": []interface{}{},
 				"tasks": []interface{}{}, "network_devices": []interface{}{},
-				"ceph_clusters": []interface{}{},
+				"ceph_clusters": []interface{}{}, "proxmox_clusters": []interface{}{},
 			},
+			"host_scope": nil, "selected_hosts_deleted": false,
 			"options": map[string]interface{}{
 				"reducer": nil, "group_by": nil, "dimensions": nil, "limit": nil,
 				"stacked": nil, "incident_overlay": nil, "sparkline": nil, "max": nil,
+				"show_legend": nil, "series_limit": nil,
 			},
 			"query_resources": []interface{}{"cpu_usage"},
 			"created_at":      "2026-01-01T00:00:00Z",
 			"updated_at":      "2026-01-01T00:00:00Z",
 		}
+	}
+
+	wasSealed := false
+	if fakeTargetKind(f.panel["metric"]) == "organization" {
+		hosts, _ := f.panel["targets"].(map[string]interface{})["hosts"].([]interface{})
+		wasSealed = !create && f.cveScopeSelected && len(hosts) == 0
 	}
 
 	// Scalars: a key that is sent wins, including an explicit null.
@@ -127,6 +256,7 @@ func (f *fakeDashboardAPI) applyPanel(body map[string]interface{}, create bool) 
 			f.panel[key] = v
 		}
 	}
+	f.panel["target_kind"] = fakeTargetKind(f.panel["metric"])
 
 	// Layout: only the coordinates that were sent move. An omitted layout leaves
 	// the grid's own placement in place, which is the whole point of omitting it.
@@ -143,7 +273,7 @@ func (f *fakeDashboardAPI) applyPanel(body map[string]interface{}, create bool) 
 	// alone. Getting this backwards is how an unrelated update detaches entities.
 	if raw, ok := body["targets"].(map[string]interface{}); ok {
 		targets := f.panel["targets"].(map[string]interface{})
-		for _, kind := range []string{"hosts", "uptime_monitors", "tasks", "network_devices", "ceph_clusters"} {
+		for _, kind := range []string{"hosts", "uptime_monitors", "tasks", "network_devices", "ceph_clusters", "proxmox_clusters"} {
 			if v, ok := raw[kind]; ok {
 				if v == nil {
 					targets[kind] = []interface{}{}
@@ -155,8 +285,12 @@ func (f *fakeDashboardAPI) applyPanel(body map[string]interface{}, create bool) 
 	}
 
 	// Options: an explicit null CLEARS the setting back to the metric's default,
-	// and the response always carries all eight keys.
+	// and the response always carries all ten keys. series_limit outside 1-50
+	// is the API's 422.
 	if raw, ok := body["options"].(map[string]interface{}); ok {
+		if v, ok := raw["series_limit"].(float64); ok && (v < 1 || v > 50) {
+			return "`options.series_limit` must be a whole number from 1 to 50"
+		}
 		options := f.panel["options"].(map[string]interface{})
 		for key := range options {
 			if v, ok := raw[key]; ok {
@@ -164,6 +298,30 @@ func (f *fakeDashboardAPI) applyPanel(body map[string]interface{}, create bool) 
 			}
 		}
 	}
+
+	if msg := f.applyHostScope(body, wasSealed); msg != "" {
+		return msg
+	}
+	f.renderHostScope()
+	return ""
+}
+
+// deleteSection is the section DELETE: `release` (the default) moves the
+// section's panels to the ungrouped grid, below what is already there;
+// `delete` deletes them with it.
+func (f *fakeDashboardAPI) deleteSection(mode string) {
+	f.sectionDeletes++
+	f.sectionDeletePanels = mode
+	f.sectionDeleted = true
+	if f.panel == nil || f.panel["section"] != f.sectionName {
+		return
+	}
+	if mode == "delete" {
+		f.panel = nil
+		return
+	}
+	f.panel["section"] = nil
+	f.panel["layout"].(map[string]interface{})["y"] = int64(100)
 }
 
 func (f *fakeDashboardAPI) handler() func(http.ResponseWriter, *http.Request) {
@@ -180,9 +338,31 @@ func (f *fakeDashboardAPI) handler() func(http.ResponseWriter, *http.Request) {
 		w.Header().Set("ETag", `"dash"`)
 
 		switch {
+		case strings.HasSuffix(path, "/share"):
+			// Idempotent share: an existing link is returned, not re-minted.
+			if r.Method == http.MethodPost {
+				f.shares++
+				if !f.shared {
+					f.mints++
+					f.shared = true
+					f.shareURL = fmt.Sprintf("https://fivenines.test/share/dashboard/fake-slug-%d", f.mints)
+				}
+			} else {
+				f.unshares++
+				f.shared = false
+			}
+			body := f.dashboardBody()
+			delete(body, "sections")
+			delete(body, "visualizations")
+			json.NewEncoder(w).Encode(map[string]interface{}{"dashboard": body})
+			return
+
 		case r.Method == http.MethodDelete:
 			if strings.Contains(path, "/sections/") {
-				f.sectionDeleted = true
+				f.deleteSection(r.URL.Query().Get("panels"))
+			}
+			if strings.Contains(path, "/visualizations/") {
+				f.panel = nil
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -205,9 +385,18 @@ func (f *fakeDashboardAPI) handler() func(http.ResponseWriter, *http.Request) {
 			return
 
 		case strings.Contains(path, "/visualizations"):
+			if r.Method == http.MethodGet && f.panel == nil {
+				w.WriteHeader(http.StatusNotFound)
+				json.NewEncoder(w).Encode(map[string]interface{}{"error": "Not found"})
+				return
+			}
 			if panel, ok := body["visualization"].(map[string]interface{}); ok {
 				f.lastPanelWrite = panel
-				f.applyPanel(panel, r.Method == http.MethodPost)
+				if msg := f.applyPanel(panel, r.Method == http.MethodPost); msg != "" {
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					json.NewEncoder(w).Encode(map[string]interface{}{"error": msg})
+					return
+				}
 			}
 			if r.Method == http.MethodPost {
 				w.WriteHeader(http.StatusCreated)

@@ -20,8 +20,17 @@ import (
 )
 
 var (
-	_ resource.Resource                = &dashboardVisualizationResource{}
-	_ resource.ResourceWithImportState = &dashboardVisualizationResource{}
+	_ resource.Resource                   = &dashboardVisualizationResource{}
+	_ resource.ResourceWithImportState    = &dashboardVisualizationResource{}
+	_ resource.ResourceWithValidateConfig = &dashboardVisualizationResource{}
+)
+
+// The two values `host_scope` takes. The API also reads null, which means
+// "no choice": every metric that is neither a CVE metric nor an instance
+// metric, and an instance metric's panel charting `targets.hosts`.
+const (
+	hostScopeOrganization = "organization"
+	hostScopeSelected     = "selected"
 )
 
 // chartTypes is the panel library. The uptime family only renders availability
@@ -40,11 +49,12 @@ var visualizationLayoutAttrTypes = map[string]attr.Type{
 }
 
 var visualizationTargetsAttrTypes = map[string]attr.Type{
-	"hosts":           types.ListType{ElemType: types.StringType},
-	"uptime_monitors": types.ListType{ElemType: types.StringType},
-	"tasks":           types.ListType{ElemType: types.StringType},
-	"network_devices": types.ListType{ElemType: types.StringType},
-	"ceph_clusters":   types.ListType{ElemType: types.StringType},
+	"hosts":            types.ListType{ElemType: types.StringType},
+	"uptime_monitors":  types.ListType{ElemType: types.StringType},
+	"tasks":            types.ListType{ElemType: types.StringType},
+	"network_devices":  types.ListType{ElemType: types.StringType},
+	"ceph_clusters":    types.ListType{ElemType: types.StringType},
+	"proxmox_clusters": types.ListType{ElemType: types.StringType},
 }
 
 var visualizationOptionsAttrTypes = map[string]attr.Type{
@@ -56,6 +66,8 @@ var visualizationOptionsAttrTypes = map[string]attr.Type{
 	"incident_overlay": types.BoolType,
 	"sparkline":        types.BoolType,
 	"max":              types.Float64Type,
+	"show_legend":      types.BoolType,
+	"series_limit":     types.Int64Type,
 }
 
 type dashboardVisualizationResource struct {
@@ -63,20 +75,23 @@ type dashboardVisualizationResource struct {
 }
 
 type dashboardVisualizationModel struct {
-	ID             types.Int64  `tfsdk:"id"`
-	DashboardID    types.Int64  `tfsdk:"dashboard_id"`
-	Title          types.String `tfsdk:"title"`
-	Description    types.String `tfsdk:"description"`
-	Metric         types.String `tfsdk:"metric"`
-	ChartType      types.String `tfsdk:"chart_type"`
-	Section        types.String `tfsdk:"section"`
-	Layout         types.Object `tfsdk:"layout"`
-	Targets        types.Object `tfsdk:"targets"`
-	Options        types.Object `tfsdk:"options"`
-	TargetKind     types.String `tfsdk:"target_kind"`
-	QueryResources types.List   `tfsdk:"query_resources"`
-	CreatedAt      types.String `tfsdk:"created_at"`
-	UpdatedAt      types.String `tfsdk:"updated_at"`
+	ID          types.Int64  `tfsdk:"id"`
+	DashboardID types.Int64  `tfsdk:"dashboard_id"`
+	Title       types.String `tfsdk:"title"`
+	Description types.String `tfsdk:"description"`
+	Metric      types.String `tfsdk:"metric"`
+	ChartType   types.String `tfsdk:"chart_type"`
+	Section     types.String `tfsdk:"section"`
+	Layout      types.Object `tfsdk:"layout"`
+	Targets     types.Object `tfsdk:"targets"`
+	Options     types.Object `tfsdk:"options"`
+	HostScope   types.String `tfsdk:"host_scope"`
+	// SelectedHostsDeleted is read-only and derived by the API.
+	SelectedHostsDeleted types.Bool   `tfsdk:"selected_hosts_deleted"`
+	TargetKind           types.String `tfsdk:"target_kind"`
+	QueryResources       types.List   `tfsdk:"query_resources"`
+	CreatedAt            types.String `tfsdk:"created_at"`
+	UpdatedAt            types.String `tfsdk:"updated_at"`
 }
 
 func NewDashboardVisualizationResource() resource.Resource {
@@ -190,7 +205,34 @@ func (r *dashboardVisualizationResource) Schema(_ context.Context, _ resource.Sc
 					"tasks":           targetListAttribute("Task UUIDs."),
 					"network_devices": targetListAttribute("Network device UUIDs."),
 					"ceph_clusters":   targetListAttribute("Ceph cluster UUIDs."),
+					"proxmox_clusters": targetListAttribute("Proxmox cluster ids, the `id` of an entry in the " +
+						"`fivenines_proxmox_clusters` data source (not its `cluster_key`), for a " +
+						"`proxmox_cluster_*` metric. Give them sorted (`sort()`): the API returns the " +
+						"list sorted, and any other order fails the apply as an inconsistent result."),
 				},
+			},
+			"host_scope": schema.StringAttribute{
+				Description: "Which instances the panel reads. On a CVE panel (`cve_count`, " +
+					"`cve_actionable_count`): `organization` counts the whole organization, `selected` the " +
+					"instances in `targets.hosts`. On an instance metric's panel (`cpu_usage`, ...): " +
+					"`organization` charts every instance that reports the metric, resolved each time the " +
+					"panel is read, and `selected` charts `targets.hosts`. `organization` beside instances in " +
+					"`targets.hosts` is refused: declare `targets = { hosts = [] }` with it. Any other metric " +
+					"takes no scope, and reads null. Leave it unset and the API derives it (on a CVE panel " +
+					"from `targets.hosts`: instances mean `selected`, none `organization`) and keeps a scope " +
+					"chosen in the dashboard; removing it from the configuration leaves the panel's scope as " +
+					"it is. An instance metric's panel reads null where `selected` was set, and the two are " +
+					"treated as the same value, so `selected` plans no change.",
+				Optional: true,
+				Computed: true,
+				Validators: []validator.String{
+					stringvalidator.OneOf(hostScopeOrganization, hostScopeSelected),
+				},
+			},
+			"selected_hosts_deleted": schema.BoolAttribute{
+				Description: "True when `host_scope` is `selected` and none of those instances exists any " +
+					"more: the panel answers nothing, and the dashboard shows a note in its place. Read-only.",
+				Computed: true,
 			},
 			"options": schema.SingleNestedAttribute{
 				Description: "Panel settings. Which ones apply depends on the panel type; an inapplicable " +
@@ -244,12 +286,26 @@ func (r *dashboardVisualizationResource) Schema(_ context.Context, _ resource.Sc
 						Description: "Full-scale value for a `gauge` panel.",
 						Optional:    true,
 					},
+					"show_legend": schema.BoolAttribute{
+						Description: "Whether a time-series panel draws its legend under the chart. Unset is " +
+							"on, `false` hides it, and removing it turns the legend back on.",
+						Optional: true,
+					},
+					"series_limit": schema.Int64Attribute{
+						Description: "How many series a time-series panel (`line`, `area`, `bar`) keeps: the " +
+							"ones with the highest average over the range, 1 to 50. Unset uses the metric's own " +
+							"cap (10 for a `vm_*` or `process_*` metric, every series otherwise). Not `limit`, " +
+							"which is the `top_n` and `pie` cap.",
+						Optional:   true,
+						Validators: []validator.Int64{int64validator.Between(1, 50)},
+					},
 				},
 			},
 			"target_kind": schema.StringAttribute{
 				Description: "Which of the `targets` lists this metric binds, derived from the metric: " +
-					"`organization`, `hosts`, `uptime_monitors`, `tasks`, `network_devices` or " +
-					"`ceph_clusters`. `organization` means the metric is org-wide and takes no entities.",
+					"`organization`, `hosts`, `uptime_monitors`, `tasks`, `network_devices`, " +
+					"`ceph_clusters` or `proxmox_clusters`. `organization` means the metric is org-wide and " +
+					"takes no entities (a CVE metric's optional instance filter aside, see `host_scope`).",
 				Computed: true,
 			},
 			"query_resources": schema.ListAttribute{
@@ -427,6 +483,34 @@ func (r *dashboardVisualizationResource) ImportState(ctx context.Context, req re
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), types.Int64Value(id))...)
 }
 
+// ValidateConfig refuses at plan time the one host_scope combination the API
+// always refuses: `organization` (the whole organization, or every instance)
+// beside instances named in targets.hosts. Unknown values pass, since a
+// reference may still resolve to an empty list.
+func (r *dashboardVisualizationResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var scope types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("host_scope"), &scope)...)
+	var hosts types.List
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("targets").AtName("hosts"), &hosts)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if scope.IsNull() || scope.IsUnknown() || scope.ValueString() != hostScopeOrganization {
+		return
+	}
+	if hosts.IsNull() || hosts.IsUnknown() || len(hosts.Elements()) == 0 {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(
+		path.Root("host_scope"),
+		"host_scope \"organization\" cannot name instances",
+		"`host_scope = \"organization\"` reads every instance (the whole organization on a CVE panel, every "+
+			"instance that reports the metric on an instance metric's panel), so the panel cannot also name "+
+			"instances in `targets.hosts`: the API refuses the pair. Declare `targets = { hosts = [] }` with "+
+			"it, or use `host_scope = \"selected\"` to read the instances listed.",
+	)
+}
+
 // visualizationInputFromPlan builds the write body. `config` decides whether the
 // Optional+Computed blocks are sent at all; `plan` supplies their values.
 //
@@ -445,8 +529,23 @@ func visualizationInputFromPlan(plan, config *dashboardVisualizationModel) clien
 		Section:     stringPtr(plan.Section),
 		Layout:      layoutFromPlan(plan.Layout, config.Layout),
 		Targets:     targetsFromPlan(plan.Targets, config.Targets),
+		HostScope:   hostScopeFromPlan(plan.HostScope, config.HostScope),
 		Options:     optionsFromPlan(plan.Options),
 	}
+}
+
+// hostScopeFromPlan sends the scope only when the configuration sets it. An
+// unset one is left out of the body, which the API reads as "derive it from
+// targets.hosts if those are sent, otherwise leave it alone". Today an unset
+// Optional+Computed value plans as unknown on update, so the planned value
+// would be nil anyway; the gate is what keeps it that way if the attribute
+// ever gains UseStateForUnknown, which would plan the prior value and re-assert
+// a scope the dashboard may have changed since.
+func hostScopeFromPlan(planned, configured types.String) *string {
+	if configured.IsNull() {
+		return nil
+	}
+	return stringPtr(planned)
 }
 
 func layoutFromPlan(o, configured types.Object) *client.VisualizationLayout {
@@ -468,11 +567,12 @@ func targetsFromPlan(o, configured types.Object) *client.VisualizationTargetsInp
 	}
 	attrs := o.Attributes()
 	return &client.VisualizationTargetsInput{
-		Hosts:          objectStringSlicePtr(attrs, "hosts"),
-		UptimeMonitors: objectStringSlicePtr(attrs, "uptime_monitors"),
-		Tasks:          objectStringSlicePtr(attrs, "tasks"),
-		NetworkDevices: objectStringSlicePtr(attrs, "network_devices"),
-		CephClusters:   objectStringSlicePtr(attrs, "ceph_clusters"),
+		Hosts:           objectStringSlicePtr(attrs, "hosts"),
+		UptimeMonitors:  objectStringSlicePtr(attrs, "uptime_monitors"),
+		Tasks:           objectStringSlicePtr(attrs, "tasks"),
+		NetworkDevices:  objectStringSlicePtr(attrs, "network_devices"),
+		CephClusters:    objectStringSlicePtr(attrs, "ceph_clusters"),
+		ProxmoxClusters: objectStringSlicePtr(attrs, "proxmox_clusters"),
 	}
 }
 
@@ -494,6 +594,8 @@ func optionsFromPlan(o types.Object) *client.VisualizationOptions {
 	options.IncidentOverlay = objectBool(attrs, "incident_overlay")
 	options.Sparkline = objectBool(attrs, "sparkline")
 	options.Max = objectFloat64(attrs, "max")
+	options.ShowLegend = objectBool(attrs, "show_legend")
+	options.SeriesLimit = objectInt64(attrs, "series_limit")
 	return options
 }
 
@@ -514,6 +616,8 @@ func mapVisualizationToState(v *client.Visualization, dashboardID int64, state *
 	state.Layout = layoutToObject(v.Layout)
 	state.Targets = targetsToObject(v.Targets)
 	state.Options = optionsToObject(v.Options, optionsDeclared)
+	state.HostScope = hostScopeToState(v.HostScope, state.HostScope)
+	state.SelectedHostsDeleted = types.BoolValue(v.SelectedHostsDeleted)
 	state.QueryResources = stringListValue(v.QueryResources)
 	state.CreatedAt = types.StringValue(v.CreatedAt)
 	state.UpdatedAt = types.StringValue(v.UpdatedAt)
@@ -531,13 +635,31 @@ func layoutToObject(l client.VisualizationLayout) types.Object {
 
 func targetsToObject(t client.VisualizationTargets) types.Object {
 	obj, _ := types.ObjectValue(visualizationTargetsAttrTypes, map[string]attr.Value{
-		"hosts":           stringListValue(t.Hosts),
-		"uptime_monitors": stringListValue(t.UptimeMonitors),
-		"tasks":           stringListValue(t.Tasks),
-		"network_devices": stringListValue(t.NetworkDevices),
-		"ceph_clusters":   stringListValue(t.CephClusters),
+		"hosts":            stringListValue(t.Hosts),
+		"uptime_monitors":  stringListValue(t.UptimeMonitors),
+		"tasks":            stringListValue(t.Tasks),
+		"network_devices":  stringListValue(t.NetworkDevices),
+		"ceph_clusters":    stringListValue(t.CephClusters),
+		"proxmox_clusters": stringListValue(t.ProxmoxClusters),
 	})
 	return obj
+}
+
+// hostScopeToState maps the scope the API read back. `prior` is what the plan
+// (on a write) or the state (on a refresh) held.
+//
+// One read is not literal. An instance metric's panel charting its
+// targets.hosts reads null, where `selected` is what was written to get there
+// ("selected clears that choice"). Mapping that null over a planned `selected`
+// would fail the apply as an inconsistent result and then plan `selected` again
+// forever, so a null read keeps a prior `selected`. Nothing else reads null
+// where `selected` would be wrong: a CVE panel always reads one of the two
+// values, and every other metric refuses a scope on write.
+func hostScopeToState(read *string, prior types.String) types.String {
+	if read == nil && !prior.IsNull() && !prior.IsUnknown() && prior.ValueString() == hostScopeSelected {
+		return prior
+	}
+	return optionalString(read)
 }
 
 // optionsToObject maps the API's all-keys-present options object onto state. An
@@ -554,6 +676,8 @@ func optionsToObject(o client.VisualizationOptions, declared bool) types.Object 
 		"incident_overlay": optionalBool(o.IncidentOverlay),
 		"sparkline":        optionalBool(o.Sparkline),
 		"max":              optionalFloat64(o.Max),
+		"show_legend":      optionalBool(o.ShowLegend),
+		"series_limit":     optionalInt64(o.SeriesLimit),
 	}
 
 	if !declared {

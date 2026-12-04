@@ -4,7 +4,7 @@ output "dashboard_id" {
 }
 
 output "shared" {
-  description = "Whether a public share link exists. Sharing is an action, not a managed field - reconcile this across environments to audit what is readable without signing in."
+  description = "Whether a public share link exists. Read-only: share with the fivenines_dashboard_share resource. Reconcile this across environments to audit what is readable without signing in."
   value       = fivenines_dashboard.this.shared
 }
 

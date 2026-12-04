@@ -49,19 +49,7 @@ var organizationQemuVMFilters = append([]inventoryFilter{{
 		"an instance outside the organization (or outside a Service-scoped membership's reach) is " +
 		"a 400 naming it as unknown. `fivenines_qemu_vms` is the per-instance equivalent, and the one " +
 		"that also says whether an empty list means \"no VMs\" or \"collector switched off\".",
-}}, collectorFilters("qemu_vms")...)
-
-// collectorFilters returns a per-instance collector's filter table. It panics
-// on an unknown name, a typo in a package-level declaration that would
-// otherwise ship a data source with no filters.
-func collectorFilters(name string) []inventoryFilter {
-	for _, c := range inventoryCollectors {
-		if c.name == name {
-			return c.filters
-		}
-	}
-	panic(fmt.Sprintf("collectorFilters: no collector named %q", name))
-}
+}}, proxmoxRowFilters("qemu_vms")...)
 
 func (d *organizationQemuVMsDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_" + organizationQemuVMsName

@@ -300,3 +300,57 @@ func TestListAllPages_RowsWithoutIdentityAreNotDropped(t *testing.T) {
 		t.Errorf("expected all 3 rows kept for a type with no rowID, got %d", len(rows))
 	}
 }
+
+func TestClient_ListOrganizationQemuVMs_RowsAndFleetCollector(t *testing.T) {
+	var gotPath, gotQuery string
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+		w.Write([]byte(`{
+			"qemu_vms": [{"id": "cd5a32a7-744c-4071-b0b1-e6ecad6137c0", "vm_name": "web-01", "cpu_percent": null,
+			              "memory_assigned_bytes": 8589934592}],
+			"collector": {"name": "qemu", "enabled_instances": 12, "total_instances": 40},
+			"meta": {"current_page": 1, "total_pages": 1, "total_count": 1, "per_page": 100}
+		}`))
+	})
+
+	rows, status, err := c.ListOrganizationQemuVMs(context.Background(), map[string]string{"host_id": "h1", "q": ""})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if gotPath != "/api/v1/qemu_vms" {
+		t.Errorf("expected /api/v1/qemu_vms, got %s", gotPath)
+	}
+	// An empty filter value stays off the query: the API 400s on it.
+	if gotQuery != "host_id=h1&page=1&per_page=100" {
+		t.Errorf("unexpected query %q", gotQuery)
+	}
+	if len(rows) != 1 || rows[0]["vm_name"] != "web-01" {
+		t.Fatalf("unexpected rows %v", rows)
+	}
+	if v, ok := rows[0]["cpu_percent"]; !ok || v != nil {
+		t.Errorf("a null metric must stay a nil entry, got %v (present=%v)", v, ok)
+	}
+	if status == nil || status.Name != "qemu" || status.EnabledInstances != 12 || status.TotalInstances != 40 {
+		t.Errorf("unexpected collector block %+v", status)
+	}
+}
+
+// A null collector block is absent, not "zero instances enabled": decoding it
+// would publish the confident "nothing is looking" for a fleet the API declined
+// to describe.
+func TestClient_ListOrganizationQemuVMs_NullCollectorIsAbsent(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"qemu_vms": [], "collector": null, "meta": {"current_page": 1, "total_pages": 1, "total_count": 0, "per_page": 100}}`))
+	})
+
+	rows, status, err := c.ListOrganizationQemuVMs(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if rows == nil || len(rows) != 0 {
+		t.Errorf("expected an empty, non-nil row list, got %#v", rows)
+	}
+	if status != nil {
+		t.Errorf("expected no collector block, got %+v", status)
+	}
+}

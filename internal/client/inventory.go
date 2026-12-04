@@ -287,3 +287,45 @@ func listAllPages[T any](ctx context.Context, c *Client, basePath, key string, f
 		}
 	}
 }
+
+// FleetCollectorStatus is the `collector` block of an organization-wide
+// inventory. It cannot be the per-instance CollectorStatus, because the rows
+// span instances and `enabled` has no single value across a fleet; the honest
+// analogue is how many instances the rows are drawn from. EnabledInstances = 0
+// explains an empty list on its own: nothing is looking.
+type FleetCollectorStatus struct {
+	Name             string `json:"name"`
+	EnabledInstances int64  `json:"enabled_instances"`
+	TotalInstances   int64  `json:"total_instances"`
+}
+
+// ListOrganizationQemuVMs walks GET /api/v1/qemu_vms, every QEMU/KVM virtual
+// machine across the instances the token can see, and returns the rows with the
+// response's fleet collector block.
+//
+// Distinct from ListInventory(instanceID, "qemu_vms", ...): that one reaches a
+// single instance, and is the one that can still read a switched-off
+// collector's leftover rows.
+func (c *Client) ListOrganizationQemuVMs(ctx context.Context, filters map[string]string) ([]map[string]interface{}, *FleetCollectorStatus, error) {
+	var status *FleetCollectorStatus
+	rows, err := c.listRowPages(ctx, "/api/v1/qemu_vms", "qemu_vms", filters, inventoryPerPage, func(envelope map[string]json.RawMessage) error {
+		// Keep the first block, and treat a JSON null as absent, for the
+		// reasons ListInventory gives: a null decoded into the struct would
+		// publish `enabled_instances: 0`, the confident "nothing is looking"
+		// for a fleet the API declined to describe.
+		raw, ok := envelope["collector"]
+		if !ok || string(raw) == "null" || status != nil {
+			return nil
+		}
+		var fs FleetCollectorStatus
+		if err := json.Unmarshal(raw, &fs); err != nil {
+			return fmt.Errorf("decoding collector block: %w", err)
+		}
+		status = &fs
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return rows, status, nil
+}

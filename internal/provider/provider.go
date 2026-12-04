@@ -145,6 +145,7 @@ func (p *fiveninesProvider) DataSources(_ context.Context) []func() datasource.D
 		datasources.NewOrganizationSecurityDataSource,
 		datasources.NewOrganizationSAMLDataSource,
 		datasources.NewOrganizationDockerImagesDataSource,
+		datasources.NewOrganizationQemuVMsDataSource,
 		datasources.NewVulnerabilitiesDataSource,
 		datasources.NewUptimeMonitorsDataSource,
 		datasources.NewTasksDataSource,

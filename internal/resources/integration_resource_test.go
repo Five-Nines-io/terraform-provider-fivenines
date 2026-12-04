@@ -265,7 +265,7 @@ func TestIntegrationValidateConfig_MattermostURLAndName(t *testing.T) {
 		"an upper-case id":              {"Ops", "https://chat.example.com/hooks/ABCDEFGHIJ0123456789KLMNOP", notAHook},
 		"a query":                       {"Ops", testMattermostURL + "?channel=ops", notAHook},
 		"a fragment":                    {"Ops", testMattermostURL + "#ops", notAHook},
-		"credentials":                   {"Ops", "https://bot:pw@chat.example.com/hooks/" + testMattermostHookID, notAHook},
+		"credentials":                   {"Ops", "https://USER:PASSWORD@chat.example.com/hooks/" + testMattermostHookID, notAHook},
 		"not http":                      {"Ops", "ftp://chat.example.com/hooks/" + testMattermostHookID, notAHook},
 		"no scheme":                     {"Ops", "chat.example.com/hooks/" + testMattermostHookID, notAHook},
 		"a name holding the hook id":    {"ops " + testMattermostHookID, testMattermostURL, "hook id"},

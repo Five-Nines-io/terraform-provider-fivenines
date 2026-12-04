@@ -27,7 +27,8 @@ import (
 // read-back of this apply: the provider cannot see whether the monitor already
 // has an event, so the value stays unknown there. Planning [] and reading the
 // seed back would fail the apply as an inconsistent result. "Was" covers a
-// result of the old protocol processed after the move.
+// dns result processed after the move, in the plan that makes it; a later
+// plan of the non-dns monitor plans its empty records as they are.
 type dnsExpectedRecordsFollowState struct{}
 
 var _ planmodifier.List = dnsExpectedRecordsFollowState{}
@@ -59,20 +60,4 @@ func (dnsExpectedRecordsFollowState) PlanModifyList(ctx context.Context, req pla
 		return
 	}
 	resp.PlanValue = req.StateValue
-}
-
-// knownStringList is knownStrings for a list: the elements of a known,
-// non-null list, as a non-nil slice even when the list is empty, so the caller
-// can send an explicit [].
-func knownStringList(list types.List) ([]string, bool) {
-	if list.IsNull() || list.IsUnknown() {
-		return nil, false
-	}
-	values := make([]string, 0, len(list.Elements()))
-	for _, elem := range list.Elements() {
-		if v, ok := elem.(types.String); ok && !v.IsNull() && !v.IsUnknown() {
-			values = append(values, v.ValueString())
-		}
-	}
-	return values, true
 }

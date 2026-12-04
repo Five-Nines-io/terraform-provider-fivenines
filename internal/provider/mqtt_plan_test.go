@@ -276,8 +276,11 @@ func TestMQTTBrokerPlan_DroppedCredentialsWithAMoveAreRefused(t *testing.T) {
 // server discarded. Refused at plan time, one attribute at a time, and the
 // value is never echoed.
 func TestMQTTBrokerPlan_BlankCredentialIsRefused(t *testing.T) {
-	for _, attribute := range []string{"username", "password"} {
-		t.Run(attribute, func(t *testing.T) {
+	for _, tc := range []struct{ attribute, value string }{
+		{"username", `\u00a0 `}, {"password", `\u00a0 `}, {"username", ""}, {"password", ""},
+	} {
+		attribute := tc.attribute
+		t.Run(fmt.Sprintf("%s=%q", attribute, tc.value), func(t *testing.T) {
 			mqttPlanTest(t, func(w http.ResponseWriter, r *http.Request) {
 				t.Errorf("a refused plan must not reach the API, got %s %s", r.Method, r.URL.Path)
 				w.WriteHeader(http.StatusInternalServerError)
@@ -286,7 +289,7 @@ func TestMQTTBrokerPlan_BlankCredentialIsRefused(t *testing.T) {
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Steps: []resource.TestStep{{
 					Config: brokerConfig("Factory-floor Mosquitto", 8883, fmt.Sprintf(`
-  %s = "\u00a0 "`, attribute)),
+  %s = "%s"`, attribute, tc.value)),
 					PlanOnly:    true,
 					ExpectError: regexp.MustCompile(`(?s)Blank Value.*` + attribute + `.*keep the stored credential`),
 				}},

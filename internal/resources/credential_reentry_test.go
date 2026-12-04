@@ -189,6 +189,23 @@ func TestNetworkDeviceModifyPlan_CredentialReentry(t *testing.T) {
 			m.IPAddress = types.StringValue("sw2.lan")
 			m.SNMPCommunity = types.StringNull()
 		}},
+		{name: "v2c: address moved, stored community whitespace only", prior: func() networkDeviceModel {
+			// The server reads a blank stored value as nothing stored.
+			m := storedV2CDevice()
+			m.SNMPCommunity = types.StringValue("\t ")
+			return m
+		}(), edit: func(m *networkDeviceModel) {
+			m.IPAddress = types.StringValue("sw2.lan")
+			m.SNMPCommunity = types.StringNull()
+		}},
+		{name: "v2c to v3, community dropped", prior: storedV2CDevice(), edit: func(m *networkDeviceModel) {
+			// The community is not in use on v3, so it is not asked for.
+			m.SNMPVersion = types.StringValue("v3")
+			m.SNMPUsername = types.StringValue("monitor")
+			m.SNMPSecurityLevel = types.StringValue("auth_priv")
+			m.SNMPAuthPassword, m.SNMPPrivPassword = types.StringValue("auth-value"), types.StringValue("priv-value")
+			m.SNMPCommunity = types.StringNull()
+		}},
 		{name: "v2c: unknown address, community dropped", prior: storedV2CDevice(), edit: func(m *networkDeviceModel) {
 			m.IPAddress = types.StringUnknown()
 			m.SNMPCommunity = types.StringNull()

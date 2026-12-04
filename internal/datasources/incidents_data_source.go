@@ -40,6 +40,8 @@ type incidentModel struct {
 	Summary         types.String `tfsdk:"summary"`
 	Status          types.String `tfsdk:"status"`
 	Public          types.Bool   `tfsdk:"public"`
+	Announcement    types.Bool   `tfsdk:"announcement"`
+	PublishedAt     types.String `tfsdk:"published_at"`
 	HostID          types.String `tfsdk:"host_id"`
 	WorkflowID      types.String `tfsdk:"workflow_id"`
 	TaskID          types.String `tfsdk:"task_id"`
@@ -143,6 +145,17 @@ func (d *incidentsDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 							Description: "Whether the incident is shown on the organization's public status pages.",
 							Computed:    true,
 						},
+						"announcement": schema.BoolAttribute{
+							Description: "Whether this is an ORGANIZATION-WIDE announcement: an incident opened by hand " +
+								"with no resource linked to it, shown on EVERY public status page of the organization " +
+								"once it is public. The API refuses to publish one unless the request confirms it.",
+							Computed: true,
+						},
+						"published_at": schema.StringAttribute{
+							Description: "When the incident FIRST became public. Null if it never was. The first " +
+								"publication emails the status page subscribers; a later one does not.",
+							Computed: true,
+						},
 						"host_id": schema.StringAttribute{
 							Description: "Associated host ID.",
 							Computed:    true,
@@ -228,6 +241,8 @@ func (d *incidentsDataSource) Read(ctx context.Context, req datasource.ReadReque
 			CreatedAt: types.StringValue(inc.CreatedAt),
 			UpdatedAt: types.StringValue(inc.UpdatedAt),
 		}
+		m.Announcement = optionalBool(inc.Announcement)
+		m.PublishedAt = optionalString(inc.PublishedAt)
 		m.HostID = optionalString(inc.HostID)
 		if inc.WorkflowID != nil {
 			m.WorkflowID = types.StringValue(strconv.FormatInt(*inc.WorkflowID, 10))

@@ -1048,7 +1048,14 @@ type Incident struct {
 	Status  string `json:"status"`
 	// Public is whether the incident is shown on the organization's public
 	// status pages. Set with PATCH /api/v1/incidents/{id}/visibility.
-	Public          bool    `json:"public"`
+	Public bool `json:"public"`
+	// Announcement marks an organization-wide incident: opened by hand with no
+	// resource linked, shown on EVERY public status page of the organization.
+	Announcement *bool `json:"announcement"`
+	// PublishedAt is when the incident FIRST became public, null if never. The
+	// first publication emails the status page subscribers; a later one does
+	// not.
+	PublishedAt     *string `json:"published_at"`
 	HostID          *string `json:"host_id"`
 	WorkflowID      *int64  `json:"workflow_id"`
 	TaskID          *string `json:"task_id"`

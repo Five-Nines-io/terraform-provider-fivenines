@@ -3479,6 +3479,36 @@ func TestClient_RevokeAPIToken_RejectionIsAnError(t *testing.T) {
 // exact-count assertion is the half that matters — without it a stray key
 // would ride along unnoticed until the API rejected the whole request.
 
+// An announcement is an organization-wide incident; published_at is null until
+// the incident first goes public, and stays set after that.
+func TestClient_ListIncidents_AnnouncementAndPublishedAt(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"incidents": [
+			{"id": 1, "title": "High CPU", "status": "open", "public": true, "announcement": false,
+			 "published_at": "2026-01-01T00:05:00Z", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"},
+			{"id": 2, "title": "Planned network work", "status": "open", "public": false, "announcement": true,
+			 "published_at": null, "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z"}
+		], "meta": {"current_page": 1, "total_pages": 1, "total_count": 2, "per_page": 100}}`))
+	})
+
+	incidents, err := c.ListIncidents(context.Background(), IncidentListOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if a := incidents[0].Announcement; a == nil || *a {
+		t.Errorf("expected incident 1 not to be an announcement, got %v", a)
+	}
+	if p := incidents[0].PublishedAt; p == nil || *p != "2026-01-01T00:05:00Z" {
+		t.Errorf("expected incident 1's published_at, got %v", p)
+	}
+	if a := incidents[1].Announcement; a == nil || !*a {
+		t.Errorf("expected incident 2 to be an announcement, got %v", a)
+	}
+	if incidents[1].PublishedAt != nil {
+		t.Errorf("a never-published incident must read a nil published_at, got %q", *incidents[1].PublishedAt)
+	}
+}
+
 func TestClient_ListIncidents_Filters(t *testing.T) {
 	var gotQuery url.Values
 	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {

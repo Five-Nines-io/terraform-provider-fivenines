@@ -724,7 +724,7 @@ func (r *uptimeMonitorResource) ModifyPlan(ctx context.Context, req resource.Mod
 // the stored ones when the configuration leaves them out: Update does not send
 // an omitted list, so the server keeps the stored regions, though the plan
 // shows the computed attribute unknown. Anything unknown (a region list from
-// another resource) is left to the server's 422, as is an empty list (every
+// another resource) is left to the server, as above, as is an empty list (every
 // active region on a create, no limit on an update) and a create that omits the
 // regions (every active region, a number only the server knows).
 func checkQuorumWithinRegions(plan, config uptimeMonitorModel, state *uptimeMonitorModel, diags *diag.Diagnostics) {
@@ -1050,9 +1050,11 @@ func (r *uptimeMonitorResource) Update(ctx context.Context, req resource.UpdateR
 	// (ipVersionsFollowState), so it is never sent here. A move into dns
 	// needs it as much: a dns monitor reads its versions from the ip_version
 	// column, which the dashboard's switches never write, so the list is what
-	// keeps them as planned. Only a move out of dns goes without it: the API
-	// refuses any list in that request ("in two requests"), as the
-	// ip_families description tells.
+	// keeps them as planned. Only a move out of dns goes without it: on a
+	// monitor that checked each version separately before it became a dns
+	// monitor, the API refuses any list in that request ("in two requests"),
+	// as the ip_families description tells, and an unchanged list needs no
+	// sending on any monitor.
 	leavesDNS := state.Protocol.ValueString() == "dns" && plan.Protocol.ValueString() != "dns"
 	if families, ok := knownStrings(plan.IPFamilies); ok &&
 		(!plan.IPFamilies.Equal(state.IPFamilies) ||

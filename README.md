@@ -14,7 +14,7 @@ Manage your [FiveNines](https://fivenines.io) monitoring infrastructure as code.
 | `fivenines_network_device` | SNMP-monitored network devices |
 | `fivenines_status_page` | Public status pages with items |
 | `fivenines_status_page_maintenance_window` | Scheduled maintenance announcements on a status page |
-| `fivenines_integration` | Notification channels (webhook, PagerDuty, Pushover) |
+| `fivenines_integration` | Notification channels (webhook, PagerDuty, Pushover, Mattermost) |
 | `fivenines_service` | Services: named, many-to-many containers of instances, uptime monitors, tasks and network devices |
 | `fivenines_host_group` | Deprecated: use `fivenines_service` (see [Upgrading](#upgrading-host-groups-are-now-services)) |
 | `fivenines_mqtt_broker` | MQTT brokers watched by one of your agent hosts |
@@ -582,6 +582,25 @@ bounded: the key authenticates heartbeat pings for a single task and grants no
 read access and no ability to change configuration. If a key leaks, replace the
 task to issue a new one.
 
+### Upgrading: `fivenines_integration.url` is now sensitive
+
+A webhook's or a Mattermost channel's `url` is a credential: whoever holds it
+can post to the endpoint. So `url` is `Sensitive` for every integration type,
+and an output that exports it needs one more line:
+
+```hcl
+output "ops_webhook_url" {
+  value     = fivenines_integration.ops_webhook.url
+  sensitive = true   # required from this release on
+}
+```
+
+The value and the plan are otherwise unchanged. One related refusal moves from
+the apply to the plan: a `name` that is blank or starts or ends with whitespace.
+The API strips it, so the apply used to fail with "Provider produced
+inconsistent result after apply" (or, for a blank name on `pagerduty` or
+`pushover`, with the API's `422`).
+
 ### Upgrading: uptime monitor rules are checked at plan time
 
 `fivenines_uptime_monitor` used to accept configurations the API then rejected
@@ -740,4 +759,6 @@ This triggers GoReleaser to build cross-platform binaries, sign checksums with G
 | `FIVENINES_API_KEY` | Write-scoped API token of the dedicated organisation the acceptance tests run against. Without it the acceptance workflow fails. |
 
 An optional `FIVENINES_BASE_URL` repository *variable* points the acceptance
-tests at a non-production API.
+tests at a non-production API. An optional `FIVENINES_ACC_MATTERMOST_URL`
+repository *secret*, a real Mattermost incoming webhook URL, enables the
+Mattermost lifecycle test, which skips without it.

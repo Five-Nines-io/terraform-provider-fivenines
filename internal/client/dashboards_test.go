@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -589,6 +590,29 @@ func TestClient_ShareDashboard_ForbiddenIsAnError(t *testing.T) {
 
 	if _, err := c.ShareDashboard(context.Background(), 12); !IsForbidden(err) {
 		t.Fatalf("expected a 403 APIError, got %v", err)
+	}
+}
+
+// An unexpected success status is an error that never quotes the body: the
+// body may be the dashboard, and its share_url is a credential that would
+// otherwise reach the diagnostic and the CI log.
+func TestClient_ShareDashboard_UnexpectedSuccessStatusHidesTheBody(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"dashboard":{"id":12,"shared":true,"share_url":"https://fivenines.io/share/dashboard/secret-slug"}}`))
+	})
+
+	for name, call := range map[string]func(context.Context, int64) (*Dashboard, error){
+		"share":   c.ShareDashboard,
+		"unshare": c.UnshareDashboard,
+	} {
+		_, err := call(context.Background(), 12)
+		if err == nil {
+			t.Fatalf("%s: expected an error for a 201", name)
+		}
+		if strings.Contains(err.Error(), "secret-slug") {
+			t.Errorf("%s: the error quotes the share URL: %s", name, err)
+		}
 	}
 }
 

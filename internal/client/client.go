@@ -2831,6 +2831,17 @@ func (c *Client) dashboardShareCall(ctx context.Context, method string, id int64
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		// Any other success status may still carry the dashboard and its
+		// share_url, a credential that parseError would copy into the error
+		// and so into a diagnostic: report the status, never the body.
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			resp.Body.Close()
+			return nil, &APIError{
+				StatusCode: resp.StatusCode,
+				Message:    fmt.Sprintf("unexpected status %d from the share endpoint", resp.StatusCode),
+				RequestID:  resp.Header.Get("X-Request-Id"),
+			}
+		}
 		return nil, parseError(resp)
 	}
 	var result struct {

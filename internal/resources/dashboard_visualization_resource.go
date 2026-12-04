@@ -207,7 +207,8 @@ func (r *dashboardVisualizationResource) Schema(_ context.Context, _ resource.Sc
 					"ceph_clusters":   targetListAttribute("Ceph cluster UUIDs."),
 					"proxmox_clusters": targetListAttribute("Proxmox cluster ids, the `id` of an entry in the " +
 						"`fivenines_proxmox_clusters` data source (not its `cluster_key`), for a " +
-						"`proxmox_cluster_*` metric."),
+						"`proxmox_cluster_*` metric. Give them sorted (`sort()`): the API returns the " +
+						"list sorted, and any other order fails the apply as an inconsistent result."),
 				},
 			},
 			"host_scope": schema.StringAttribute{

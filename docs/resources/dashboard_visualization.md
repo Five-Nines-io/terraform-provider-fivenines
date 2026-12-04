@@ -143,7 +143,8 @@ resource "fivenines_dashboard_visualization" "quorum" {
   chart_type   = "stat"
 
   targets = {
-    proxmox_clusters = [for c in data.fivenines_proxmox_clusters.all.proxmox_clusters : c.id]
+    # Sorted: the API returns target ids sorted, and the data source lists by name.
+    proxmox_clusters = sort([for c in data.fivenines_proxmox_clusters.all.proxmox_clusters : c.id])
   }
 
   options = {
@@ -258,7 +259,7 @@ Optional:
 - `ceph_clusters` (List of String) Ceph cluster UUIDs.
 - `hosts` (List of String) Instance (host) UUIDs.
 - `network_devices` (List of String) Network device UUIDs.
-- `proxmox_clusters` (List of String) Proxmox cluster ids, the `id` of an entry in the `fivenines_proxmox_clusters` data source (not its `cluster_key`), for a `proxmox_cluster_*` metric.
+- `proxmox_clusters` (List of String) Proxmox cluster ids, the `id` of an entry in the `fivenines_proxmox_clusters` data source (not its `cluster_key`), for a `proxmox_cluster_*` metric. Give them sorted (`sort()`): the API returns the list sorted, and any other order fails the apply as an inconsistent result.
 - `tasks` (List of String) Task UUIDs.
 - `uptime_monitors` (List of String) Uptime monitor UUIDs.
 

@@ -188,12 +188,22 @@ func (r *dashboardShareResource) Delete(ctx context.Context, req resource.Delete
 	dashboardID := state.DashboardID.ValueInt64()
 	tflog.Debug(ctx, "Revoking dashboard share", map[string]interface{}{"dashboard_id": dashboardID})
 
-	if _, err := r.client.UnshareDashboard(ctx, dashboardID); err != nil {
+	dashboard, err := r.client.UnshareDashboard(ctx, dashboardID)
+	if err != nil {
 		// The dashboard is gone, and its link with it.
 		if client.IsNotFound(err) {
 			return
 		}
 		resp.Diagnostics.AddError("Error revoking dashboard share", err.Error())
+		return
+	}
+	// The resource is the only thing that revokes the link: keep it in state
+	// unless the API confirms the dashboard is no longer shared.
+	if dashboard.Shared {
+		resp.Diagnostics.AddError(
+			"Error revoking dashboard share",
+			fmt.Sprintf("The API accepted the revoke of dashboard %d but still reports it as shared.", dashboardID),
+		)
 	}
 }
 

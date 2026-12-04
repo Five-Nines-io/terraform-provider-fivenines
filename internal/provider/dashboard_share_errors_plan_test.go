@@ -28,6 +28,9 @@ type shareFault struct {
 	shareReportsUnshared bool
 	// unshareStatus answers DELETE /share with this status (0: forward).
 	unshareStatus int
+	// unshareReportsShared answers DELETE /share with a 200 whose dashboard
+	// still reads shared = true.
+	unshareReportsShared bool
 	// dashboardGone answers GET /api/v1/dashboards/12 and its /share with 404.
 	dashboardGone bool
 }
@@ -42,6 +45,7 @@ func (s *shareFault) wrap(next func(http.ResponseWriter, *http.Request)) func(ht
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		shareStatus, unshared, unshareStatus, gone := s.shareStatus, s.shareReportsUnshared, s.unshareStatus, s.dashboardGone
+		stillShared := s.unshareReportsShared
 		s.mu.Unlock()
 
 		apiError := func(status int, msg string) {
@@ -65,6 +69,12 @@ func (s *shareFault) wrap(next func(http.ResponseWriter, *http.Request)) func(ht
 			return
 		case isShare && r.Method == http.MethodDelete && unshareStatus != 0:
 			apiError(unshareStatus, "Unshare failed")
+			return
+		case isShare && r.Method == http.MethodDelete && stillShared:
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"dashboard": map[string]interface{}{"id": 12, "name": "Fleet health", "shared": true, "share_url": nil},
+			})
 			return
 		}
 		next(w, r)
@@ -131,7 +141,7 @@ func TestDashboardSharePlan_DashboardDeletedOutsideTerraformLeavesState(t *testi
 	})
 }
 
-// Value: protects=a refused revoke fails the destroy and keeps the share in state, while a revoke of a dashboard that is already gone succeeds; fails_when=Delete swallows every UnshareDashboard error (a live link silently leaves state) or drops the IsNotFound branch (a destroy after the dashboard vanished can never finish); why_new=the existing tests only ever revoke successfully; seam=none; no_claim=does not prove which status the real API answers for a missing dashboard beyond 404.
+// Value: protects=a refused or unconfirmed revoke fails the destroy and keeps the share in state, while a revoke of a dashboard that is already gone succeeds; fails_when=Delete swallows every UnshareDashboard error (a live link silently leaves state) or drops the IsNotFound branch (a destroy after the dashboard vanished can never finish); why_new=the existing tests only ever revoke successfully; seam=none; no_claim=does not prove which status the real API answers for a missing dashboard beyond 404.
 func TestDashboardSharePlan_RevokeFailures(t *testing.T) {
 	api := newFakeDashboardAPI()
 	fault := &shareFault{}
@@ -149,6 +159,17 @@ func TestDashboardSharePlan_RevokeFailures(t *testing.T) {
 			// The refused revoke kept the share in state: it is still planned
 			// for destruction.
 			PreConfig:          func() { fault.set(func(s *shareFault) { s.unshareStatus = 0 }) },
+			Config:             shareDashboardOnly,
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: true,
+		}, {
+			// A revoke the API accepts but answers with the dashboard still
+			// shared fails too, and keeps the share in state.
+			PreConfig:   func() { fault.set(func(s *shareFault) { s.unshareReportsShared = true }) },
+			Config:      shareDashboardOnly,
+			ExpectError: regexp.MustCompile(`(?s)still reports it as\s+shared`),
+		}, {
+			PreConfig:          func() { fault.set(func(s *shareFault) { s.unshareReportsShared = false }) },
 			Config:             shareDashboardOnly,
 			PlanOnly:           true,
 			ExpectNonEmptyPlan: true,

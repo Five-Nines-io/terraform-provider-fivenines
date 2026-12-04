@@ -56,9 +56,34 @@
 - The suite landed in #29: `internal/provider/*_test.go` drives full CRUD plus
   import for all six resources, and `.github/workflows/acceptance.yml` runs it
   nightly and on pushes to `main` (never on PRs — a fork must not see the key)
-- **Residual, and the only thing left here: a dedicated staging org and its key as
-  the `FIVENINES_API_KEY` GitHub secret.** Until it exists the workflow reports that
-  it skipped rather than failing, so nothing is red — and nothing is covered
+- ~~Residual: an organisation and its key as the `FIVENINES_API_KEY` secret~~:
+  done in #74. The suite runs daily against a dedicated production organisation,
+  fails closed on a missing key, reports a red run on `main` as an
+  `acceptance-failure` issue, and `cmd/tf-acc-sweep` removes crashed runs'
+  leftovers. CLAUDE.md, "Acceptance suite", has the operating notes
+
+### Workflow: an archived workflow still reads as live
+- DELETE archives a workflow and GET keeps answering 200 for it, so `Read`
+  keeps an archived workflow in state (`active = false`, status `archived`)
+  instead of removing it. A workflow deleted in the dashboard shows no drift
+  under `active = false`; under `active = true` the next apply PATCHes it and
+  `reconcileActive` calls /activate on it, reviving it rather than creating a
+  fresh one
+- Fix: `resp.State.RemoveResource` in `Read` when the status is `archived` (the
+  acceptance suite's destroy check already treats archived as destroyed), with
+  a plan test for both `active` values
+- Predates #74; found by its /ship state-machines review, 2026-12-03
+
+### Workflow: publishing activates a draft even under `active = false`
+- POST /workflows/:id/publish runs `Workflows::Publisher` with its default
+  `activate: true`, so a draft's first publish makes it evaluable at once.
+  Since #74 the provider pauses it straight after, but a run that starts in
+  that gap can still notify, and the server checks notification recipients as
+  for an activation, so such a publish can 422 even under `active = false`
+- Fix (server first): accept an `activate` parameter on the publish endpoint
+  and forward it to the Publisher; the provider then publishes with
+  `activate = active` and drops the pause
+- Found by: #74's /ship state-machines review, 2026-12-03
 
 ### Uptime monitor update costs a round trip it cannot use
 - `Update` re-GETs the monitor purely to harvest an ETag, discarding the body,
@@ -521,7 +546,7 @@
   extracted the harness the three had copied byte-for-byte into
   `internal/provider/plan_test_harness_test.go`. The remaining resources have no
   equivalent — their plan-time behaviour is only covered by the TF_ACC suite,
-  which does not run in CI and needs a staging org that does not exist yet
+  which needs a live organisation (it runs daily in CI since #74, but not on PRs)
 - #8 added `internal/provider/task_plan_test.go`, which pins the in-place
   `schedule_type` switch to `plancheck.ResourceActionUpdate` — a `RequiresReplace`
   reintroduced on that attribute would keep every unit test green while silently

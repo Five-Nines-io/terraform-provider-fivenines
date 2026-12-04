@@ -101,7 +101,7 @@ func (r *integrationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				},
 			},
 			"name": schema.StringAttribute{
-				Description: "Display name. Required for pagerduty and pushover; optional for webhook, which falls back to the URL.",
+				Description: "Display name. Required for pagerduty and pushover; optional for webhook, which falls back to the URL (cut to 40 characters, ending in \"...\" when longer).",
 				Optional:    true,
 				Computed:    true,
 				PlanModifiers: []planmodifier.String{

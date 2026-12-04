@@ -13,7 +13,7 @@ import (
 
 // MQTT is gated per organisation. Without the feature these suites fail on the
 // first create with a 403 naming the entitlement, which is a legible failure
-// rather than a confusing one — point them at a staging org with MQTT enabled.
+// rather than a confusing one: the acceptance organisation's plan must include MQTT.
 
 func testAccCheckMQTTBrokerDestroyed() resource.TestCheckFunc {
 	return checkDestroyed("fivenines_mqtt_broker", func(ctx context.Context, id string) error {

@@ -12,7 +12,10 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
 // The #68 data sources against real Terraform: filters that reach the wire and
@@ -28,7 +31,8 @@ func mongodbDeploymentRowBody() map[string]interface{} {
 		"configsvr": false, "config_server_set": nil, "version": "7.0.12", "status": "degraded",
 		"has_primary": true, "primary_name": "db1:27017", "members_healthy": 2, "members_total": 3,
 		"max_lag_s": 0, "max_lag_ms": 250, "stale": false, "reporter_count": 2,
-		"fresh_reporter_count": 2, "authoritative_host_id": "3cac0e44-0000-4000-8000-0000000000a1",
+		// Distinct from reporter_count, so a swapped mapping shows.
+		"fresh_reporter_count": 1, "authoritative_host_id": "3cac0e44-0000-4000-8000-0000000000a1",
 		"members_written_at": "2026-11-03T12:00:00Z",
 		"created_at":         "2026-11-03T12:00:00Z", "updated_at": "2026-11-03T12:00:00Z",
 	}
@@ -57,8 +61,9 @@ func TestMongodbDeploymentsPlan_FiltersRoundTripAndNullsSurvive(t *testing.T) {
 		case "/api/v1/mongodb_deployments/" + mongodbDeploymentID:
 			body := mongodbDeploymentRowBody()
 			body["members"] = []map[string]interface{}{
+				// The primary has no raw lag (null) but an effective lag of 0.
 				{"name": "db1:27017", "state_str": "PRIMARY", "health": 1, "lag_s": nil, "lag_ms": nil,
-					"effective_lag_s": nil, "effective_lag_ms": nil, "ping_ms": nil, "uptime_s": 86400,
+					"effective_lag_s": 0, "effective_lag_ms": 0, "ping_ms": nil, "uptime_s": 86400,
 					"priority": 1.5, "votes": 1, "hidden": false, "arbiter_only": false,
 					"secondary_delay_s": 0, "host_id": "3cac0e44-0000-4000-8000-0000000000a1",
 					"last_synced_at": "2026-11-03T12:00:00Z"},
@@ -67,7 +72,7 @@ func TestMongodbDeploymentsPlan_FiltersRoundTripAndNullsSurvive(t *testing.T) {
 			body["reporters"] = []map[string]interface{}{
 				{"host_id": "3cac0e44-0000-4000-8000-0000000000a1", "host_name": "db1", "fresh": true,
 					"authoritative": true, "reachable": true, "server_status_ok": true, "repl_status_ok": true,
-					"repl_config_ok": true, "oplog_ok": true, "in_majority": true, "sees_primary": true,
+					"repl_config_ok": true, "oplog_ok": true, "in_majority": false, "sees_primary": true,
 					"completeness_score": 63, "max_completeness_score": 63, "member_name": "db1:27017",
 					"my_state_str": "PRIMARY", "primary_seen": "db1:27017", "term_seen": 4,
 					"members_total_seen": 3, "members_healthy_seen": 2, "members_down_seen": []string{"db3:27017"}},
@@ -84,11 +89,12 @@ func TestMongodbDeploymentsPlan_FiltersRoundTripAndNullsSurvive(t *testing.T) {
 
 	config := providerConfig + `
 data "fivenines_mongodb_deployments" "test" {
-  query     = "rs"
-  kind      = "replica_set"
-  stale     = false
-  order     = "kind"
-  direction = "desc"
+  query         = "rs"
+  updated_since = "2026-11-01T00:00:00Z"
+  kind          = "replica_set"
+  stale         = false
+  order         = "kind"
+  direction     = "desc"
 }
 
 data "fivenines_mongodb_deployment" "test" {
@@ -102,7 +108,10 @@ data "fivenines_mongodb_deployment" "test" {
 				func(*terraform.State) error {
 					mu.Lock()
 					defer mu.Unlock()
-					for key, want := range map[string]string{"q": "rs", "kind": "replica_set", "stale": "false", "order": "kind", "direction": "desc"} {
+					for key, want := range map[string]string{
+						"q": "rs", "updated_since": "2026-11-01T00:00:00Z", "kind": "replica_set",
+						"stale": "false", "order": "kind", "direction": "desc",
+					} {
 						if got := listQuery.Get(key); got != want {
 							t.Errorf("expected %s=%q on the wire, got %q", key, want, got)
 						}
@@ -115,15 +124,32 @@ data "fivenines_mongodb_deployment" "test" {
 				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployments.test", "mongodb_deployments.0.max_lag_ms", "250"),
 				resource.TestCheckNoResourceAttr("data.fivenines_mongodb_deployments.test", "mongodb_deployments.1.has_primary"),
 				resource.TestCheckNoResourceAttr("data.fivenines_mongodb_deployments.test", "mongodb_deployments.1.members_total"),
+				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployments.test", "updated_since", "2026-11-01T00:00:00Z"),
+				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployments.test", "mongodb_deployments.0.primary_name", "db1:27017"),
+				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployments.test", "mongodb_deployments.0.reporter_count", "2"),
+				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployments.test", "mongodb_deployments.0.fresh_reporter_count", "1"),
+				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployments.test", "mongodb_deployments.0.authoritative_host_id", "3cac0e44-0000-4000-8000-0000000000a1"),
 				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployment.test", "status", "degraded"),
 				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployment.test", "members.#", "2"),
 				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployment.test", "members.0.priority", "1.5"),
 				resource.TestCheckNoResourceAttr("data.fivenines_mongodb_deployment.test", "members.1.host_id"),
+				resource.TestCheckNoResourceAttr("data.fivenines_mongodb_deployment.test", "members.0.lag_ms"),
+				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployment.test", "members.0.effective_lag_ms", "0"),
+				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployment.test", "reporters.0.in_majority", "false"),
+				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployment.test", "reporters.0.sees_primary", "true"),
 				resource.TestCheckResourceAttr("data.fivenines_mongodb_deployment.test", "reporters.0.members_down_seen.0", "db3:27017"),
 				resource.TestCheckNoResourceAttr("data.fivenines_mongodb_deployment.test", "reporters.1.host_id"),
-				// No verdict is null, not an empty list.
-				resource.TestCheckNoResourceAttr("data.fivenines_mongodb_deployment.test", "reporters.1.members_down_seen.#"),
 			),
+			// No verdict is null, not an empty list. TestCheckNoResourceAttr
+			// cannot tell them apart (it accepts a ".#" of "0"), so this reads
+			// the state value itself.
+			ConfigStateChecks: []statecheck.StateCheck{
+				statecheck.ExpectKnownValue("data.fivenines_mongodb_deployment.test",
+					tfjsonpath.New("reporters").AtSliceIndex(1).AtMapKey("members_down_seen"), knownvalue.Null()),
+				statecheck.ExpectKnownValue("data.fivenines_mongodb_deployment.test",
+					tfjsonpath.New("reporters").AtSliceIndex(0).AtMapKey("members_down_seen"),
+					knownvalue.ListExact([]knownvalue.Check{knownvalue.StringExact("db3:27017")})),
+			},
 		}, {
 			// A data source must read the same way twice: no perpetual diff.
 			Config:   config,

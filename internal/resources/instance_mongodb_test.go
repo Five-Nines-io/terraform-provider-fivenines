@@ -138,20 +138,29 @@ func TestMapInstanceToState_MongoDBClearedStringsKeepTheConfiguredEmpty(t *testi
 		MongoDBUsername:              types.StringValue(""),
 		MongoDBAuthMechanism:         types.StringValue(""),
 		MongoDBTLSCAFile:             types.StringNull(),
-		MongoDBTLSCertificateKeyFile: types.StringUnknown(),
+		MongoDBTLSCertificateKeyFile: types.StringValue(""),
 	}
 	mapInstanceToState(&client.Instance{}, state)
-	if state.MongoDBUsername.IsNull() || state.MongoDBUsername.ValueString() != "" {
-		t.Errorf("a configured \"\" must survive a null read, got %v", state.MongoDBUsername)
-	}
-	if state.MongoDBAuthMechanism.IsNull() || state.MongoDBAuthMechanism.ValueString() != "" {
-		t.Errorf("a configured \"\" must survive a null read, got %v", state.MongoDBAuthMechanism)
+	for name, got := range map[string]types.String{
+		"mongodb_username":                 state.MongoDBUsername,
+		"mongodb_auth_mechanism":           state.MongoDBAuthMechanism,
+		"mongodb_tls_certificate_key_file": state.MongoDBTLSCertificateKeyFile,
+	} {
+		if got.IsNull() || got.ValueString() != "" {
+			t.Errorf("%s: a configured \"\" must survive a null read, got %v", name, got)
+		}
 	}
 	if !state.MongoDBTLSCAFile.IsNull() {
 		t.Errorf("an unset attribute must stay null, got %v", state.MongoDBTLSCAFile)
 	}
-	if !state.MongoDBTLSCertificateKeyFile.IsNull() {
-		t.Errorf("an unknown planned value must resolve to null, got %v", state.MongoDBTLSCertificateKeyFile)
+
+	unknown := &instanceModel{
+		ServiceIDs:       types.SetNull(types.StringType),
+		MongoDBTLSCAFile: types.StringUnknown(),
+	}
+	mapInstanceToState(&client.Instance{}, unknown)
+	if !unknown.MongoDBTLSCAFile.IsNull() {
+		t.Errorf("an unknown planned value must resolve to null, got %v", unknown.MongoDBTLSCAFile)
 	}
 
 	mapInstanceToState(&client.Instance{MongoDBUsername: &stored}, state)

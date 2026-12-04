@@ -708,7 +708,7 @@ func TestClusterDataSources_ConfigureStoresTheClient(t *testing.T) {
 	}
 }
 
-// The Proxmox inventory table gets the guard the twenty-collector table has.
+// The Proxmox inventory table gets the guard the per-instance collector table has.
 // Schema writes the filters into the attribute map LAST, after the rows
 // attribute and cluster_id, so a filter sharing either name silently replaces
 // it -- and `cluster_id` is a plausible future filter name, given the org-wide
@@ -792,6 +792,21 @@ func TestClusterDetailDataSources_EchoTheConfiguredIdentifier(t *testing.T) {
 			build: func(c *client.Client) datasource.DataSource { return &proxmoxClusterDataSource{client: c} },
 			arg:   "id",
 			want:  "cluster-uuid",
+		},
+		// Value: protects=fivenines_mongodb_deployment echoes its configured id;
+		// fails_when=Read stops restoring state.ID after copying the response row over it;
+		// why_new=the #68 plan tests answer with the configured id, so they cannot see it;
+		// seam=none; no_claim=httptest stands in for the API; whether it canonicalises is not known.
+		{
+			name: "mongodb keeps the configured id when the response canonicalises it",
+			key:  "mongodb_deployment",
+			body: map[string]interface{}{
+				"id": "3cac0e44-0000-4000-8000-00000000d001", "name": "rs0", "kind": "replica_set",
+				"status": "healthy", "stale": false, "reporter_count": 1, "fresh_reporter_count": 1,
+			},
+			build: func(c *client.Client) datasource.DataSource { return &mongodbDeploymentDataSource{client: c} },
+			arg:   "id",
+			want:  "3CAC0E44-0000-4000-8000-00000000D001",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

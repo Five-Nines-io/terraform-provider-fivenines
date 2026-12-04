@@ -65,4 +65,13 @@ output "blocked_capabilities" {
 - `pending` (List of String) Capabilities the operator enabled that the agent cannot yet collect. Ungated: a capability disabled since the agent's last tick stays here until the next one.
 - `reasons` (Map of String) The agent's explanation for a blocked capability, keyed by capability name (`zfs` -> `zpool not found in PATH`). Truncated to 500 characters server-side. Only blocked capabilities appear, so this map is normally shorter than `capabilities`.
 - `reported` (Boolean) Whether the agent reported any capabilities at all -- `false` is the "not reported" state that an empty `capabilities` map cannot distinguish from "nothing is supported". Treat a `false` here as "we do not know", never as a verdict: an agent too old to speak the capability protocol reads exactly like this while checking in perfectly happily.
+- `sensors` (Attributes) The two sensor capabilities read for what they mean, from the agent's last report (`capabilities` and `pending` stay its raw words). Temperatures and fans have no operator toggle: the agent reads them on every host, so `pending` can keep listing them for good on a host with no readable sensor. Each is `readable` (at least one sensor is read), `none_readable` (the agent found none it can read, which no setting changes: a VM has none) or `not_reported` (the agent said nothing, which is unknown, never none). (see [below for nested schema](#nestedatt--sensors))
 - `updated_at` (String) When the host last checked in. Stamped on EVERY check-in, including from agents that send no capability block, so a fresh timestamp does not mean the agent reports capabilities. Null only for a host that has never posted any payload.
+
+<a id="nestedatt--sensors"></a>
+### Nested Schema for `sensors`
+
+Read-Only:
+
+- `fans` (String) `readable`, `none_readable` or `not_reported`.
+- `temperatures` (String) `readable`, `none_readable` or `not_reported`.

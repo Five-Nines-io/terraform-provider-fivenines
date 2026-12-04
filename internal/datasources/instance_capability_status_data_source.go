@@ -22,6 +22,7 @@ type instanceCapabilityStatusModel struct {
 	Pending      types.List   `tfsdk:"pending"`
 	Reasons      types.Map    `tfsdk:"reasons"`
 	Reported     types.Bool   `tfsdk:"reported"`
+	Sensors      types.Object `tfsdk:"sensors"`
 	UpdatedAt    types.String `tfsdk:"updated_at"`
 }
 
@@ -77,6 +78,25 @@ func (d *instanceCapabilityStatusDataSource) Schema(_ context.Context, _ datasou
 					"verdict: an agent too old to speak the capability protocol reads exactly like this " +
 					"while checking in perfectly happily.",
 				Computed: true,
+			},
+			"sensors": schema.SingleNestedAttribute{
+				Description: "The two sensor capabilities read for what they mean, from the agent's last report " +
+					"(`capabilities` and `pending` stay its raw words). Temperatures and fans have no operator " +
+					"toggle: the agent reads them on every host, so `pending` can keep listing them for good on a " +
+					"host with no readable sensor. Each is `readable` (at least one sensor is read), " +
+					"`none_readable` (the agent found none it can read, which no setting changes: a VM has none) " +
+					"or `not_reported` (the agent said nothing, which is unknown, never none).",
+				Computed: true,
+				Attributes: map[string]schema.Attribute{
+					"temperatures": schema.StringAttribute{
+						Description: "`readable`, `none_readable` or `not_reported`.",
+						Computed:    true,
+					},
+					"fans": schema.StringAttribute{
+						Description: "`readable`, `none_readable` or `not_reported`.",
+						Computed:    true,
+					},
+				},
 			},
 			"updated_at": schema.StringAttribute{
 				Description: "When the host last checked in. Stamped on EVERY check-in, including from " +
@@ -136,6 +156,20 @@ func (d *instanceCapabilityStatusDataSource) Read(ctx context.Context, req datas
 	config.Reasons = reasonMap
 	config.Reported = types.BoolValue(len(status.Capabilities) > 0)
 	config.UpdatedAt = optionalString(status.UpdatedAt)
+
+	sensorTypes := map[string]attr.Type{"temperatures": types.StringType, "fans": types.StringType}
+	config.Sensors = types.ObjectNull(sensorTypes)
+	if s := status.Sensors; s != nil {
+		sensors, diags := types.ObjectValue(sensorTypes, map[string]attr.Value{
+			"temperatures": types.StringValue(s.Temperatures),
+			"fans":         types.StringValue(s.Fans),
+		})
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		config.Sensors = sensors
+	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &config)...)
 }

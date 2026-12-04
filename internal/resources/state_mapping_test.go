@@ -372,6 +372,39 @@ func TestMapTaskToState_FailureFields(t *testing.T) {
 	}
 }
 
+// The resource half of TestTasksDataSourceSchema_PingFieldsAreSensitive: all
+// three of ping_key, ping_url and fail_url carry the task's ping key, so each
+// must be Sensitive or it prints in plan output and CI logs. No plan test can
+// catch a dropped flag: an output declared `sensitive = true` accepts a
+// non-sensitive value without complaint. Nothing else may be Sensitive without
+// being listed here, which keeps the README's state-secrets table honest.
+//
+// Added by the /ship coverage audit (#67).
+// Value: protects=fivenines_task's ping_key, ping_url and fail_url are Sensitive
+// and nothing else is; fails_when=fail_url (or another ping URL) loses Sensitive,
+// so the ping key prints in plan output; why_new=only the data source row had
+// this check; the resource schema's flags were pinned by no test; seam=none;
+// no_claim=schema flags only: says nothing about the state file, which holds
+// the key in clear either way.
+func TestTaskSchema_PingFieldsAreSensitive(t *testing.T) {
+	s := taskSchemaForTest(t)
+
+	secrets := map[string]bool{"ping_key": true, "ping_url": true, "fail_url": true}
+	for name, a := range s.Attributes {
+		switch {
+		case secrets[name] && !a.IsSensitive():
+			t.Errorf("%s must be Sensitive: it embeds the task's ping key", name)
+		case !secrets[name] && a.IsSensitive():
+			t.Errorf("%s is marked Sensitive but is not in the documented secret set", name)
+		}
+	}
+	for name := range secrets {
+		if _, ok := s.Attributes[name]; !ok {
+			t.Errorf("expected the schema to carry %s", name)
+		}
+	}
+}
+
 func TestMapInstanceToState_NullNumbers(t *testing.T) {
 	// A host that has never synced reports null for everything the agent fills
 	// in, including the numbers — 0 CPUs would be a lie.

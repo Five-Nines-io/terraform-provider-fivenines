@@ -99,6 +99,18 @@ type instanceModel struct {
 	MySQLDatabase      types.String `tfsdk:"mysql_database"`
 	MySQLSocket        types.String `tfsdk:"mysql_socket"`
 
+	MongoDBEnabled                     types.Bool   `tfsdk:"mongodb_enabled"`
+	MongoDBHost                        types.String `tfsdk:"mongodb_host"`
+	MongoDBPort                        types.Int64  `tfsdk:"mongodb_port"`
+	MongoDBUsername                    types.String `tfsdk:"mongodb_username"`
+	MongoDBPassword                    types.String `tfsdk:"mongodb_password"`
+	MongoDBAuthSource                  types.String `tfsdk:"mongodb_auth_source"`
+	MongoDBAuthMechanism               types.String `tfsdk:"mongodb_auth_mechanism"`
+	MongoDBTLS                         types.Bool   `tfsdk:"mongodb_tls"`
+	MongoDBTLSCAFile                   types.String `tfsdk:"mongodb_tls_ca_file"`
+	MongoDBTLSCertificateKeyFile       types.String `tfsdk:"mongodb_tls_certificate_key_file"`
+	MongoDBTLSAllowInvalidCertificates types.Bool   `tfsdk:"mongodb_tls_allow_invalid_certificates"`
+
 	// Web / application servers
 	NginxEnabled        types.Bool   `tfsdk:"nginx_enabled"`
 	NginxStatusPageURL  types.String `tfsdk:"nginx_status_page_url"`
@@ -143,6 +155,7 @@ type instanceModel struct {
 	// VPN / host-level collectors
 	WireguardEnabled types.Bool   `tfsdk:"wireguard_enabled"`
 	TailscaleEnabled types.Bool   `tfsdk:"tailscale_enabled"`
+	OpenVPNEnabled   types.Bool   `tfsdk:"openvpn_enabled"`
 	SystemdEnabled   types.Bool   `tfsdk:"systemd_enabled"`
 	Fail2banEnabled  types.Bool   `tfsdk:"fail2ban_enabled"`
 	NvidiaGPUEnabled types.Bool   `tfsdk:"nvidia_gpu_enabled"`
@@ -154,6 +167,7 @@ type instanceModel struct {
 	RedisPasswordSet         types.Bool `tfsdk:"redis_password_set"`
 	PostgreSQLPasswordSet    types.Bool `tfsdk:"postgresql_password_set"`
 	MySQLPasswordSet         types.Bool `tfsdk:"mysql_password_set"`
+	MongoDBPasswordSet       types.Bool `tfsdk:"mongodb_password_set"`
 	RabbitMQPasswordSet      types.Bool `tfsdk:"rabbitmq_password_set"`
 	HAProxyPasswordSet       types.Bool `tfsdk:"haproxy_password_set"`
 	ProxmoxTokenSecretSet    types.Bool `tfsdk:"proxmox_token_secret_set"`
@@ -215,12 +229,12 @@ func settingPort(description string) schema.Int64Attribute {
 	}
 }
 
-// instanceSecret is one of the ten write-only credentials. The API never
+// instanceSecret is one of the eleven write-only credentials. The API never
 // returns the value — the paired `<name>_set` attribute reports whether one is
 // stored — so the configured value stays in state as written.
 func instanceSecret(description string) schema.StringAttribute {
 	return schema.StringAttribute{
-		Description: description + " Write-only — the API never returns it; the paired `_set` attribute " +
+		Description: description + " Write-only: the API never returns it; the paired `_set` attribute " +
 			"reports whether one is stored. Setting it rotates the stored value; dropping it from the " +
 			"configuration leaves that value alone rather than wiping a credential Terraform cannot " +
 			"read back. Clear one from the dashboard.",
@@ -440,6 +454,25 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"mysql_database":      settingString("MySQL database to connect to."),
 			"mysql_socket":        settingString("MySQL Unix socket path (e.g. `/var/run/mysqld/mysqld.sock`)."),
 
+			"mongodb_enabled": settingBool("Whether MongoDB monitoring is enabled. Each instance's agent reads its own " +
+				"`mongod` (agent 1.22.0 or later); a replica set's members are merged into one " +
+				"`fivenines_mongodb_deployment`."),
+			"mongodb_host": mongodbHost(),
+			"mongodb_port": settingPort("MongoDB port. The server stores `27017` until one is set."),
+			"mongodb_username": settingStringClearable("MongoDB user (it needs the `clusterMonitor` role on " +
+				"`admin`; `read` on `local` adds the oplog window). A username without a stored password is " +
+				"refused by the API, except under `MONGODB-X509`."),
+			"mongodb_password":       instanceSecret("MongoDB password."),
+			"mongodb_auth_source":    mongodbAuthSource(),
+			"mongodb_auth_mechanism": mongodbAuthMechanism(),
+			"mongodb_tls":            settingBool("Whether the agent connects to MongoDB over TLS. Required by `MONGODB-X509`."),
+			"mongodb_tls_ca_file": settingStringClearable("Path of a PEM CA bundle on the instance (e.g. " +
+				"`/etc/ssl/mongodb-ca.pem`). Unset, the agent uses its bundled public CAs."),
+			"mongodb_tls_certificate_key_file": settingStringClearable("Path of an unencrypted PEM client " +
+				"certificate and key on the instance. Required by `MONGODB-X509`."),
+			"mongodb_tls_allow_invalid_certificates": settingBool("Whether the agent skips verifying the " +
+				"MongoDB server's TLS certificate. The server stores `false` until it is set."),
+
 			// Web / application servers
 			"nginx_enabled":           settingBool("Whether nginx monitoring is enabled."),
 			"nginx_status_page_url":   settingString("URL of the nginx stub_status page."),
@@ -482,8 +515,11 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"sglang_verify_ssl":        settingBool("Whether to verify SGLang's TLS certificate."),
 
 			// VPN / host-level collectors
-			"wireguard_enabled":  settingBool("Whether WireGuard peer monitoring is enabled."),
-			"tailscale_enabled":  settingBool("Whether Tailscale monitoring is enabled."),
+			"wireguard_enabled": settingBool("Whether WireGuard peer monitoring is enabled."),
+			"tailscale_enabled": settingBool("Whether Tailscale monitoring is enabled."),
+			"openvpn_enabled": settingBool("Whether OpenVPN 2.x monitoring is enabled. Each daemon needs a " +
+				"management unix socket the agent's group can open; read the result with " +
+				"`fivenines_openvpn_instances` and `fivenines_openvpn_clients`. Linux only."),
 			"systemd_enabled":    settingBool("Whether systemd unit monitoring is enabled."),
 			"fail2ban_enabled":   settingBool("Whether Fail2ban jail monitoring is enabled."),
 			"nvidia_gpu_enabled": settingBool("Whether NVIDIA GPU monitoring is enabled."),
@@ -495,6 +531,7 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"redis_password_set":           secretPresence("Whether a Redis password is stored. The value itself is never returned."),
 			"postgresql_password_set":      secretPresence("Whether a PostgreSQL password is stored. The value itself is never returned."),
 			"mysql_password_set":           secretPresence("Whether a MySQL password is stored. The value itself is never returned."),
+			"mongodb_password_set":         secretPresence("Whether a MongoDB password is stored. The value itself is never returned."),
 			"rabbitmq_password_set":        secretPresence("Whether a RabbitMQ password is stored. The value itself is never returned."),
 			"haproxy_password_set":         secretPresence("Whether an HAProxy password is stored. The value itself is never returned."),
 			"proxmox_token_secret_set":     secretPresence("Whether a Proxmox token secret is stored. The value itself is never returned."),
@@ -567,6 +604,18 @@ func instanceSettingsFromPlan(plan *instanceModel) client.InstanceSettingsInput 
 		MySQLDatabase:      stringPtr(plan.MySQLDatabase),
 		MySQLSocket:        stringPtr(plan.MySQLSocket),
 
+		MongoDBEnabled:                     boolPtr(plan.MongoDBEnabled),
+		MongoDBHost:                        stringPtr(plan.MongoDBHost),
+		MongoDBPort:                        int64Ptr(plan.MongoDBPort),
+		MongoDBUsername:                    stringPtr(plan.MongoDBUsername),
+		MongoDBPassword:                    stringPtr(plan.MongoDBPassword),
+		MongoDBAuthSource:                  stringPtr(plan.MongoDBAuthSource),
+		MongoDBAuthMechanism:               stringPtr(plan.MongoDBAuthMechanism),
+		MongoDBTLS:                         boolPtr(plan.MongoDBTLS),
+		MongoDBTLSCAFile:                   stringPtr(plan.MongoDBTLSCAFile),
+		MongoDBTLSCertificateKeyFile:       stringPtr(plan.MongoDBTLSCertificateKeyFile),
+		MongoDBTLSAllowInvalidCertificates: boolPtr(plan.MongoDBTLSAllowInvalidCertificates),
+
 		NginxEnabled:        boolPtr(plan.NginxEnabled),
 		NginxStatusPageURL:  stringPtr(plan.NginxStatusPageURL),
 		ApacheEnabled:       boolPtr(plan.ApacheEnabled),
@@ -607,6 +656,7 @@ func instanceSettingsFromPlan(plan *instanceModel) client.InstanceSettingsInput 
 
 		WireguardEnabled: boolPtr(plan.WireguardEnabled),
 		TailscaleEnabled: boolPtr(plan.TailscaleEnabled),
+		OpenVPNEnabled:   boolPtr(plan.OpenVPNEnabled),
 		SystemdEnabled:   boolPtr(plan.SystemdEnabled),
 		Fail2banEnabled:  boolPtr(plan.Fail2banEnabled),
 		NvidiaGPUEnabled: boolPtr(plan.NvidiaGPUEnabled),
@@ -845,6 +895,22 @@ func mapInstanceToState(i *client.Instance, state *instanceModel) {
 	state.MySQLDatabase = optionalString(i.MySQLDatabase)
 	state.MySQLSocket = optionalString(i.MySQLSocket)
 
+	// The server stores a blank username, auth mechanism or TLS file as null,
+	// so a configured "" (the way to clear one) reads back null: whichever of
+	// the two empties the configuration holds is kept. A blank host or auth
+	// source never gets here: the server would store its default, so the
+	// validators refuse one.
+	state.MongoDBEnabled = optionalBool(i.MongoDBEnabled)
+	state.MongoDBHost = optionalString(i.MongoDBHost)
+	state.MongoDBPort = optionalInt64(i.MongoDBPort)
+	state.MongoDBUsername = optionalNonEmptyStringOrKeep(i.MongoDBUsername, state.MongoDBUsername)
+	state.MongoDBAuthSource = optionalString(i.MongoDBAuthSource)
+	state.MongoDBAuthMechanism = optionalNonEmptyStringOrKeep(i.MongoDBAuthMechanism, state.MongoDBAuthMechanism)
+	state.MongoDBTLS = optionalBool(i.MongoDBTLS)
+	state.MongoDBTLSCAFile = optionalNonEmptyStringOrKeep(i.MongoDBTLSCAFile, state.MongoDBTLSCAFile)
+	state.MongoDBTLSCertificateKeyFile = optionalNonEmptyStringOrKeep(i.MongoDBTLSCertificateKeyFile, state.MongoDBTLSCertificateKeyFile)
+	state.MongoDBTLSAllowInvalidCertificates = optionalBool(i.MongoDBTLSAllowInvalidCertificates)
+
 	state.NginxEnabled = optionalBool(i.NginxEnabled)
 	state.NginxStatusPageURL = optionalString(i.NginxStatusPageURL)
 	state.ApacheEnabled = optionalBool(i.ApacheEnabled)
@@ -879,6 +945,7 @@ func mapInstanceToState(i *client.Instance, state *instanceModel) {
 
 	state.WireguardEnabled = optionalBool(i.WireguardEnabled)
 	state.TailscaleEnabled = optionalBool(i.TailscaleEnabled)
+	state.OpenVPNEnabled = optionalBool(i.OpenVPNEnabled)
 	state.SystemdEnabled = optionalBool(i.SystemdEnabled)
 	state.Fail2banEnabled = optionalBool(i.Fail2banEnabled)
 	state.NvidiaGPUEnabled = optionalBool(i.NvidiaGPUEnabled)
@@ -892,6 +959,7 @@ func mapInstanceToState(i *client.Instance, state *instanceModel) {
 	state.RedisPassword = storedSecret(state.RedisPassword, i.RedisPasswordSet)
 	state.PostgreSQLPassword = storedSecret(state.PostgreSQLPassword, i.PostgreSQLPasswordSet)
 	state.MySQLPassword = storedSecret(state.MySQLPassword, i.MySQLPasswordSet)
+	state.MongoDBPassword = storedSecret(state.MongoDBPassword, i.MongoDBPasswordSet)
 	state.HAProxyPassword = storedSecret(state.HAProxyPassword, i.HAProxyPasswordSet)
 	state.RabbitMQPassword = storedSecret(state.RabbitMQPassword, i.RabbitMQPasswordSet)
 	state.TSDBAuthHeaderValue = storedSecret(state.TSDBAuthHeaderValue, i.TSDBAuthHeaderValueSet)
@@ -902,6 +970,7 @@ func mapInstanceToState(i *client.Instance, state *instanceModel) {
 	state.RedisPasswordSet = types.BoolValue(i.RedisPasswordSet)
 	state.PostgreSQLPasswordSet = types.BoolValue(i.PostgreSQLPasswordSet)
 	state.MySQLPasswordSet = types.BoolValue(i.MySQLPasswordSet)
+	state.MongoDBPasswordSet = types.BoolValue(i.MongoDBPasswordSet)
 	state.RabbitMQPasswordSet = types.BoolValue(i.RabbitMQPasswordSet)
 	state.HAProxyPasswordSet = types.BoolValue(i.HAProxyPasswordSet)
 	state.ProxmoxTokenSecretSet = types.BoolValue(i.ProxmoxTokenSecretSet)

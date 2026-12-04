@@ -10,8 +10,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 )
 
-// The twenty collector inventories (#22) are generated from a table, so a
-// mistake in the table is a mistake in twenty data sources at once and the unit
+// The per-instance collector inventories (#22, #68) are generated from a table, so a
+// mistake in the table is a mistake in every one of them at once and the unit
 // tests cannot see any of it: they drive Read directly, which skips config
 // validation entirely. Only a plan test can tell a wired OneOf validator from
 // an unwired one, or catch a filter that never round-trips into state.
@@ -137,7 +137,7 @@ data "fivenines_docker_images" "test" {
 	})
 }
 
-// instance_id is Required on all twenty. Omitting it must fail at plan time,
+// instance_id is Required on every one. Omitting it must fail at plan time,
 // not produce a request to /api/v1/instances//systemd_units.
 func TestInventoryDataSourcePlan_InstanceIDIsRequired(t *testing.T) {
 	planTest(t, func(w http.ResponseWriter, r *http.Request) {

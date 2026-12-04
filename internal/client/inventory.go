@@ -40,7 +40,7 @@ const inventoryPerPage = 100
 // ListInventory fetches every page of GET /api/v1/instances/{id}/{collector}
 // and returns the rows alongside the response's collector block.
 //
-// Rows come back as decoded JSON objects rather than typed structs: the twenty
+// Rows come back as decoded JSON objects rather than typed structs: the twenty-two
 // collectors share only their envelope, and the data source layer maps each
 // one onto its own field table. Numbers are decoded as json.Number so an int64
 // column survives the round trip intact, and a JSON null stays a nil entry so

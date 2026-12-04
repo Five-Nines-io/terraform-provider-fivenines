@@ -16,11 +16,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
-// The twenty collectors are declared in a table, so the invariants that a
+// The twenty-two collectors are declared in a table, so the invariants that a
 // hand-written data source would get from the compiler are asserted here.
 func TestInventoryCollectors_TableIsWellFormed(t *testing.T) {
-	if len(inventoryCollectors) != 20 {
-		t.Errorf("expected 20 collector inventories, got %d", len(inventoryCollectors))
+	if len(inventoryCollectors) != 22 {
+		t.Errorf("expected 22 collector inventories, got %d", len(inventoryCollectors))
 	}
 
 	seen := map[string]bool{}

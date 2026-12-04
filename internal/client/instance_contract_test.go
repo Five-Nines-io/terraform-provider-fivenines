@@ -30,7 +30,7 @@ func jsonKeys(tp reflect.Type) map[string]bool {
 }
 
 // The serializer's contract, mirrored: everything writable is readable back,
-// EXCEPT the ten secrets, which surface only as a `<key>_set` presence
+// EXCEPT the eleven secrets, which surface only as a `<key>_set` presence
 // boolean. The per-field reflective suites guard input→wire and
 // response→state, but not this partition — a field added to the write side
 // without its read side would pass all of them while shipping with import and

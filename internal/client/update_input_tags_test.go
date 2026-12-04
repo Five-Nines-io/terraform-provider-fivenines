@@ -260,7 +260,14 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 			"postgresql_database": preserves,
 			"mysql_enabled":       preserves, "mysql_host": preserves, "mysql_port": preserves,
 			"mysql_user": preserves, "mysql_database": preserves, "mysql_socket": preserves,
-			"nginx_enabled": preserves, "nginx_status_page_url": preserves,
+			// A pointer to "" is still sent: that is how a configured "" clears
+			// the username, the auth mechanism or a TLS file.
+			"mongodb_enabled": preserves, "mongodb_host": preserves, "mongodb_port": preserves,
+			"mongodb_username": preserves, "mongodb_auth_source": preserves,
+			"mongodb_auth_mechanism": preserves, "mongodb_tls": preserves,
+			"mongodb_tls_ca_file": preserves, "mongodb_tls_certificate_key_file": preserves,
+			"mongodb_tls_allow_invalid_certificates": preserves,
+			"nginx_enabled":                          preserves, "nginx_status_page_url": preserves,
 			"apache_enabled": preserves, "apache_status_page_url": preserves,
 			"caddy_enabled": preserves, "caddy_admin_api_url": preserves,
 			"php_fpm_enabled": preserves, "php_fpm_status_page_url": preserves,
@@ -275,7 +282,7 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 			"vllm_auth_header_name": preserves, "vllm_verify_ssl": preserves,
 			"sglang_enabled": preserves, "sglang_metrics_url": preserves,
 			"sglang_auth_header_name": preserves, "sglang_verify_ssl": preserves,
-			"wireguard_enabled": preserves, "tailscale_enabled": preserves,
+			"wireguard_enabled": preserves, "tailscale_enabled": preserves, "openvpn_enabled": preserves,
 			"systemd_enabled": preserves, "fail2ban_enabled": preserves,
 			"nvidia_gpu_enabled": preserves, "ipv6_enabled": preserves,
 			"logs_enabled": preserves, "logs_units_csv": preserves,
@@ -624,8 +631,8 @@ func TestUpdateInputTagsMatchTheirPolicy(t *testing.T) {
 	// inputs that way. Requiring every embed to be classified under its own
 	// name keeps this table complete rather than silently partial.
 	classified := make(map[reflect.Type]bool, len(specs))
-	// The ten write-only credentials classify from the canonical list rather
-	// than ten more literal rows. They are blank-means-keep server-side: an
+	// The eleven write-only credentials classify from the canonical list rather
+	// than eleven more literal rows. They are blank-means-keep server-side: an
 	// explicit null or "" would wipe (or worse, silently fail to wipe) a
 	// stored secret on an unrelated update, and the API never echoes one
 	// back, so every one preserves. A secret added to InstanceSecretKeys is

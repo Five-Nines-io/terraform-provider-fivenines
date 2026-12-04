@@ -26,3 +26,38 @@ resource "fivenines_instance" "db_server" {
   # stored value alone — clear one from the dashboard.
   postgresql_password = var.postgresql_monitoring_password
 }
+
+# MongoDB and OpenVPN. Each agent reads the mongod of its own machine, so the
+# host is local: a host name, an IP address, or a unix socket path ending in
+# .sock. A replica set's members each enable it on their own instance and are
+# merged into one fivenines_mongodb_deployment.
+resource "fivenines_instance" "mongo_primary" {
+  display_name = "MongoDB rs0 member 1"
+
+  mongodb_enabled        = true
+  mongodb_host           = "127.0.0.1"
+  mongodb_port           = 27017
+  mongodb_username       = "fivenines" # needs clusterMonitor on admin
+  mongodb_password       = var.mongodb_monitoring_password
+  mongodb_auth_mechanism = "SCRAM-SHA-256"
+  mongodb_tls            = true
+  mongodb_tls_ca_file    = "/etc/ssl/mongodb-ca.pem"
+
+  # Each OpenVPN 2.x daemon needs a management unix socket the agent's group
+  # can open; read the result with fivenines_openvpn_instances.
+  openvpn_enabled = true
+}
+
+# X.509: the identity comes from the client certificate, so TLS and the
+# certificate file are required, and no password is set. `""` clears a
+# username, an auth mechanism or a TLS file the instance stores.
+resource "fivenines_instance" "mongo_x509" {
+  display_name = "MongoDB rs0 member 2"
+
+  mongodb_enabled                  = true
+  mongodb_host                     = "/var/run/mongodb/mongod.sock"
+  mongodb_username                 = ""
+  mongodb_auth_mechanism           = "MONGODB-X509"
+  mongodb_tls                      = true
+  mongodb_tls_certificate_key_file = "/etc/ssl/mongodb-client.pem"
+}

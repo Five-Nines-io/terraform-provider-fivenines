@@ -162,9 +162,11 @@ func (p *fiveninesProvider) DataSources(_ context.Context) []func() datasource.D
 		datasources.NewCephClusterDataSource,
 		datasources.NewProxmoxClustersDataSource,
 		datasources.NewProxmoxClusterDataSource,
+		datasources.NewMongodbDeploymentsDataSource,
+		datasources.NewMongodbDeploymentDataSource,
 	}
-	// The twenty per-instance collector inventories are declared as a table
-	// rather than twenty near-identical files -- see internal/datasources/inventory.go.
+	// The twenty-two per-instance collector inventories are declared as a table
+	// rather than twenty-two near-identical files -- see internal/datasources/inventory.go.
 	ds = append(ds, datasources.InventoryDataSources()...)
 	// The cluster-scoped and organization-wide Proxmox inventories serve the
 	// same rows on different routes, and share those field tables -- see

@@ -28,10 +28,12 @@ func TestProvider_RegistersClusterAndStatusDataSources(t *testing.T) {
 		"fivenines_ceph_cluster",
 		"fivenines_proxmox_clusters",
 		"fivenines_proxmox_cluster",
+		"fivenines_mongodb_deployments",
+		"fivenines_mongodb_deployment",
 		"fivenines_instance_capability_status",
 		"fivenines_status_page_subscribers",
 		// The four Proxmox child inventories come from their own table, which
-		// is appended after the twenty per-instance collectors.
+		// is appended after the per-instance collectors.
 		"fivenines_proxmox_cluster_nodes",
 		"fivenines_proxmox_cluster_guests",
 		"fivenines_proxmox_cluster_storages",
@@ -44,7 +46,7 @@ func TestProvider_RegistersClusterAndStatusDataSources(t *testing.T) {
 
 	// The per-instance collector inventories must survive the second append --
 	// reassigning `ds` rather than appending is how a table gets dropped.
-	for _, want := range []string{"fivenines_proxmox_guests", "fivenines_systemd_units"} {
+	for _, want := range []string{"fivenines_proxmox_guests", "fivenines_systemd_units", "fivenines_openvpn_instances", "fivenines_openvpn_clients"} {
 		if !registered[want] {
 			t.Errorf("the per-instance inventory %s was lost from the registration list", want)
 		}

@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -122,6 +123,14 @@ func TestNoRepeatedIDs(t *testing.T) {
 	resp := runListValidator(v, p, strList(two, one, two, two, one))
 	if n := resp.Diagnostics.ErrorsCount(); n != 2 {
 		t.Fatalf("expected one error per repeated value (2), got %d: %v", n, resp.Diagnostics)
+	}
+	// Each diagnostic points at the first repeat of its value: [b,a,b,b,a] at
+	// indexes 2 ("b") and 4 ("a"), where Terraform shows a top-level list's error.
+	for i, want := range []path.Path{p.AtListIndex(2), p.AtListIndex(4)} {
+		withPath, ok := resp.Diagnostics[i].(diag.DiagnosticWithPath)
+		if !ok || !withPath.Path().Equal(want) {
+			t.Errorf("diagnostic %d: expected it at %s, got %v", i, want, resp.Diagnostics[i])
+		}
 	}
 	if got, want := resp.Diagnostics[0].Detail(), `targets.hosts names "b" more than once. `+repeatedIDDetail; got != want {
 		t.Errorf("detail:\n got %q\nwant %q", got, want)

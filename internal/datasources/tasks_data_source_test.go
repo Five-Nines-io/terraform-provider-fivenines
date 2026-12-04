@@ -68,14 +68,14 @@ func TestTasksDataSourceSchema_PingFieldsAreSensitive(t *testing.T) {
 		t.Fatalf("expected tasks to be a ListNestedAttribute, got %T", s.Attributes["tasks"])
 	}
 
-	secrets := map[string]bool{"ping_key": true, "ping_url": true, "fail_url": true}
+	secrets := map[string]bool{"ping_key": true, "ping_url": true, "fail_url": true, "last_failure_reason": true}
 	// Through the Attribute interface, not a StringAttribute type assertion: the
 	// latter silently skips every Int64 and Bool in the row, so the "nothing else
 	// may be Sensitive" half of this check would not actually hold.
 	for name, attr := range tasks.NestedObject.Attributes {
 		switch {
 		case secrets[name] && !attr.IsSensitive():
-			t.Errorf("%s must be Sensitive — it authenticates heartbeats for the task", name)
+			t.Errorf("%s must be Sensitive: it carries the ping key or a job's log tail", name)
 		case !secrets[name] && attr.IsSensitive():
 			t.Errorf("%s is marked Sensitive but is not in the documented secret set", name)
 		}

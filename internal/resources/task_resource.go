@@ -186,8 +186,10 @@ func (r *taskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Description: "The body of the last ping to `fail_url`, as the API stores it: trimmed and capped at 4000 characters " +
 					"(a body over 64 KB is ignored, the failure still counts). Null when that ping carried no body, or before the first " +
 					"failure. Kept after the next success. It is text written by whoever holds the ping key: treat it as untrusted. " +
-					"Not Sensitive, so it shows in plan output (as the value being replaced) whenever the task is updated.",
-				Computed: true,
+					"Sensitive, because a job's log tail can carry hostnames, paths or credentials: it stays out of plan output and " +
+					"needs `sensitive = true` on an output (it is still stored in state).",
+				Computed:  true,
+				Sensitive: true,
 			},
 			"created_at": schema.StringAttribute{
 				Description: "Creation timestamp.",

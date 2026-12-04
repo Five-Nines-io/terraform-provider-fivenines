@@ -490,11 +490,16 @@ output "backup_wrapper" {
   sensitive = true
   value     = <<-EOT
     #!/bin/sh
-    if /usr/local/bin/backup.sh > /tmp/backup.log 2>&1; then
+    log=$(mktemp) || exit 1
+    trap 'rm -f "$log"' EXIT
+    /usr/local/bin/backup.sh > "$log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
       curl -fsS -m 10 --retry 3 -X POST '${fivenines_task.test.ping_url}'
     else
-      tail -c 4000 /tmp/backup.log | curl -fsS -m 10 --retry 3 --data-binary @- '${fivenines_task.test.fail_url}'
+      tail -c 4000 "$log" | curl -fsS -m 10 --retry 3 -H 'Content-Type: text/plain' --data-binary @- '${fivenines_task.test.fail_url}'
     fi
+    exit "$rc"
   EOT
 }`
 
@@ -512,11 +517,16 @@ output "backup_wrapper" {
 					resource.TestCheckNoResourceAttr("fivenines_task.test", "last_failure_at"),
 					resource.TestCheckNoResourceAttr("fivenines_task.test", "last_failure_reason"),
 					resource.TestCheckOutput("backup_wrapper", `#!/bin/sh
-if /usr/local/bin/backup.sh > /tmp/backup.log 2>&1; then
+log=$(mktemp) || exit 1
+trap 'rm -f "$log"' EXIT
+/usr/local/bin/backup.sh > "$log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
   curl -fsS -m 10 --retry 3 -X POST '`+taskPingURL+`'
 else
-  tail -c 4000 /tmp/backup.log | curl -fsS -m 10 --retry 3 --data-binary @- '`+taskFailURL+`'
+  tail -c 4000 "$log" | curl -fsS -m 10 --retry 3 -H 'Content-Type: text/plain' --data-binary @- '`+taskFailURL+`'
 fi
+exit "$rc"
 `),
 				),
 			},

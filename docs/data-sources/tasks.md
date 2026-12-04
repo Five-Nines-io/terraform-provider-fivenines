@@ -4,14 +4,14 @@ page_title: "fivenines_tasks Data Source - terraform-provider-fivenines"
 subcategory: ""
 description: |-
   Lists the cron and heartbeat tasks in the organization. All filters are optional and are combined; omitting them returns every task.
-  Each entry carries ping_key, ping_url and fail_url, which are secrets: see the per-attribute notes below.
+  Each entry carries ping_key, ping_url and fail_url, which are secrets, and last_failure_reason, which is Sensitive: see the per-attribute notes below.
 ---
 
 # fivenines_tasks (Data Source)
 
 Lists the cron and heartbeat tasks in the organization. All filters are optional and are combined; omitting them returns every task.
 
-Each entry carries `ping_key`, `ping_url` and `fail_url`, which are secrets: see the per-attribute notes below.
+Each entry carries `ping_key`, `ping_url` and `fail_url`, which are secrets, and `last_failure_reason`, which is Sensitive: see the per-attribute notes below.
 
 ## Example Usage
 
@@ -73,8 +73,10 @@ output "never_pinged_task_names" {
 # went silent is "late" above but still "failure" here. The reason is what the
 # job sent to fail_url, null for a bare POST, so coalesce it before printing.
 # A list, not a map keyed by name: task names are not unique, and a duplicate
-# map key would fail the plan in the middle of an incident.
+# map key would fail the plan in the middle of an incident. The reason is
+# Sensitive (a log tail can carry credentials), so the output has to say so.
 output "failed_task_reasons" {
+  sensitive = true
   value = [
     for t in data.fivenines_tasks.all_active.tasks : "${t.name}: ${coalesce(t.last_failure_reason, "(no reason sent)")}"
     if t.last_outcome == "failure"
@@ -137,7 +139,7 @@ Read-Only:
 - `id` (String) Unique identifier (UUID).
 - `interval_seconds` (Number) Expected ping interval in seconds, for interval tasks. Non-null on a cron task that used to be an interval one: the API keeps the counterpart across a `schedule_type` switch rather than clearing it. Classify on `schedule_type`, not on which of the two is set.
 - `last_failure_at` (String) When the last ping to `fail_url` arrived, kept after the next success. Null until the task has failed once.
-- `last_failure_reason` (String) The body of the last ping to `fail_url`, as the API stores it: trimmed and capped at 4000 characters. Null when that ping carried no body, or before the first failure. Kept after the next success. It is text written by whoever holds the ping key: treat it as untrusted.
+- `last_failure_reason` (String, Sensitive) The body of the last ping to `fail_url`, as the API stores it: trimmed and capped at 4000 characters. Null when that ping carried no body, or before the first failure. Kept after the next success. It is text written by whoever holds the ping key: treat it as untrusted. Sensitive, because a job's log tail can carry hostnames, paths or credentials (it is still stored in state).
 - `last_outcome` (String) What the last ping reported: `unreported` until the first ping, `success` for a ping to `ping_url`, `failure` for a ping to `fail_url`. A failure sticks until the next success.
 - `last_ping_at` (String) Last ping received time.
 - `monitoring_status` (String) Derived health: `ok`, `late`, `failed` (the last ping was a POST to `fail_url` and no success has arrived since), `waiting` (no ping has ever arrived, so the task is not late: it has never started) or `paused` (mirrors `status`). Precedence is paused > waiting > late > failed > ok, so a failed task that then stops pinging reads `late`. Distinct from `status`, which is the lifecycle state you set. Lateness is computed at read time, so it moves without the task row being written: see `updated_since`.

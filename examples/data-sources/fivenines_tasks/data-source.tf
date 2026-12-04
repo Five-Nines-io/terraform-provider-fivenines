@@ -55,8 +55,10 @@ output "never_pinged_task_names" {
 # went silent is "late" above but still "failure" here. The reason is what the
 # job sent to fail_url, null for a bare POST, so coalesce it before printing.
 # A list, not a map keyed by name: task names are not unique, and a duplicate
-# map key would fail the plan in the middle of an incident.
+# map key would fail the plan in the middle of an incident. The reason is
+# Sensitive (a log tail can carry credentials), so the output has to say so.
 output "failed_task_reasons" {
+  sensitive = true
   value = [
     for t in data.fivenines_tasks.all_active.tasks : "${t.name}: ${coalesce(t.last_failure_reason, "(no reason sent)")}"
     if t.last_outcome == "failure"

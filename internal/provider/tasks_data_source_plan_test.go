@@ -277,6 +277,7 @@ output "never_pinged_task_names" {
 }
 
 output "failed_task_reasons" {
+  sensitive = true
   value = jsonencode([
     for t in data.fivenines_tasks.all_active.tasks : "${t.name}: ${coalesce(t.last_failure_reason, "(no reason sent)")}"
     if t.last_outcome == "failure"

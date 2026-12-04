@@ -372,9 +372,10 @@ func TestMapTaskToState_FailureFields(t *testing.T) {
 	}
 }
 
-// The resource half of TestTasksDataSourceSchema_PingFieldsAreSensitive: all
-// three of ping_key, ping_url and fail_url carry the task's ping key, so each
-// must be Sensitive or it prints in plan output and CI logs. No plan test can
+// The resource half of TestTasksDataSourceSchema_PingFieldsAreSensitive:
+// ping_key, ping_url and fail_url carry the task's ping key and
+// last_failure_reason a job's log tail, so each must be Sensitive or it prints
+// in plan output and CI logs. No plan test can
 // catch a dropped flag: an output declared `sensitive = true` accepts a
 // non-sensitive value without complaint. Nothing else may be Sensitive without
 // being listed here, which keeps the README's state-secrets table honest.
@@ -389,11 +390,12 @@ func TestMapTaskToState_FailureFields(t *testing.T) {
 func TestTaskSchema_PingFieldsAreSensitive(t *testing.T) {
 	s := taskSchemaForTest(t)
 
-	secrets := map[string]bool{"ping_key": true, "ping_url": true, "fail_url": true}
+	// last_failure_reason is the other kind of secret: a job's log tail.
+	secrets := map[string]bool{"ping_key": true, "ping_url": true, "fail_url": true, "last_failure_reason": true}
 	for name, a := range s.Attributes {
 		switch {
 		case secrets[name] && !a.IsSensitive():
-			t.Errorf("%s must be Sensitive: it embeds the task's ping key", name)
+			t.Errorf("%s must be Sensitive: it carries the ping key or a job's log tail", name)
 		case !secrets[name] && a.IsSensitive():
 			t.Errorf("%s is marked Sensitive but is not in the documented secret set", name)
 		}

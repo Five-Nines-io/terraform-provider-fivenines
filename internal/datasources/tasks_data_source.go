@@ -70,8 +70,8 @@ func (d *tasksDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 	resp.Schema = schema.Schema{
 		Description: "Lists the cron and heartbeat tasks in the organization. All filters are " +
 			"optional and are combined; omitting them returns every task.\n\n" +
-			"Each entry carries `ping_key`, `ping_url` and `fail_url`, which are secrets: see the " +
-			"per-attribute notes below.",
+			"Each entry carries `ping_key`, `ping_url` and `fail_url`, which are secrets, and " +
+			"`last_failure_reason`, which is Sensitive: see the per-attribute notes below.",
 		Attributes: map[string]schema.Attribute{
 			"status": schema.StringAttribute{
 				Description: "Only tasks in this status: `active` or `paused`.",
@@ -235,8 +235,10 @@ func (d *tasksDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 							Description: "The body of the last ping to `fail_url`, as the API stores it: trimmed " +
 								"and capped at 4000 characters. Null when that ping carried no body, or before the first " +
 								"failure. Kept after the next success. It is text written by whoever holds the " +
-								"ping key: treat it as untrusted.",
-							Computed: true,
+								"ping key: treat it as untrusted. Sensitive, because a job's log tail can carry " +
+								"hostnames, paths or credentials (it is still stored in state).",
+							Computed:  true,
+							Sensitive: true,
 						},
 						"created_at": schema.StringAttribute{
 							Description: "Creation timestamp.",

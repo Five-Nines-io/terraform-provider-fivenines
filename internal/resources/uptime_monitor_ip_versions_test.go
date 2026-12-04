@@ -343,12 +343,21 @@ func TestUptimeMonitorResource_IPVersionsAndLinksBodies(t *testing.T) {
 		},
 		{
 			// The API refuses any list in the request that takes a monitor out
-			// of dns ("in two requests"), and a dns monitor has no literal move.
+			// of dns ("in two requests").
 			name:   "an unchanged list stays home on a move out of dns",
 			plan:   map[string]tftypes.Value{"protocol": str("https"), "url": str("https://example.com/health"), "hostname": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "ip_version": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "ip_families": strSet("ipv4", "ipv6")},
 			state:  map[string]tftypes.Value{"protocol": str("dns"), "hostname": str("example.com"), "ip_version": str("auto"), "ip_families": strSet("ipv4", "ipv6")},
 			config: map[string]tftypes.Value{"protocol": str("https"), "url": str("https://example.com/health"), "ip_version": tftypes.NewValue(tftypes.String, nil), "ip_families": strSet("ipv4", "ipv6")},
 			want:   map[string]string{"ip_version": "", "ip_families": ""},
+		},
+		{
+			// Once in dns the monitor reads its versions from the ip_version
+			// column, which may not name the switches state was read from.
+			name:   "an unchanged list goes with a move into dns",
+			plan:   map[string]tftypes.Value{"protocol": str("dns"), "url": tftypes.NewValue(tftypes.String, nil), "hostname": str("example.com"), "ip_version": tftypes.NewValue(tftypes.String, tftypes.UnknownValue), "ip_families": strSet("ipv4")},
+			state:  map[string]tftypes.Value{"protocol": str("https"), "url": str("https://example.com/health"), "ip_version": str("auto"), "ip_families": strSet("ipv4")},
+			config: map[string]tftypes.Value{"protocol": str("dns"), "url": tftypes.NewValue(tftypes.String, nil), "hostname": str("example.com"), "ip_version": tftypes.NewValue(tftypes.String, nil), "ip_families": strSet("ipv4")},
+			want:   map[string]string{"ip_version": "", "ip_families": "[ipv4]"},
 		},
 		{
 			name:  "an emptied host_ids is sent as []",

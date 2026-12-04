@@ -236,11 +236,15 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				Description: `The IP versions the monitor checks: "ipv4", "ipv6", or both. Left out, the ` +
 					`provider sends nothing and the monitor keeps the versions it has (the server's choice, ` +
 					`or what the dashboard switched), read back here without planning a change. Set, it is ` +
-					`sent whenever it differs from the monitor's, and it is strict once the monitor checks ` +
+					`sent whenever it differs from the monitor's and with every change of protocol, url or ` +
+					`hostname (so the API refuses a move the list does not allow, rather than turning a ` +
+					`version off under it), and it is strict once the monitor checks ` +
 					`each version separately (see families): ["ipv4", "ipv6"] turns back on a version whose ` +
 					`rollout trial failed, and answers 422 at every apply on a host with no address of one ` +
 					`version (no AAAA record, say). A version the target cannot use (an IP-literal url or ` +
-					`hostname of the other version) is refused too. Conflicts with ip_version.`,
+					`hostname of the other version) is refused too. The API takes a move out of dns and the IP ` +
+					`versions in two requests: leave ip_families out for the apply that changes the ` +
+					`protocol from dns, then set it again. Conflicts with ip_version.`,
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.StringType,
@@ -895,13 +899,16 @@ func (r *uptimeMonitorResource) Update(ctx context.Context, req resource.UpdateR
 	// move with the reason instead. The move is read from the configuration,
 	// as the plan modifier reads it: the plan holds unknowns for the computed
 	// hostname. A list the configuration leaves out is unknown in such a plan
-	// (ipVersionsFollowState), so it is never sent here. Nor beside a move
-	// into or out of dns: a dns monitor has no literal move, and the API
-	// refuses any list in the request that takes a monitor out of dns.
-	dnsInvolved := plan.Protocol.ValueString() == "dns" || state.Protocol.ValueString() == "dns"
+	// (ipVersionsFollowState), so it is never sent here. A move into dns
+	// needs it as much: a dns monitor reads its versions from the ip_version
+	// column, which the dashboard's switches never write, so the list is what
+	// keeps them as planned. Only a move out of dns goes without it: the API
+	// refuses any list in that request ("in two requests"), as the
+	// ip_families description tells.
+	leavesDNS := state.Protocol.ValueString() == "dns" && plan.Protocol.ValueString() != "dns"
 	if families, ok := knownStrings(plan.IPFamilies); ok &&
 		(!plan.IPFamilies.Equal(state.IPFamilies) ||
-			(!dnsInvolved && ipVersionsMayMove(ctx, req.Config, req.State, &resp.Diagnostics))) {
+			(!leavesDNS && ipVersionsMayMove(ctx, req.Config, req.State, &resp.Diagnostics))) {
 		input.IPFamilies = &families
 	}
 	if resp.Diagnostics.HasError() {

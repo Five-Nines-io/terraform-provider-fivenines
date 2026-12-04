@@ -121,7 +121,7 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 		target := movesToIPv4Literal(attrs)
 		// The API's literal_target_keeps_its_version: on a monitor that checks
 		// each version separately, a move to an IPv4 address may not ask for
-		// IPv6 (or leave IPv4 off), and the whole write is refused.
+		// IPv6, and the whole write is refused.
 		if target && f.familyMode {
 			if sent, ok := attrs["ip_families"].([]interface{}); ok && slices.Contains(sent, interface{}("ipv6")) {
 				w.WriteHeader(http.StatusUnprocessableEntity)

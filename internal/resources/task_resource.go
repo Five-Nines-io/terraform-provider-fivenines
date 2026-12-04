@@ -135,7 +135,7 @@ func (r *taskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			// the state value on an update means a rename does not show them as
 			// "known after apply", nor ripple into whatever consumes them.
 			"ping_key": schema.StringAttribute{
-				Description: "Ping key for sending heartbeats. Server-generated, and stored in Terraform state — treat the state file as a secret. The key only authenticates heartbeats for this one task; replace the task to issue a new one.",
+				Description: "Ping key for sending heartbeats. Server-generated, and stored in Terraform state: treat the state file as a secret. The key authenticates this one task's pings, success (ping_url) and failure (fail_url) alike, so a leaked key can mark the task failed; replace the task to issue a new one.",
 				Computed:    true,
 				Sensitive:   true,
 				PlanModifiers: []planmodifier.String{
@@ -183,9 +183,10 @@ func (r *taskResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Computed:    true,
 			},
 			"last_failure_reason": schema.StringAttribute{
-				Description: "The body of the last ping to `fail_url`, verbatim, capped at 4000 characters by the API (a body " +
-					"over 64 KB is ignored, the failure still counts). Null when that ping carried no body, or before the first " +
-					"failure. Kept after the next success. It is text written by whoever holds the ping key: treat it as untrusted.",
+				Description: "The body of the last ping to `fail_url`, as the API stores it: trimmed and capped at 4000 characters " +
+					"(a body over 64 KB is ignored, the failure still counts). Null when that ping carried no body, or before the first " +
+					"failure. Kept after the next success. It is text written by whoever holds the ping key: treat it as untrusted. " +
+					"Not Sensitive, so it shows in plan output (as the value being replaced) whenever the task is updated.",
 				Computed: true,
 			},
 			"created_at": schema.StringAttribute{

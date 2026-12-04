@@ -72,11 +72,13 @@ output "never_pinged_task_names" {
 # last_outcome is the last ping's verb, whatever the lateness: a failed task that
 # went silent is "late" above but still "failure" here. The reason is what the
 # job sent to fail_url, null for a bare POST, so coalesce it before printing.
+# A list, not a map keyed by name: task names are not unique, and a duplicate
+# map key would fail the plan in the middle of an incident.
 output "failed_task_reasons" {
-  value = {
-    for t in data.fivenines_tasks.all_active.tasks : t.name => coalesce(t.last_failure_reason, "(no reason sent)")
+  value = [
+    for t in data.fivenines_tasks.all_active.tasks : "${t.name}: ${coalesce(t.last_failure_reason, "(no reason sent)")}"
     if t.last_outcome == "failure"
-  }
+  ]
 }
 
 # Bound the read. Unset walks the whole index at one request per 100 tasks, and
@@ -135,7 +137,7 @@ Read-Only:
 - `id` (String) Unique identifier (UUID).
 - `interval_seconds` (Number) Expected ping interval in seconds, for interval tasks. Non-null on a cron task that used to be an interval one: the API keeps the counterpart across a `schedule_type` switch rather than clearing it. Classify on `schedule_type`, not on which of the two is set.
 - `last_failure_at` (String) When the last ping to `fail_url` arrived, kept after the next success. Null until the task has failed once.
-- `last_failure_reason` (String) The body of the last ping to `fail_url`, verbatim, capped at 4000 characters by the API. Null when that ping carried no body, or before the first failure. Kept after the next success. It is text written by whoever holds the ping key: treat it as untrusted.
+- `last_failure_reason` (String) The body of the last ping to `fail_url`, as the API stores it: trimmed and capped at 4000 characters. Null when that ping carried no body, or before the first failure. Kept after the next success. It is text written by whoever holds the ping key: treat it as untrusted.
 - `last_outcome` (String) What the last ping reported: `unreported` until the first ping, `success` for a ping to `ping_url`, `failure` for a ping to `fail_url`. A failure sticks until the next success.
 - `last_ping_at` (String) Last ping received time.
 - `monitoring_status` (String) Derived health: `ok`, `late`, `failed` (the last ping was a POST to `fail_url` and no success has arrived since), `waiting` (no ping has ever arrived, so the task is not late: it has never started) or `paused` (mirrors `status`). Precedence is paused > waiting > late > failed > ok, so a failed task that then stops pinging reads `late`. Distinct from `status`, which is the lifecycle state you set. Lateness is computed at read time, so it moves without the task row being written: see `updated_since`.

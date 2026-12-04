@@ -364,9 +364,10 @@ type Task struct {
 	// LastFailureAt is when the last failure ping arrived; null until one has,
 	// and kept after the next success.
 	LastFailureAt *string `json:"last_failure_at"`
-	// LastFailureReason is the body of the last failure ping, verbatim (capped
-	// at 4000 characters by the server), null when that ping carried none. It
-	// is text written by whoever holds the ping key: never log it.
+	// LastFailureReason is the body of the last failure ping as the server
+	// stores it (trimmed, capped at 4000 characters), null when that ping
+	// carried none. It is text written by whoever holds the ping key: the
+	// provider maps it unchanged and never logs it.
 	LastFailureReason *string `json:"last_failure_reason"`
 	CreatedAt         string  `json:"created_at"`
 	UpdatedAt         string  `json:"updated_at"`

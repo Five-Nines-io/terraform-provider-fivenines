@@ -54,11 +54,13 @@ output "never_pinged_task_names" {
 # last_outcome is the last ping's verb, whatever the lateness: a failed task that
 # went silent is "late" above but still "failure" here. The reason is what the
 # job sent to fail_url, null for a bare POST, so coalesce it before printing.
+# A list, not a map keyed by name: task names are not unique, and a duplicate
+# map key would fail the plan in the middle of an incident.
 output "failed_task_reasons" {
-  value = {
-    for t in data.fivenines_tasks.all_active.tasks : t.name => coalesce(t.last_failure_reason, "(no reason sent)")
+  value = [
+    for t in data.fivenines_tasks.all_active.tasks : "${t.name}: ${coalesce(t.last_failure_reason, "(no reason sent)")}"
     if t.last_outcome == "failure"
-  }
+  ]
 }
 
 # Bound the read. Unset walks the whole index at one request per 100 tasks, and

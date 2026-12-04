@@ -472,8 +472,9 @@ const (
 // would turn every ping into "update in place" noise, and only a real plan can
 // show that: the unit tests never compare a plan to the configuration.
 //
-// The config also renders the cron wrapper the resource example ships, so the
-// example's interpolation of ping_url and fail_url is planned, not trusted.
+// The config also renders a copy of the cron wrapper the resource example ships
+// (only the resource address differs), so its interpolation of ping_url and
+// fail_url is planned, not trusted. Keep the two in step by hand.
 func TestTaskPlan_PingOutcomesNeverPlanADiff(t *testing.T) {
 	api := newTaskAPI("cron", "0 3 * * *", nil)
 	planTest(t, api.handler)

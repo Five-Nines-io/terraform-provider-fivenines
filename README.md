@@ -578,8 +578,10 @@ resource could surface it without persisting it — that needs
 terraform-plugin-framework v1.13+ and Terraform 1.10+, and this provider pins
 v1.12 — but an ephemeral value cannot be referenced from an output, which is how
 you actually get `ping_url` to the job that pings the task. The exposure is
-bounded: the key authenticates heartbeat pings for a single task and grants no
-read access and no ability to change configuration. If a key leaks, replace the
+bounded to that one task: the key authenticates its pings and grants no read
+access and no ability to change configuration. Since `fail_url` it covers both
+verbs, so a leaked key can also mark the task failed, which can open an incident
+and show an outage on a status page that lists it. If a key leaks, replace the
 task to issue a new one.
 
 ### Upgrading: uptime monitor rules are checked at plan time

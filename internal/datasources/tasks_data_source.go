@@ -232,8 +232,8 @@ func (d *tasksDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 							Computed: true,
 						},
 						"last_failure_reason": schema.StringAttribute{
-							Description: "The body of the last ping to `fail_url`, verbatim, capped at 4000 " +
-								"characters by the API. Null when that ping carried no body, or before the first " +
+							Description: "The body of the last ping to `fail_url`, as the API stores it: trimmed " +
+								"and capped at 4000 characters. Null when that ping carried no body, or before the first " +
 								"failure. Kept after the next success. It is text written by whoever holds the " +
 								"ping key: treat it as untrusted.",
 							Computed: true,

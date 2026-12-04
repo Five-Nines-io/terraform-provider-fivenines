@@ -212,7 +212,7 @@ output "count" {
 // The shipped example filters on monitoring_status with a for-if. Three doc
 // examples in this provider have already shipped broken because an HCL guard was
 // written against a nullable attribute (HCL's && does not short-circuit, and
-// for-if hard-errors on null), so the example's own expressions get planned here
+// for-if hard-errors on null), so copies of the example's expressions get planned here
 // rather than trusted. It also pins the vocabulary the server derives
 // (ok | late | failed | waiting | paused; `failed` since #67), which the fixtures
 // previously got wrong.
@@ -277,10 +277,10 @@ output "never_pinged_task_names" {
 }
 
 output "failed_task_reasons" {
-  value = jsonencode({
-    for t in data.fivenines_tasks.all_active.tasks : t.name => coalesce(t.last_failure_reason, "(no reason sent)")
+  value = jsonencode([
+    for t in data.fivenines_tasks.all_active.tasks : "${t.name}: ${coalesce(t.last_failure_reason, "(no reason sent)")}"
     if t.last_outcome == "failure"
-  })
+  ])
 }`,
 			Check: resource.ComposeAggregateTestCheckFunc(
 				// "late" and "waiting" are different problems: one stopped, the
@@ -293,7 +293,7 @@ output "failed_task_reasons" {
 				// last_outcome keeps the failure under the lateness, and a
 				// bodyless failure's null reason does not break the for-if.
 				resource.TestCheckOutput("failed_task_reasons",
-					`{"bare failure":"(no reason sent)","broken backup":"backup storage full"}`),
+					`["broken backup: backup storage full","bare failure: (no reason sent)"]`),
 			),
 		}},
 	})

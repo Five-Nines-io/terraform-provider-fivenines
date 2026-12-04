@@ -235,7 +235,7 @@ func TestTasksDataSource_Read(t *testing.T) {
 					"host_id":          "3cac0e44-0000-4000-8000-0000000000ff",
 					"expected_ping_at": "2026-01-02T03:00:00Z", "last_ping_at": "2026-01-01T03:00:04Z",
 					"last_outcome": "failure", "last_failure_at": "2026-01-01T03:00:04Z",
-					"last_failure_reason": "  vzdump 101 failed:\nbackup storage full\n",
+					"last_failure_reason": "vzdump 101 failed:\n  backup storage full",
 					"created_at":          "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
 				},
 				map[string]interface{}{
@@ -323,8 +323,8 @@ func TestTasksDataSource_Read(t *testing.T) {
 		t.Errorf("unexpected ping timestamps: %+v", cron)
 	}
 	// The failure report: `failed` is the server's fifth monitoring_status, and
-	// the reason is the job's own words, so it lands byte for byte (leading
-	// blanks and newlines included).
+	// the reason passes through unchanged, inner newlines and indentation
+	// included (the server has already trimmed its ends).
 	if cron.MonitoringStatus.ValueString() != "failed" || cron.LastOutcome.ValueString() != "failure" {
 		t.Errorf("expected a failed task, got monitoring_status=%q last_outcome=%q",
 			cron.MonitoringStatus.ValueString(), cron.LastOutcome.ValueString())
@@ -335,7 +335,7 @@ func TestTasksDataSource_Read(t *testing.T) {
 	if cron.LastFailureAt.ValueString() != "2026-01-01T03:00:04Z" {
 		t.Errorf("unexpected last_failure_at: %q", cron.LastFailureAt.ValueString())
 	}
-	if got := cron.LastFailureReason.ValueString(); got != "  vzdump 101 failed:\nbackup storage full\n" {
+	if got := cron.LastFailureReason.ValueString(); got != "vzdump 101 failed:\n  backup storage full" {
 		t.Errorf("expected the failure reason verbatim, got %q", got)
 	}
 

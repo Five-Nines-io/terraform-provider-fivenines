@@ -342,7 +342,7 @@ func TestMapTaskToState_FailureFields(t *testing.T) {
 			state.LastFailureAt, state.LastFailureReason)
 	}
 
-	reason := "  rsync: connection unexpectedly closed\n\tcode 12\n"
+	reason := "rsync: connection unexpectedly closed\n\tcode 12"
 	mapTaskToState(&client.Task{
 		ID: "task-uuid", Name: "backup", ScheduleType: "cron",
 		MonitoringStatus:  "failed",

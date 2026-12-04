@@ -351,11 +351,25 @@ type Task struct {
 	MonitoringStatus   string  `json:"monitoring_status"`
 	PingKey            string  `json:"ping_key"`
 	PingURL            string  `json:"ping_url"`
-	HostID             *string `json:"host_id"`
-	ExpectedPingAt     *string `json:"expected_ping_at"`
-	LastPingAt         *string `json:"last_ping_at"`
-	CreatedAt          string  `json:"created_at"`
-	UpdatedAt          string  `json:"updated_at"`
+	// FailURL is ping_url with /fail appended: the same secret, to call when a
+	// run FAILED. Never null server-side.
+	FailURL        string  `json:"fail_url"`
+	HostID         *string `json:"host_id"`
+	ExpectedPingAt *string `json:"expected_ping_at"`
+	LastPingAt     *string `json:"last_ping_at"`
+	// LastOutcome is what the last ping reported: "unreported" until the first
+	// ping, "success" for a plain ping, "failure" for a POST to fail_url. A
+	// failure sticks until the next success.
+	LastOutcome string `json:"last_outcome"`
+	// LastFailureAt is when the last failure ping arrived; null until one has,
+	// and kept after the next success.
+	LastFailureAt *string `json:"last_failure_at"`
+	// LastFailureReason is the body of the last failure ping, verbatim (capped
+	// at 4000 characters by the server), null when that ping carried none. It
+	// is text written by whoever holds the ping key: never log it.
+	LastFailureReason *string `json:"last_failure_reason"`
+	CreatedAt         string  `json:"created_at"`
+	UpdatedAt         string  `json:"updated_at"`
 }
 
 // TaskListOptions holds the index filters accepted by GET /api/v1/tasks.

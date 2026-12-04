@@ -68,7 +68,7 @@ func TestTasksDataSourceSchema_PingFieldsAreSensitive(t *testing.T) {
 		t.Fatalf("expected tasks to be a ListNestedAttribute, got %T", s.Attributes["tasks"])
 	}
 
-	secrets := map[string]bool{"ping_key": true, "ping_url": true}
+	secrets := map[string]bool{"ping_key": true, "ping_url": true, "fail_url": true}
 	// Through the Attribute interface, not a StringAttribute type assertion: the
 	// latter silently skips every Int64 and Bool in the row, so the "nothing else
 	// may be Sensitive" half of this check would not actually hold.
@@ -228,12 +228,15 @@ func TestTasksDataSource_Read(t *testing.T) {
 					"id": "3cac0e44-0000-4000-8000-000000000001", "name": "nightly backup",
 					"schedule_type": "cron", "schedule": "0 3 * * *", "interval_seconds": nil,
 					"time_zone": "Europe/Paris", "grace_period_minutes": 10,
-					"status": "active", "monitoring_status": "ok",
+					"status": "active", "monitoring_status": "failed",
 					"ping_key":         "8f14e45f-ceea-467a-9f3a-0000000000a1",
 					"ping_url":         "https://app.fivenines.io/ping/8f14e45f-ceea-467a-9f3a-0000000000a1",
+					"fail_url":         "https://app.fivenines.io/ping/8f14e45f-ceea-467a-9f3a-0000000000a1/fail",
 					"host_id":          "3cac0e44-0000-4000-8000-0000000000ff",
 					"expected_ping_at": "2026-01-02T03:00:00Z", "last_ping_at": "2026-01-01T03:00:04Z",
-					"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
+					"last_outcome": "failure", "last_failure_at": "2026-01-01T03:00:04Z",
+					"last_failure_reason": "  vzdump 101 failed:\nbackup storage full\n",
+					"created_at":          "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
 				},
 				map[string]interface{}{
 					"id": "3cac0e44-0000-4000-8000-000000000002", "name": "queue drain",
@@ -242,8 +245,10 @@ func TestTasksDataSource_Read(t *testing.T) {
 					"status": "paused", "monitoring_status": "paused",
 					"ping_key":         "8f14e45f-ceea-467a-9f3a-0000000000a2",
 					"ping_url":         "https://app.fivenines.io/ping/8f14e45f-ceea-467a-9f3a-0000000000a2",
+					"fail_url":         "https://app.fivenines.io/ping/8f14e45f-ceea-467a-9f3a-0000000000a2/fail",
 					"host_id":          nil,
 					"expected_ping_at": nil, "last_ping_at": nil,
+					"last_outcome": "unreported", "last_failure_at": nil, "last_failure_reason": nil,
 					"created_at": "2026-01-03T00:00:00Z", "updated_at": "2026-01-04T00:00:00Z",
 				},
 			},
@@ -317,6 +322,22 @@ func TestTasksDataSource_Read(t *testing.T) {
 	if cron.ExpectedPingAt.ValueString() != "2026-01-02T03:00:00Z" || cron.LastPingAt.ValueString() != "2026-01-01T03:00:04Z" {
 		t.Errorf("unexpected ping timestamps: %+v", cron)
 	}
+	// The failure report: `failed` is the server's fifth monitoring_status, and
+	// the reason is the job's own words, so it lands byte for byte (leading
+	// blanks and newlines included).
+	if cron.MonitoringStatus.ValueString() != "failed" || cron.LastOutcome.ValueString() != "failure" {
+		t.Errorf("expected a failed task, got monitoring_status=%q last_outcome=%q",
+			cron.MonitoringStatus.ValueString(), cron.LastOutcome.ValueString())
+	}
+	if cron.FailURL.ValueString() != "https://app.fivenines.io/ping/8f14e45f-ceea-467a-9f3a-0000000000a1/fail" {
+		t.Errorf("unexpected fail_url: %q", cron.FailURL.ValueString())
+	}
+	if cron.LastFailureAt.ValueString() != "2026-01-01T03:00:04Z" {
+		t.Errorf("unexpected last_failure_at: %q", cron.LastFailureAt.ValueString())
+	}
+	if got := cron.LastFailureReason.ValueString(); got != "  vzdump 101 failed:\nbackup storage full\n" {
+		t.Errorf("expected the failure reason verbatim, got %q", got)
+	}
 
 	interval := out.Tasks[1]
 	// paused is derived from status, the same way fivenines_task derives it, so a
@@ -338,6 +359,14 @@ func TestTasksDataSource_Read(t *testing.T) {
 	}
 	if !interval.ExpectedPingAt.IsNull() || !interval.LastPingAt.IsNull() {
 		t.Errorf("expected null ping timestamps on a task that never pinged, got %+v", interval)
+	}
+	// A task that never failed: no time, no reason, and `unreported` (not
+	// "success") until its first ping.
+	if interval.LastOutcome.ValueString() != "unreported" {
+		t.Errorf("expected last_outcome unreported, got %q", interval.LastOutcome.ValueString())
+	}
+	if !interval.LastFailureAt.IsNull() || !interval.LastFailureReason.IsNull() {
+		t.Errorf("expected null failure fields on a task that never failed, got %+v", interval)
 	}
 }
 

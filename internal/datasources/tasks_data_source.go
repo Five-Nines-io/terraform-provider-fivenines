@@ -47,9 +47,13 @@ type taskEntryModel struct {
 	MonitoringStatus   types.String `tfsdk:"monitoring_status"`
 	PingKey            types.String `tfsdk:"ping_key"`
 	PingURL            types.String `tfsdk:"ping_url"`
+	FailURL            types.String `tfsdk:"fail_url"`
 	HostID             types.String `tfsdk:"host_id"`
 	ExpectedPingAt     types.String `tfsdk:"expected_ping_at"`
 	LastPingAt         types.String `tfsdk:"last_ping_at"`
+	LastOutcome        types.String `tfsdk:"last_outcome"`
+	LastFailureAt      types.String `tfsdk:"last_failure_at"`
+	LastFailureReason  types.String `tfsdk:"last_failure_reason"`
 	CreatedAt          types.String `tfsdk:"created_at"`
 	UpdatedAt          types.String `tfsdk:"updated_at"`
 }
@@ -66,7 +70,7 @@ func (d *tasksDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 	resp.Schema = schema.Schema{
 		Description: "Lists the cron and heartbeat tasks in the organization. All filters are " +
 			"optional and are combined; omitting them returns every task.\n\n" +
-			"Each entry carries `ping_key` and `ping_url`, which are secrets — see the " +
+			"Each entry carries `ping_key`, `ping_url` and `fail_url`, which are secrets: see the " +
 			"per-attribute notes below.",
 		Attributes: map[string]schema.Attribute{
 			"status": schema.StringAttribute{
@@ -176,10 +180,13 @@ func (d *tasksDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 							Computed: true,
 						},
 						"monitoring_status": schema.StringAttribute{
-							Description: "Derived health: `ok`, `late`, `waiting` (no ping has ever arrived, so " +
-								"the task is not late — it has never started) or `paused` (mirrors `status`). " +
-								"Distinct from `status`, which is the lifecycle state you set. Computed at read " +
-								"time, so it moves without the task row being written — see `updated_since`.",
+							Description: "Derived health: `ok`, `late`, `failed` (the last ping was a POST to " +
+								"`fail_url` and no success has arrived since), `waiting` (no ping has ever arrived, so " +
+								"the task is not late: it has never started) or `paused` (mirrors `status`). " +
+								"Precedence is paused > waiting > late > failed > ok, so a failed task that then " +
+								"stops pinging reads `late`. Distinct from `status`, which is the lifecycle state you " +
+								"set. Lateness is computed at read time, so it moves without the task row being " +
+								"written: see `updated_since`.",
 							Computed: true,
 						},
 						"ping_key": schema.StringAttribute{
@@ -195,6 +202,12 @@ func (d *tasksDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 							Computed:  true,
 							Sensitive: true,
 						},
+						"fail_url": schema.StringAttribute{
+							Description: "URL to POST to when a run FAILED: `ping_url` with `/fail` appended. " +
+								"Embeds `ping_key`, so it carries the same secret and the same state-file caveat.",
+							Computed:  true,
+							Sensitive: true,
+						},
 						"host_id": schema.StringAttribute{
 							Description: "Associated host ID (UUID), or null when the task is not tied to a host.",
 							Computed:    true,
@@ -206,6 +219,24 @@ func (d *tasksDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 						"last_ping_at": schema.StringAttribute{
 							Description: "Last ping received time.",
 							Computed:    true,
+						},
+						"last_outcome": schema.StringAttribute{
+							Description: "What the last ping reported: `unreported` until the first ping, `success` " +
+								"for a ping to `ping_url`, `failure` for a ping to `fail_url`. A failure sticks until " +
+								"the next success.",
+							Computed: true,
+						},
+						"last_failure_at": schema.StringAttribute{
+							Description: "When the last ping to `fail_url` arrived, kept after the next success. " +
+								"Null until the task has failed once.",
+							Computed: true,
+						},
+						"last_failure_reason": schema.StringAttribute{
+							Description: "The body of the last ping to `fail_url`, verbatim, capped at 4000 " +
+								"characters by the API. Null when that ping carried no body, or before the first " +
+								"failure. Kept after the next success. It is text written by whoever holds the " +
+								"ping key: treat it as untrusted.",
+							Computed: true,
 						},
 						"created_at": schema.StringAttribute{
 							Description: "Creation timestamp.",
@@ -376,9 +407,13 @@ func (d *tasksDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 			MonitoringStatus:   types.StringValue(t.MonitoringStatus),
 			PingKey:            types.StringValue(t.PingKey),
 			PingURL:            types.StringValue(t.PingURL),
+			FailURL:            types.StringValue(t.FailURL),
 			HostID:             optionalNonEmptyString(t.HostID),
 			ExpectedPingAt:     optionalString(t.ExpectedPingAt),
 			LastPingAt:         optionalString(t.LastPingAt),
+			LastOutcome:        types.StringValue(t.LastOutcome),
+			LastFailureAt:      optionalString(t.LastFailureAt),
+			LastFailureReason:  optionalString(t.LastFailureReason),
 			CreatedAt:          types.StringValue(t.CreatedAt),
 			UpdatedAt:          types.StringValue(t.UpdatedAt),
 		})

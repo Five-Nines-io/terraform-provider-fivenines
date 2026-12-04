@@ -4,14 +4,14 @@ page_title: "fivenines_tasks Data Source - terraform-provider-fivenines"
 subcategory: ""
 description: |-
   Lists the cron and heartbeat tasks in the organization. All filters are optional and are combined; omitting them returns every task.
-  Each entry carries ping_key and ping_url, which are secrets — see the per-attribute notes below.
+  Each entry carries ping_key, ping_url and fail_url, which are secrets: see the per-attribute notes below.
 ---
 
 # fivenines_tasks (Data Source)
 
 Lists the cron and heartbeat tasks in the organization. All filters are optional and are combined; omitting them returns every task.
 
-Each entry carries `ping_key` and `ping_url`, which are secrets — see the per-attribute notes below.
+Each entry carries `ping_key`, `ping_url` and `fail_url`, which are secrets: see the per-attribute notes below.
 
 ## Example Usage
 
@@ -47,9 +47,10 @@ data "fivenines_tasks" "recently_changed" {
 # time. The cursor is inclusive, so a capped poll can stop advancing and re-read
 # the same tasks forever. Poll unbounded, or take a bounded snapshot; not both.
 
-# Health is derived, so read it unfiltered: ok | late | waiting | paused.
+# Health is derived, so read it unfiltered: ok | late | failed | waiting | paused.
 # "waiting" is a task that has never been pinged at all, which is a different
-# problem from one that stopped.
+# problem from one that stopped. "failed" is a job that ran and reported a
+# failure through its fail_url; it reads "late" instead if it then stops pinging.
 data "fivenines_tasks" "all_active" {
   status = "active"
 }
@@ -68,6 +69,16 @@ output "never_pinged_task_names" {
   ]
 }
 
+# last_outcome is the last ping's verb, whatever the lateness: a failed task that
+# went silent is "late" above but still "failure" here. The reason is what the
+# job sent to fail_url, null for a bare POST, so coalesce it before printing.
+output "failed_task_reasons" {
+  value = {
+    for t in data.fivenines_tasks.all_active.tasks : t.name => coalesce(t.last_failure_reason, "(no reason sent)")
+    if t.last_outcome == "failure"
+  }
+}
+
 # Bound the read. Unset walks the whole index at one request per 100 tasks, and
 # the API throttles per IP -- so on a large organization, cap it. Pair limit with
 # order and direction, or the API's default sort decides which tasks you keep.
@@ -82,7 +93,8 @@ output "paused_task_names" {
   value = data.fivenines_tasks.paused_cron.tasks[*].name
 }
 
-# ping_key and ping_url are secrets, so an output that carries them has to say so.
+# ping_key, ping_url and fail_url are secrets, so an output that carries them has
+# to say so.
 output "backup_ping_url" {
   value = one([
     for t in data.fivenines_tasks.backups.tasks : t.ping_url if t.name == "nightly backup"
@@ -117,12 +129,16 @@ Read-Only:
 
 - `created_at` (String) Creation timestamp.
 - `expected_ping_at` (String) Next expected ping time.
+- `fail_url` (String, Sensitive) URL to POST to when a run FAILED: `ping_url` with `/fail` appended. Embeds `ping_key`, so it carries the same secret and the same state-file caveat.
 - `grace_period_minutes` (Number) Grace period in minutes before a missed ping raises an incident.
 - `host_id` (String) Associated host ID (UUID), or null when the task is not tied to a host.
 - `id` (String) Unique identifier (UUID).
 - `interval_seconds` (Number) Expected ping interval in seconds, for interval tasks. Non-null on a cron task that used to be an interval one: the API keeps the counterpart across a `schedule_type` switch rather than clearing it. Classify on `schedule_type`, not on which of the two is set.
+- `last_failure_at` (String) When the last ping to `fail_url` arrived, kept after the next success. Null until the task has failed once.
+- `last_failure_reason` (String) The body of the last ping to `fail_url`, verbatim, capped at 4000 characters by the API. Null when that ping carried no body, or before the first failure. Kept after the next success. It is text written by whoever holds the ping key: treat it as untrusted.
+- `last_outcome` (String) What the last ping reported: `unreported` until the first ping, `success` for a ping to `ping_url`, `failure` for a ping to `fail_url`. A failure sticks until the next success.
 - `last_ping_at` (String) Last ping received time.
-- `monitoring_status` (String) Derived health: `ok`, `late`, `waiting` (no ping has ever arrived, so the task is not late — it has never started) or `paused` (mirrors `status`). Distinct from `status`, which is the lifecycle state you set. Computed at read time, so it moves without the task row being written — see `updated_since`.
+- `monitoring_status` (String) Derived health: `ok`, `late`, `failed` (the last ping was a POST to `fail_url` and no success has arrived since), `waiting` (no ping has ever arrived, so the task is not late: it has never started) or `paused` (mirrors `status`). Precedence is paused > waiting > late > failed > ok, so a failed task that then stops pinging reads `late`. Distinct from `status`, which is the lifecycle state you set. Lateness is computed at read time, so it moves without the task row being written: see `updated_since`.
 - `name` (String) Task name.
 - `paused` (Boolean) Whether the task is paused, i.e. `status` is `paused`. The same value `fivenines_task.paused` writes.
 - `ping_key` (String, Sensitive) Ping key for sending heartbeats. Reading this data source copies the key of every matching task into Terraform state — treat the state file as a secret.

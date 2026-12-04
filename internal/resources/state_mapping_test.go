@@ -319,6 +319,59 @@ func TestMapTaskToState_Nulls(t *testing.T) {
 	}
 }
 
+// The failure report (#67). fail_url is never null server-side; the two
+// failure fields are null until the first /fail, and the reason is mapped
+// verbatim: it is the job's own text, so no trimming and no blank-to-null.
+func TestMapTaskToState_FailureFields(t *testing.T) {
+	state := &taskModel{TimeZone: types.StringValue("UTC")}
+	mapTaskToState(&client.Task{
+		ID: "task-uuid", Name: "backup", ScheduleType: "cron",
+		MonitoringStatus: "waiting",
+		PingURL:          "https://app.fivenines.io/ping/pk",
+		FailURL:          "https://app.fivenines.io/ping/pk/fail",
+		LastOutcome:      "unreported",
+	}, state)
+	if state.FailURL.ValueString() != "https://app.fivenines.io/ping/pk/fail" {
+		t.Errorf("unexpected fail_url: %v", state.FailURL)
+	}
+	if state.LastOutcome.ValueString() != "unreported" {
+		t.Errorf("expected last_outcome unreported, got %v", state.LastOutcome)
+	}
+	if !state.LastFailureAt.IsNull() || !state.LastFailureReason.IsNull() {
+		t.Errorf("expected null failure fields before the first failure, got at=%v reason=%v",
+			state.LastFailureAt, state.LastFailureReason)
+	}
+
+	reason := "  rsync: connection unexpectedly closed\n\tcode 12\n"
+	mapTaskToState(&client.Task{
+		ID: "task-uuid", Name: "backup", ScheduleType: "cron",
+		MonitoringStatus:  "failed",
+		FailURL:           "https://app.fivenines.io/ping/pk/fail",
+		LastOutcome:       "failure",
+		LastFailureAt:     ptr("2026-09-21T03:00:04Z"),
+		LastFailureReason: &reason,
+	}, state)
+	if state.MonitoringStatus.ValueString() != "failed" || state.LastOutcome.ValueString() != "failure" {
+		t.Errorf("expected a failed task, got monitoring_status=%v last_outcome=%v", state.MonitoringStatus, state.LastOutcome)
+	}
+	if state.LastFailureAt.ValueString() != "2026-09-21T03:00:04Z" {
+		t.Errorf("unexpected last_failure_at: %v", state.LastFailureAt)
+	}
+	if state.LastFailureReason.ValueString() != reason {
+		t.Errorf("expected the reason verbatim, got %q", state.LastFailureReason.ValueString())
+	}
+
+	// A bodyless /fail is the normal case: the reason goes back to null while
+	// last_outcome still says failure.
+	mapTaskToState(&client.Task{
+		ID: "task-uuid", Name: "backup", ScheduleType: "cron",
+		LastOutcome: "failure", LastFailureAt: ptr("2026-09-22T03:00:04Z"),
+	}, state)
+	if !state.LastFailureReason.IsNull() {
+		t.Errorf("expected a bodyless failure to clear the reason, got %q", state.LastFailureReason.ValueString())
+	}
+}
+
 func TestMapInstanceToState_NullNumbers(t *testing.T) {
 	// A host that has never synced reports null for everything the agent fills
 	// in, including the numbers — 0 CPUs would be a lie.

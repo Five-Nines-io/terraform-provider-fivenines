@@ -20,3 +20,21 @@ resource "fivenines_task" "seasonal_import" {
   interval_seconds = 3600
   paused           = true
 }
+
+# Report both outcomes from a cron wrapper. A POST to ping_url says the run
+# succeeded; a POST to fail_url says it ran and FAILED: the schedule still
+# advances, monitoring_status reads "failed" until the next success, and the
+# request body becomes last_failure_reason (the API keeps 4000 characters and
+# ignores a body over 64 KB, hence the tail). Both URLs embed the ping key, so
+# the output that carries them is sensitive.
+output "backup_wrapper" {
+  sensitive = true
+  value     = <<-EOT
+    #!/bin/sh
+    if /usr/local/bin/backup.sh > /tmp/backup.log 2>&1; then
+      curl -fsS -m 10 --retry 3 -X POST '${fivenines_task.backup_check.ping_url}'
+    else
+      tail -c 4000 /tmp/backup.log | curl -fsS -m 10 --retry 3 --data-binary @- '${fivenines_task.backup_check.fail_url}'
+    fi
+  EOT
+}

@@ -63,7 +63,10 @@ func (r *enrollmentTokenResource) Schema(_ context.Context, _ resource.SchemaReq
 			"**The organization's default token can be imported but never destroyed by Terraform.** Every " +
 			"organization has one (`default = true`): the dashboard's Add instance command enrolls through it. The " +
 			"API never deletes it, and revoking it would stop every new agent install in the organization until " +
-			"somebody asks the dashboard for a new one, so a plan that would destroy or replace it fails instead. " +
+			"somebody asks the dashboard for a new one, so a plan that would destroy it, or replace it for a new " +
+			"`name`, fails instead. A replacement Terraform forces on its own (`-replace`, a tainted resource, " +
+			"`replace_triggered_by`) is not visible to the provider at plan time: the apply stops at this token " +
+			"instead, before any request reaches the API. " +
 			"To stop managing an imported default token, use a `removed` block with `lifecycle { destroy = false }` " +
 			"(Terraform 1.7+) or `terraform state rm`.",
 		Attributes: map[string]schema.Attribute{
@@ -154,6 +157,10 @@ func (r *enrollmentTokenResource) Configure(_ context.Context, req resource.Conf
 // name. Failing in the plan rather than in Delete is the point. A `terraform
 // destroy` stopped here has destroyed nothing yet, while one stopped in Delete
 // has already torn down whatever came before the token.
+//
+// A replacement Terraform core forces by itself (-replace, taint,
+// replace_triggered_by) reaches ModifyPlan with the plan equal to state, so it
+// passes here and only Delete stops it, at apply time.
 //
 // It reads `default` from state, which a refresh fills in. A state that has
 // never been refreshed by a provider that knows the flag (written before it

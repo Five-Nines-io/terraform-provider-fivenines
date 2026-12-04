@@ -2700,10 +2700,10 @@ func (c *Client) RevokeEnrollmentToken(ctx context.Context, id int64) (*Enrollme
 }
 
 // DeleteEnrollmentToken permanently deletes a token. Unlike RevokeAPIToken, this
-// really is a delete — but only for a token that has never registered a host.
-// Once one has, the API refuses with 422 rather than orphan the hosts, and
-// IsTokenHasRegisteredHosts identifies that refusal so the caller can revoke
-// instead.
+// really is a delete, but only for a token that has never registered a host and
+// is not the organization's default token. The API refuses both with the same
+// 422 (IsTokenHasRegisteredHosts), so a caller that would revoke instead must
+// first rule out the default token, which must never be revoked by accident.
 func (c *Client) DeleteEnrollmentToken(ctx context.Context, id int64) error {
 	resp, err := c.doRequest(ctx, "DELETE", "/api/v1/enrollment_tokens/"+strconv.FormatInt(id, 10), nil, nil)
 	if err != nil {

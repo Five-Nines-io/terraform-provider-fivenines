@@ -95,6 +95,9 @@ jobs:
           TF_ACC: "1"
           FIVENINES_API_KEY: ${{ secrets.FIVENINES_API_KEY }}
           FIVENINES_BASE_URL: ${{ vars.FIVENINES_BASE_URL }}
+          # Optional: a real Mattermost incoming webhook URL. Unset, the
+          # Mattermost lifecycle test skips (CLAUDE.md, "Acceptance suite").
+          FIVENINES_ACC_MATTERMOST_URL: ${{ secrets.FIVENINES_ACC_MATTERMOST_URL }}
         run: go test ./internal/provider/ ./internal/client/ -v -timeout 120m 2>&1 | tee acceptance.log
 
       - name: Sweep leftovers (after)

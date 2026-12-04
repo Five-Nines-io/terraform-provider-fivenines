@@ -24,18 +24,46 @@ new signing secret and a new verification token.
 | `webhook` | yes | Requires `url`. Stays unverified until your endpoint echoes the verification token — see `verify_webhook`. |
 | `pagerduty` | yes | Requires `name` and `routing_key`. The key is proved with a live trigger/resolve round-trip at create, so PagerDuty receives a test alert. Needs a plan that includes PagerDuty alerts. |
 | `pushover` | yes | Requires `name`, `user_key` and `app_token`. Bring your own Pushover application; the dashboard's Quick Connect has no headless equivalent. |
-| `email` | no | Two-step: creating one mails a 6-digit code that must be exchanged within 15 minutes. There is no way to type a code into an apply. |
+| `mattermost` | yes | Requires `name` and `url`, the channel's incoming webhook URL. FiveNines posts a short message to the channel to prove the URL, and creates the channel, verified, only when Mattermost accepts it. Needs a plan that includes Mattermost alerts. |
+| `email` | no | Two-step: creating one mails a 6-digit code that must be sent back within 15 minutes, and the channel exists only after that. Only someone reading the mailbox has the code, so there is no way to complete it within an apply. |
 | `slack`, `discord`, `teams`, `telegram` | no | Interactive OAuth / app installs. |
 
 Connect the unsupported types from **Settings > Integrations** in the dashboard,
 then look them up with the [`fivenines_integrations`](../data-sources/integrations.md)
 data source. The provider rejects them at plan time with a message saying so.
 
+## Connecting a Mattermost channel
+
+In Mattermost, a system admin enables incoming webhooks in the System Console;
+then, under **Integrations > Incoming Webhooks**, add one, pick the channel, and
+copy its URL (`https://chat.example.com/hooks/<id>`, the id being 26 lower-case
+letters and digits). Pass it as `url`, with the channel's `name`: the URL does
+not say which channel it posts to.
+
+The apply posts a short "connected" message to the channel, and the channel is
+created, already verified, only when Mattermost accepts that post:
+
+- A URL that is not an incoming webhook's, a name that contains the hook id, or
+  a name over 80 characters is refused at plan time.
+- Mattermost refusing the post (a deleted hook, incoming webhooks disabled), a
+  private or internal host, or a URL already connected in the organization fails
+  the apply with the API's `422` and its reason, and creates nothing.
+- A Mattermost server that does not answer fails the apply with a `502`. That is
+  not a verdict on the URL: check the server is reachable from the internet, then
+  apply again.
+
+The webhook URL is the credential (whoever holds it can post to the channel), so
+`url` is sensitive, for every type: keep it in a sensitive variable rather than
+in the configuration itself, and mark any output that references it
+`sensitive = true` (Terraform refuses the plan otherwise). An unnamed webhook is
+named after its URL, and `name` is not sensitive, so give a webhook whose URL is
+a credential a `name`.
+
 ## Secrets are write-once
 
-The API never serializes an integration's metadata — webhook URLs and signing
-secrets, verification tokens, PagerDuty routing keys are absent from every read.
-So:
+The API never serializes an integration's metadata: webhook and Mattermost URLs,
+signing secrets, verification tokens, PagerDuty routing keys are absent from
+every read. So:
 
 - Terraform cannot detect drift on any of them. If someone rotates a routing key
   in the dashboard, the plan stays empty.

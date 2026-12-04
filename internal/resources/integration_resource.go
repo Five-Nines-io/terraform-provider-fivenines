@@ -3,8 +3,12 @@ package resources
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -53,8 +57,8 @@ type integrationModel struct {
 }
 
 // integrationRules records what each API-creatable type accepts. `name` is
-// listed separately because every type takes it — it is only *required* for the
-// two that have no other human-readable identifier to fall back on.
+// listed separately because every type takes it: it is only *required* for the
+// types that have no other human-readable identifier to fall back on.
 var integrationRules = map[string]struct {
 	requireName bool
 	required    []string
@@ -63,7 +67,24 @@ var integrationRules = map[string]struct {
 	"webhook":   {required: []string{"url"}, allowed: []string{"url", "secret", "verify_webhook"}},
 	"pagerduty": {requireName: true, required: []string{"routing_key"}, allowed: []string{"routing_key"}},
 	"pushover":  {requireName: true, required: []string{"user_key", "app_token"}, allowed: []string{"user_key", "app_token"}},
+	// The URL does not say which channel it posts to, so the name is required,
+	// and the server never falls back to the URL: it is the credential.
+	"mattermost": {requireName: true, required: []string{"url"}, allowed: []string{"url"}},
 }
+
+// mattermostHookPath is MattermostIntegration::HOOK_PATH on the server: an
+// incoming webhook's path, `[/subpath]/hooks/<id>`, where the id is 26
+// lower-case letters and digits. The server refuses any other URL (the
+// server's own address, a slash command, an outgoing webhook) before it posts.
+var mattermostHookPath = regexp.MustCompile(`^(?:/[^/?#]+)*/hooks/([a-z0-9]{26})$`)
+
+// mattermostNameMax is MattermostIntegration::NAME_MAX.
+const mattermostNameMax = 80
+
+// rubyStripCutset is what Ruby's String#strip removes, the server's
+// `.to_s.strip` on every name. It is narrower than Unicode whitespace, so
+// strings.TrimSpace would refuse names the server keeps as they are.
+const rubyStripCutset = " \t\n\v\f\r\x00"
 
 // dashboardOnlyTypes are interactive OAuth or app-install flows. They have no
 // headless equivalent, so the API answers 422 rather than half-creating a row.
@@ -84,7 +105,7 @@ func (r *integrationResource) Metadata(_ context.Context, req resource.MetadataR
 
 func (r *integrationResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages a FiveNines integration (notification channel). Create and delete only: the API has no update endpoint, so every argument forces replacement. Only the webhook, pagerduty and pushover types can be created over the API.",
+		Description: "Manages a FiveNines integration (notification channel). Create and delete only: the API has no update endpoint, so every argument forces replacement. Only the webhook, pagerduty, pushover and mattermost types can be created over the API.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{
 				Description: "Unique identifier.",
@@ -94,14 +115,14 @@ func (r *integrationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				},
 			},
 			"type": schema.StringAttribute{
-				Description: "Channel to connect: webhook, pagerduty or pushover. The email, slack, discord, teams and telegram types cannot be created over the API — connect them in the dashboard and reference them with the fivenines_integrations data source.",
+				Description: "Channel to connect: webhook, pagerduty, pushover or mattermost. The email, slack, discord, teams and telegram types cannot be created over the API: email is verified with a code mailed to the address, and the others are interactive OAuth or app installs. Connect them in the dashboard and reference them with the fivenines_integrations data source.",
 				Required:    true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
 			},
 			"name": schema.StringAttribute{
-				Description: "Display name. Required for pagerduty and pushover; optional for webhook, which falls back to the URL (cut to 40 characters, ending in \"...\" when longer).",
+				Description: fmt.Sprintf("Display name. Required for pagerduty, pushover and mattermost (for mattermost, the channel's name: the URL does not say which channel it posts to, and the name may not contain the URL's hook id; at most %d characters); optional for webhook, which falls back to the URL (cut to 40 characters, ending in \"...\" when longer). An unnamed webhook's name is therefore its URL, which Terraform prints in plain text in apply output: name webhooks whose URL is a credential. Must not be blank or start or end with whitespace: the API strips it.", mattermostNameMax),
 				Optional:    true,
 				Computed:    true,
 				PlanModifiers: []planmodifier.String{
@@ -110,8 +131,9 @@ func (r *integrationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				},
 			},
 			"url": schema.StringAttribute{
-				Description: "webhook only. HTTP(S) endpoint to deliver to. Must be publicly reachable — private and internal addresses are rejected — and HTTPS is required in production. Write-only: never returned by the API.",
+				Description: "webhook and mattermost. For webhook, the HTTP(S) endpoint to deliver to. For mattermost, the channel's incoming webhook URL, `https://<server>[/subpath]/hooks/<id>` (Mattermost: Integrations > Incoming Webhooks); FiveNines posts a short message to the channel to prove it, and only a URL Mattermost accepts creates the channel. Must be publicly reachable (private and internal addresses are rejected) and HTTPS is required in production. Sensitive, since whoever holds a webhook URL can post to it: an output that references it needs `sensitive = true`. Write-only: never returned by the API.",
 				Optional:    true,
+				Sensitive:   true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
@@ -251,6 +273,7 @@ func (r *integrationResource) ValidateConfig(ctx context.Context, req resource.V
 			fmt.Sprintf("%q integrations require %q to be set.", integrationType, "name"),
 		)
 	}
+	validateName(config.Name, resp)
 
 	scoped := typeScopedAttrs(&config)
 	for _, name := range rules.required {
@@ -278,6 +301,96 @@ func (r *integrationResource) ValidateConfig(ctx context.Context, req resource.V
 				"Remove it from the configuration.", integrationType, name, typesAccepting(name)),
 		)
 	}
+
+	if integrationType == "mattermost" {
+		validateMattermost(&config, resp)
+	}
+}
+
+// validateName refuses a name the API would store differently from the
+// configuration. Every type's create strips the name, and a webhook's falls
+// back to its URL when the result is empty, so a blank or padded name would
+// fail the apply with "Provider produced inconsistent result after apply" (and
+// a blank one is a 422 for the types that require it).
+func validateName(name types.String, resp *resource.ValidateConfigResponse) {
+	if name.IsNull() || name.IsUnknown() {
+		return
+	}
+	value := name.ValueString()
+	// Neither message quotes the name: one built from a sensitive variable (a
+	// Mattermost or webhook URL, which is a posting credential) would print it,
+	// since Terraform does not redact the text of a provider's diagnostics.
+	switch {
+	// Rails' blank? (behind `presence` and the presence validations) is wider
+	// than strip: a name of only Unicode spaces (NBSP, U+2028) is blank to the
+	// server, and a webhook's falls back to its URL.
+	case strings.TrimFunc(value, unicode.IsSpace) == "":
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name",
+			"The name is blank. Set a name, or remove the argument where the type allows it.")
+	case strings.Trim(value, rubyStripCutset) != value:
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name",
+			"The name starts or ends with whitespace (a space, tab, newline, carriage return, vertical tab, form feed or NUL), which the API strips, so the stored name would never match the configuration. Remove it, for example with trimspace().")
+	}
+}
+
+// validateMattermost runs, at plan time, the checks the server makes before it
+// posts the connect message (MattermostIntegration's validations). The server
+// refuses all of them with a 422 and creates nothing, so this only moves the
+// refusal from the middle of an apply to the plan.
+func validateMattermost(config *integrationModel, resp *resource.ValidateConfigResponse) {
+	if !config.Name.IsNull() && !config.Name.IsUnknown() {
+		if n := utf8.RuneCountInString(config.Name.ValueString()); n > mattermostNameMax {
+			resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name",
+				fmt.Sprintf("A Mattermost channel's name is at most %d characters; this one has %d.", mattermostNameMax, n))
+		}
+	}
+
+	if config.URL.IsNull() || config.URL.IsUnknown() {
+		return
+	}
+	hookID, ok := mattermostHookID(config.URL.ValueString())
+	if !ok {
+		// The URL itself is never echoed: it is the credential.
+		resp.Diagnostics.AddAttributeError(path.Root("url"), "Not a Mattermost incoming webhook URL",
+			"A Mattermost url is an incoming webhook's: https://chat.example.com/hooks/<id>, where the id is 26 lower-case letters and digits, "+
+				"optionally under the server's subpath, with no query, fragment or credentials. "+
+				"Create one in Mattermost under Integrations > Incoming Webhooks and copy its URL.")
+		return
+	}
+	if !config.Name.IsNull() && !config.Name.IsUnknown() && strings.Contains(config.Name.ValueString(), hookID) {
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name",
+			"The name contains the webhook URL's hook id. The URL is the credential and the name is shown wherever the channel is, so the API refuses it. Name the channel instead.")
+	}
+}
+
+// mattermostHookID returns the hook id of an incoming webhook URL, after the
+// normalisation the server applies first (surrounding whitespace and a trailing
+// slash dropped, scheme and host compared case-insensitively), and whether the
+// URL is one at all.
+func mattermostHookID(raw string) (string, bool) {
+	text := strings.TrimSuffix(strings.Trim(raw, rubyStripCutset), "/")
+	// Ruby's RFC 3986 parser refuses what Go's url.Parse tolerates: spaces,
+	// non-ASCII, a backslash and the other characters RFC 3986 excludes. A '#'
+	// anywhere is a fragment, even an empty one Go reports as "".
+	for _, r := range text {
+		if r <= ' ' || r > '~' || strings.ContainsRune(`"<>\^`+"`"+`{|}#`, r) {
+			return "", false
+		}
+	}
+	u, err := url.Parse(text)
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", false
+	}
+	m := mattermostHookPath.FindStringSubmatch(u.EscapedPath())
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
 }
 
 func (r *integrationResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -421,16 +534,28 @@ func unsupportedTypeDetail(integrationType string) string {
 		)
 	}
 	if integrationType == "email" {
-		return "Email integrations are created in two steps: the API mails a 6-digit code that has to be exchanged within 15 minutes, which an apply cannot do.\n\n" +
+		return "Email integrations are created in two steps: the API mails a 6-digit code to the address, and the channel exists only once that code is sent back, within 15 minutes. " +
+			"Only someone reading that mailbox has the code, so a single apply cannot create one.\n\n" +
 			"Add the address from Settings > Integrations in the dashboard, or drive POST /api/v1/integrations and POST /api/v1/integrations/{verification_id}/verify yourself, then reference the result with the fivenines_integrations data source."
 	}
-	return fmt.Sprintf("%q is not a known integration type. Terraform can create \"webhook\", \"pagerduty\" and \"pushover\" integrations.", integrationType)
+	return fmt.Sprintf("%q is not a known integration type. Terraform can create \"webhook\", \"pagerduty\", \"pushover\" and \"mattermost\" integrations.", integrationType)
 }
 
 func createErrorDetail(integrationType string, err error) string {
 	apiErr, ok := err.(*client.APIError)
 	if !ok {
 		return err.Error()
+	}
+	if integrationType == "mattermost" {
+		switch apiErr.StatusCode {
+		case 422:
+			return fmt.Sprintf("%s\n\nNo channel was created. FiveNines checks the URL and the name, then posts a short message to the channel, and creates the channel only when Mattermost accepts it. "+
+				"Check that the incoming webhook still exists and that incoming webhooks are enabled in the System Console. "+
+				"A URL that is already connected belongs to an existing channel: reference it with the fivenines_integrations data source (type = \"MattermostIntegration\") or delete it first.", apiErr.Error())
+		case 502:
+			return fmt.Sprintf("%s\n\nNo channel was created. FiveNines got no usable answer from the Mattermost server (a timeout, a refused connection, or an HTTP 5xx or 429). "+
+				"This is not a verdict on the URL: check that the server is up and reachable from the internet, then apply again.", apiErr.Error())
+		}
 	}
 	switch apiErr.StatusCode {
 	case 403:

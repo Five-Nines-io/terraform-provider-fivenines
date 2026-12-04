@@ -3,12 +3,15 @@ package provider_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-testing/config"
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 )
 
 func testAccCheckIntegrationDestroyed() resource.TestCheckFunc {
@@ -152,6 +155,14 @@ func TestAccIntegration_rejectsMissingAndForeignAttributes(t *testing.T) {
 			config:  `type = "webhook"` + "\n  url = \"https://example.com/h\"\n  routing_key = \"k\"",
 			wantErr: regexp.MustCompile(`do not use "routing_key"`),
 		},
+		"mattermost without name": {
+			config:  `type = "mattermost"` + "\n  url = \"https://chat.example.com/hooks/abcdefghij0123456789klmnop\"",
+			wantErr: regexpMissingRequired,
+		},
+		"mattermost without url": {
+			config:  `type = "mattermost"`,
+			wantErr: regexpMissingRequired,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			resource.Test(t, resource.TestCase{
@@ -168,6 +179,88 @@ resource "fivenines_integration" "test" {
 			})
 		})
 	}
+}
+
+// testAccMattermostURLEnv names the incoming webhook URL of a real Mattermost
+// channel the server can post to. Creating a Mattermost channel posts a
+// "connected" message to it, and only a 2xx creates the channel, so there is no
+// way to drive this lifecycle without one; unset, the test skips.
+const testAccMattermostURLEnv = "FIVENINES_ACC_MATTERMOST_URL"
+
+func testAccIntegrationMattermostConfig(name string) string {
+	return fmt.Sprintf(providerConfig+`
+variable "mattermost_url" {
+  type      = string
+  sensitive = true
+}
+
+resource "fivenines_integration" "test" {
+  type = "mattermost"
+  name = %[1]q
+  url  = var.mattermost_url
+}
+`, name)
+}
+
+// Each step that creates the channel posts a message to it: one for the create,
+// one for the rename's replacement. The rename has to destroy the old channel
+// before creating the new one, since the server refuses a URL that is still
+// connected in the organisation. A crashed run leaves the channel connected
+// until the sweeper removes it, an hour later; a run inside that hour fails its
+// create with "already connected".
+func TestAccIntegration_mattermostLifecycle(t *testing.T) {
+	hookURL := os.Getenv(testAccMattermostURLEnv)
+	if hookURL == "" {
+		t.Skipf("%s is not set: a Mattermost channel can only be created against a real incoming webhook", testAccMattermostURLEnv)
+	}
+	name := acctest.RandomWithPrefix("tf-acc-mattermost")
+	vars := config.Variables{"mattermost_url": config.StringVariable(hookURL)}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckIntegrationDestroyed(),
+		Steps: []resource.TestStep{
+			{
+				Config:          testAccIntegrationMattermostConfig(name),
+				ConfigVariables: vars,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("fivenines_integration.test", "type", "mattermost"),
+					resource.TestCheckResourceAttr("fivenines_integration.test", "name", name),
+					// Not TestCheckResourceAttr: its failure message prints both
+					// values, and the go test -v log is uploaded as an artifact,
+					// where GitHub does not mask secrets.
+					resource.TestCheckResourceAttrWith("fivenines_integration.test", "url", func(got string) error {
+						if got != hookURL {
+							return fmt.Errorf("url in state differs from the configured webhook URL (values withheld)")
+						}
+						return nil
+					}),
+					// The connect message was the proof: verified from the start.
+					resource.TestCheckResourceAttr("fivenines_integration.test", "verified", "true"),
+					resource.TestCheckNoResourceAttr("fivenines_integration.test", "webhook_signing_secret"),
+					resource.TestCheckResourceAttrSet("fivenines_integration.test", "id"),
+				),
+			},
+			{
+				Config:          testAccIntegrationMattermostConfig(name),
+				ConfigVariables: vars,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				Config:          testAccIntegrationMattermostConfig(name + "-renamed"),
+				ConfigVariables: vars,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("fivenines_integration.test", plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				Check: resource.TestCheckResourceAttr("fivenines_integration.test", "name", name+"-renamed"),
+			},
+		},
+	})
 }
 
 // railsTruncate is ActiveSupport's String#truncate with its default "..."

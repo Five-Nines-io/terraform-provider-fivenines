@@ -84,6 +84,15 @@ work is tracked in GitHub issues #5-#26.
   is added to `kinds` in `internal/sweep/sweep.go`.
   `internal/provider/acceptance_naming_test.go` fails offline when either is
   missed.
+- `TestAccIntegration_mattermostLifecycle` needs a real Mattermost channel:
+  creating one posts a "connected" message through its incoming webhook, and
+  only a 2xx creates it. It skips unless `FIVENINES_ACC_MATTERMOST_URL` holds
+  such a URL (`https://<server>/hooks/<26-char id>`, on a public host); the
+  workflow passes the optional repository secret of that name, which is unset
+  today. The URL is a credential (whoever holds it posts to the channel), so set
+  it with `gh secret set FIVENINES_ACC_MATTERMOST_URL -R
+  Five-Nines-io/terraform-provider-fivenines`, never as a variable. Each run
+  posts two messages to that channel (the create and the rename's replacement).
 - A lane runs the suite on its own branch before READY: push the branch, then
   `gh workflow run acceptance.yml -R Five-Nines-io/terraform-provider-fivenines
   --ref <branch>` and `gh run watch`. Branch runs report no issue (their author

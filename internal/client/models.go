@@ -1870,6 +1870,44 @@ type Organization struct {
 	PendingInvitationsCount int64   `json:"pending_invitations_count"`
 	CreatedAt               string  `json:"created_at"`
 	UpdatedAt               string  `json:"updated_at"`
+
+	// RestrictionReason says why the organization is locked, null when it is
+	// not: suspended, trial_expired, canceled or payment_uncollectible. One
+	// reason even when several apply, most specific first.
+	RestrictionReason *string `json:"restriction_reason"`
+
+	// The monitor and status page accounting. A nil limit is "no limit
+	// enforced" (the app fails open), never zero, and the matching remaining
+	// count is nil with it. These move on their own as monitors come and go,
+	// which is why only the data source exposes them.
+	MonitorsUsed         int64                 `json:"monitors_used"`
+	MonitorsLimit        *int64                `json:"monitors_limit"`
+	MonitorsRemaining    *int64                `json:"monitors_remaining"`
+	MonitorsByType       *OrganizationMonitors `json:"monitors_by_type"`
+	StatusPagesUsed      int64                 `json:"status_pages_used"`
+	StatusPagesLimit     *int64                `json:"status_pages_limit"`
+	StatusPagesRemaining *int64                `json:"status_pages_remaining"`
+
+	// UptimeMinIntervalSeconds is the floor on an uptime monitor's check
+	// interval, not a quota. Null on legacy plans, which set none.
+	UptimeMinIntervalSeconds *int64 `json:"uptime_min_interval_seconds"`
+	DataRetentionMonths      int64  `json:"data_retention_months"`
+
+	// Features is every plan-gated feature and whether the calling user's
+	// organization has it, keyed by the flag the app gates on.
+	Features map[string]bool `json:"features"`
+}
+
+// OrganizationMonitors is `monitors_used` broken out by what produced it; the
+// six counts sum to it. A pointer per kind, so a kind a server does not report
+// reads as null rather than as a zero that would understate the total.
+type OrganizationMonitors struct {
+	Servers           *int64 `json:"servers"`
+	Tasks             *int64 `json:"tasks"`
+	Uptime            *int64 `json:"uptime"`
+	NetworkDevices    *int64 `json:"network_devices"`
+	MQTTTopicMonitors *int64 `json:"mqtt_topic_monitors"`
+	OdooDatabases     *int64 `json:"odoo_databases"`
 }
 
 // UpdateOrganizationInput renames the organization. Name is Required on the

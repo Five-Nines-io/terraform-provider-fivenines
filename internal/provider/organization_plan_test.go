@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -22,6 +23,15 @@ func orgJSON() map[string]interface{} {
 		"plan": "pro", "trialing": false, "seats_used": 4, "seats_total": 10,
 		"seats_remaining": 6, "members_count": 3, "pending_invitations_count": 1,
 		"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
+		"restriction_reason": nil,
+		"monitors_used":      48, "monitors_limit": 50, "monitors_remaining": 2,
+		"monitors_by_type": map[string]int{
+			"servers": 20, "tasks": 5, "uptime": 10, "network_devices": 3,
+			"mqtt_topic_monitors": 8, "odoo_databases": 2,
+		},
+		"status_pages_used": 1, "status_pages_limit": 5, "status_pages_remaining": 4,
+		"uptime_min_interval_seconds": 60, "data_retention_months": 24,
+		"features": map[string]bool{"email_alerts": true, "security_details": true, "saml_sso": false},
 	}
 }
 
@@ -362,6 +372,21 @@ data "fivenines_organization_saml" "this" {}`,
 			Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckResourceAttr("data.fivenines_organization.this", "plan", "pro"),
 				resource.TestCheckResourceAttr("data.fivenines_organization.this", "seats_remaining", "6"),
+				resource.TestCheckNoResourceAttr("data.fivenines_organization.this", "restriction_reason"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "monitors_used", "48"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "monitors_limit", "50"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "monitors_remaining", "2"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "monitors_by_type.servers", "20"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "monitors_by_type.mqtt_topic_monitors", "8"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "monitors_by_type.odoo_databases", "2"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "status_pages_used", "1"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "status_pages_limit", "5"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "status_pages_remaining", "4"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "uptime_min_interval_seconds", "60"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "data_retention_months", "24"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "features.%", "3"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "features.security_details", "true"),
+				resource.TestCheckResourceAttr("data.fivenines_organization.this", "features.saml_sso", "false"),
 				resource.TestCheckResourceAttr("data.fivenines_organization_members.all", "members.#", "1"),
 				resource.TestCheckResourceAttr("data.fivenines_organization_members.all", "members.0.role", "admin"),
 				resource.TestCheckResourceAttr("data.fivenines_organization_security.this", "members_pending_two_factor", "3"),
@@ -370,6 +395,51 @@ data "fivenines_organization_saml" "this" {}`,
 				resource.TestCheckResourceAttr("data.fivenines_organization_saml.this", "domains.#", "2"),
 			),
 		}},
+	})
+}
+
+// A plan that enforces no monitor or status page limit reports null limits and
+// null remainders, which mean "no limit", never zero; and a locked
+// organization says why. The counters move on their own as monitors come and
+// go, which is fine on a data source: it re-reads on every plan and plans no
+// change of its own.
+func TestOrganizationDataSourcePlan_UnlimitedAndLocked(t *testing.T) {
+	var monitorsUsed atomic.Int64
+	monitorsUsed.Store(7)
+	planTest(t, func(w http.ResponseWriter, r *http.Request) {
+		org := orgJSON()
+		org["restriction_reason"] = "trial_expired"
+		org["monitors_used"] = monitorsUsed.Load()
+		org["monitors_limit"], org["monitors_remaining"] = nil, nil
+		org["status_pages_limit"], org["status_pages_remaining"] = nil, nil
+		org["uptime_min_interval_seconds"] = nil
+		json.NewEncoder(w).Encode(map[string]interface{}{"organization": org})
+	})
+
+	const ds = "data.fivenines_organization.this"
+	cfg := providerConfig + `
+data "fivenines_organization" "this" {}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(ds, "restriction_reason", "trial_expired"),
+					resource.TestCheckResourceAttr(ds, "monitors_used", "7"),
+					resource.TestCheckNoResourceAttr(ds, "monitors_limit"),
+					resource.TestCheckNoResourceAttr(ds, "monitors_remaining"),
+					resource.TestCheckNoResourceAttr(ds, "status_pages_limit"),
+					resource.TestCheckNoResourceAttr(ds, "status_pages_remaining"),
+					resource.TestCheckNoResourceAttr(ds, "uptime_min_interval_seconds"),
+				),
+			},
+			{
+				PreConfig: func() { monitorsUsed.Store(9) },
+				Config:    cfg,
+				PlanOnly:  true,
+			},
+		},
 	})
 }
 

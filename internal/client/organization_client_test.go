@@ -70,6 +70,48 @@ func TestClient_GetOrganization_NullFields(t *testing.T) {
 	}
 }
 
+// The accounting the read carries beside the identity: what is used, what the
+// plan allows, and which plan-gated features it grants.
+func TestClient_GetOrganization_Accounting(t *testing.T) {
+	_, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"organization": {
+			"id": 42, "slug": "acme-corp", "restriction_reason": "payment_uncollectible",
+			"monitors_used": 48, "monitors_limit": 50, "monitors_remaining": 2,
+			"monitors_by_type": {"servers": 20, "tasks": 5, "uptime": 10, "network_devices": 3,
+			                     "mqtt_topic_monitors": 8, "odoo_databases": 2},
+			"status_pages_used": 1, "status_pages_limit": null, "status_pages_remaining": null,
+			"uptime_min_interval_seconds": 60, "data_retention_months": 24,
+			"features": {"email_alerts": true, "saml_sso": false}
+		}}`))
+	})
+
+	org, _, err := c.GetOrganization(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if org.RestrictionReason == nil || *org.RestrictionReason != "payment_uncollectible" {
+		t.Errorf("unexpected restriction_reason %v", org.RestrictionReason)
+	}
+	if org.MonitorsUsed != 48 || derefOr(org.MonitorsLimit, -1) != 50 || derefOr(org.MonitorsRemaining, -1) != 2 {
+		t.Errorf("unexpected monitor accounting: used %d, limit %v, remaining %v",
+			org.MonitorsUsed, org.MonitorsLimit, org.MonitorsRemaining)
+	}
+	m := org.MonitorsByType
+	if m == nil || derefOr(m.Servers, -1) != 20 || derefOr(m.MQTTTopicMonitors, -1) != 8 || derefOr(m.OdooDatabases, -1) != 2 {
+		t.Errorf("unexpected monitors_by_type %+v", m)
+	}
+	// A null limit is "none enforced", never zero.
+	if org.StatusPagesLimit != nil || org.StatusPagesRemaining != nil {
+		t.Errorf("expected null status page limit and remainder, got %v / %v", org.StatusPagesLimit, org.StatusPagesRemaining)
+	}
+	if derefOr(org.UptimeMinIntervalSeconds, -1) != 60 || org.DataRetentionMonths != 24 {
+		t.Errorf("unexpected uptime floor %v or retention %d", org.UptimeMinIntervalSeconds, org.DataRetentionMonths)
+	}
+	if len(org.Features) != 2 || !org.Features["email_alerts"] || org.Features["saml_sso"] {
+		t.Errorf("unexpected features %v", org.Features)
+	}
+}
+
 func TestClient_UpdateOrganization(t *testing.T) {
 	var gotIfMatch string
 	var gotBody map[string]map[string]interface{}

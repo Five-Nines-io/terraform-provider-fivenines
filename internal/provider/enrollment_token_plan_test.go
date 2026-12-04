@@ -607,6 +607,14 @@ func TestEnrollmentTokenPlan_DefaultTokenIsNeverDestroyed(t *testing.T) {
 				}
 				inner(w, r)
 			})
+			// Not CheckDestroy: the last step forgets the token, so the state
+			// is empty and terraform-plugin-testing skips the post-test destroy
+			// and CheckDestroy with it. Cleanup always runs.
+			t.Cleanup(func() {
+				if n := writes.Load(); n != 0 {
+					t.Errorf("the default token received %d DELETE or revoke request(s); it must receive none", n)
+				}
+			})
 
 			adopted := providerConfig + `
 import {
@@ -629,10 +637,12 @@ resource "fivenines_enrollment_token" "default" {
 						),
 					},
 					{Config: adopted, PlanOnly: true},
-					// Dropping the block plans a destroy, refused at plan time.
+					// Dropping the block plans a destroy, refused at plan time:
+					// PlanOnly, so Delete's own refusal cannot stand in for it.
 					{
 						Config:      providerConfig,
-						ExpectError: regexp.MustCompile(`(?s)default enrollment token cannot be destroyed.*removed.*terraform\s+state\s+rm`),
+						PlanOnly:    true,
+						ExpectError: regexp.MustCompile(`(?s)default enrollment token cannot be destroyed.*would\s+destroy.*removed.*terraform\s+state\s+rm`),
 					},
 					// A rename would replace it: a destroy too.
 					{
@@ -640,7 +650,16 @@ resource "fivenines_enrollment_token" "default" {
 resource "fivenines_enrollment_token" "default" {
   name = "Renamed"
 }`,
+						PlanOnly:    true,
 						ExpectError: regexp.MustCompile(`(?s)default enrollment token cannot be destroyed.*would\s+replace`),
+					},
+					// A replacement Terraform forces by itself (taint, -replace)
+					// plans with the plan equal to state, so ModifyPlan cannot
+					// see it; Delete stops the apply before any request.
+					{
+						Config:      adopted,
+						Taint:       []string{"fivenines_enrollment_token.default"},
+						ExpectError: regexp.MustCompile(`(?s)default enrollment token cannot be destroyed.*would\s+destroy`),
 					},
 					// The way out: forget it without destroying it.
 					{
@@ -652,12 +671,6 @@ removed {
   }
 }`,
 					},
-				},
-				CheckDestroy: func(*terraform.State) error {
-					if n := writes.Load(); n != 0 {
-						return fmt.Errorf("the default token received %d DELETE or revoke request(s); it must receive none", n)
-					}
-					return nil
 				},
 			})
 		})

@@ -204,8 +204,16 @@ func TestEnrollmentTokenSchema_EveryConfigurableAttributeReplaces(t *testing.T) 
 
 // enrollmentTokenDelete drives Delete against a fake that refuses the DELETE
 // with the API's bare 422 and lists the token with the given default flag. It
-// returns the diagnostics and whether a revoke reached the fake.
+// returns the diagnostics and how many DELETE and revoke requests reached the
+// fake.
 func enrollmentTokenDelete(t *testing.T, stateDefault tftypes.Value, apiDefault bool) (diag.Diagnostics, int32, int32) {
+	t.Helper()
+	return enrollmentTokenDeleteWith(t, stateDefault, apiDefault, false)
+}
+
+// enrollmentTokenDeleteWith is enrollmentTokenDelete with a read-back that
+// answers 500 when listFails is set.
+func enrollmentTokenDeleteWith(t *testing.T, stateDefault tftypes.Value, apiDefault, listFails bool) (diag.Diagnostics, int32, int32) {
 	t.Helper()
 	ctx := context.Background()
 	var deletes, revokes atomic.Int32
@@ -220,6 +228,9 @@ func enrollmentTokenDelete(t *testing.T, stateDefault tftypes.Value, apiDefault 
 			revokes.Add(1)
 			fmt.Fprintf(w, `{"enrollment_token": {"id": 7, "name": "Default", "active": false, "default": %t,
 				"hosts_registered_count": 3, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z"}}`, apiDefault)
+		case listFails:
+			w.WriteHeader(http.StatusInternalServerError)
+			w.Write([]byte(`{"error": "boom"}`))
 		default:
 			fmt.Fprintf(w, `{"enrollment_tokens": [{"id": 7, "name": "Default", "active": true, "default": %t,
 				"hosts_registered_count": 3, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"}],
@@ -288,5 +299,19 @@ func TestEnrollmentTokenDelete_UsedTokenIsStillRevoked(t *testing.T) {
 	}
 	if len(diags.Warnings()) != 1 {
 		t.Errorf("expected the revoked-instead warning, got %v", diags)
+	}
+}
+
+// Value: protects=no revoke when the default-token read-back fails after a 422; fails_when=a GET error falls through to revoke or is swallowed; why_new=the other cases' fake always answers the read-back; seam=none; no_claim=wording of the error
+//
+// The 422 alone cannot tell the default token from a used one, so when the
+// read-back fails too Delete stops with an error instead of guessing.
+func TestEnrollmentTokenDelete_ReadBackFailureDoesNotRevoke(t *testing.T) {
+	diags, deletes, revokes := enrollmentTokenDeleteWith(t, tftypes.NewValue(tftypes.Bool, nil), false, true)
+	if !diags.HasError() || !strings.Contains(diags.Errors()[0].Detail(), "not revoked") {
+		t.Fatalf("expected the read-back failure error, got %v", diags)
+	}
+	if deletes != 1 || revokes != 0 {
+		t.Errorf("expected one refused DELETE and no revoke, got %d DELETE and %d revoke", deletes, revokes)
 	}
 }

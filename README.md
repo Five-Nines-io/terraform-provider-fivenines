@@ -490,16 +490,19 @@ What ends up there:
 
 The API's host group is a **service**: the same container, under a name that
 also holds uptime monitors, tasks and network devices, and a host can be in
-several. The API retired its host group endpoints, so v0.29.0 removes
+several. The API is retiring its host group endpoints, so v0.29.0 removes
 `fivenines_host_group` and `fivenines_host_groups`. Use `fivenines_service` and
 `fivenines_services`. Upgrading with a host group still in the configuration or
 the state fails the plan ("does not support resource type
 \"fivenines_host_group\"", or "no schema available for
 fivenines_host_group.<name>"): nothing is destroyed. Move each host group with
-one of the two ways below. Do not stay on v0.28.x instead: once the API's host
-group endpoints are gone, a v0.28.x refresh reads every host group as deleted
-outside Terraform and drops it from the state, which leaves the `moved` block
-nothing to move. If that happened, import the service by its UUID.
+one of the two ways below. Do not stay on v0.27.x or v0.28.x instead: once the
+API's host group endpoints are gone, a refresh with either reads every host
+group as deleted outside Terraform and drops it from the state, which leaves the
+`moved` block nothing to move. If that happened, replace each
+`fivenines_host_group` block with a `fivenines_service` block and import the
+service by its UUID, as the older-Terraform paragraph below shows (the host
+group is already out of the state, so skip its `terraform state rm`).
 
 On Terraform 1.8 and later, a `moved` block adopts the existing service with no
 destroy and no create, straight from a v0.27.x or v0.28.x state:

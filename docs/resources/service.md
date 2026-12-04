@@ -43,8 +43,8 @@ Services are listed by name everywhere in FiveNines. The API's deprecated
 ## Migrating from `fivenines_host_group`
 
 A host group is a service: the same container, with the same name, that the
-dashboard, status pages and incidents already point at. The API retired its
-host group endpoints, and v0.29.0 of this provider removed
+dashboard, status pages and incidents already point at. The API is retiring its
+host group endpoints, so v0.29.0 of this provider removed
 `fivenines_host_group`. A plan with a host group still in the configuration or
 the state fails and destroys nothing. Move each one to `fivenines_service`
 without destroying it, straight from a v0.27.x or v0.28.x state.

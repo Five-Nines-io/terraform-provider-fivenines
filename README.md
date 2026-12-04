@@ -683,9 +683,12 @@ Because an omitted `confirmation_count` keeps the stored value, narrowing
 `probe_region_ids` below it would leave the monitor needing more failing
 regions than it checks from. The plan now refuses that, naming both attributes
 and the fix (lower `confirmation_count`, or keep more regions), where the apply
-used to fail with the API's `422`. A region list known only at apply (another
-resource's output) is checked when the apply plans the monitor again, and the
-update is refused there, before its request. A plan that replaces
+used to fail with the API's `422`. A `confirmation_count` set above the regions a
+non-empty `probe_region_ids` lists is refused at plan time the same way, on a
+new monitor too, where the API lowered it and the apply failed with an
+inconsistent result. A region list known only at apply (another resource's
+output) is checked when the apply plans the monitor again, and the update is
+refused there, before its request. A plan that replaces
 the monitor (`-replace`, `replace_triggered_by`) is checked against the stored
 count too, so set `confirmation_count` in a replacement that also narrows a
 region list known at plan time.

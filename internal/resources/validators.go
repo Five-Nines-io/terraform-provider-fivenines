@@ -379,8 +379,9 @@ const repeatedIDDetail = "The API holds each id once, so the list would read bac
 // list nested in an object attribute (a visualization's `targets.hosts`)
 // Terraform points the diagnostic at the whole resource block, so the
 // attribute would be named nowhere. One diagnostic per repeated value, at the
-// index of its first repeat. Unknown and null elements are skipped: an unknown
-// one is checked once known, a null one is another validator's.
+// index of its first repeat, in one pass (a list from a generated value can be
+// long). Unknown and null elements are skipped: an unknown one is checked once
+// known, and a null one is no id (neither attribute refuses one today).
 type noRepeatedIDsValidator struct{}
 
 func (v noRepeatedIDsValidator) Description(_ context.Context) string {
@@ -395,27 +396,28 @@ func (v noRepeatedIDsValidator) ValidateList(_ context.Context, req validator.Li
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
-	elements := req.ConfigValue.Elements()
-	reported := make([]bool, len(elements))
-	for i, elem := range elements {
-		if reported[i] || elem.IsNull() || elem.IsUnknown() {
+	// Keyed by the element's String(): quoted for a string, decimal for an
+	// int64, so two keys are equal exactly when the values are.
+	repeated := map[string]bool{} // seen once: false; reported: true
+	for i, elem := range req.ConfigValue.Elements() {
+		if elem.IsNull() || elem.IsUnknown() {
 			continue
 		}
-		first := true
-		for j := i + 1; j < len(elements); j++ {
-			if reported[j] || !elements[j].Equal(elem) {
-				continue
-			}
-			reported[j] = true
-			if first {
-				first = false
-				resp.Diagnostics.AddAttributeError(
-					req.Path.AtListIndex(j),
-					"Duplicate List Value",
-					fmt.Sprintf("%s names %s more than once. %s", req.Path, elem, repeatedIDDetail),
-				)
-			}
+		key := elem.String()
+		reported, seen := repeated[key]
+		if !seen {
+			repeated[key] = false
+			continue
 		}
+		if reported {
+			continue
+		}
+		repeated[key] = true
+		resp.Diagnostics.AddAttributeError(
+			req.Path.AtListIndex(i),
+			"Duplicate List Value",
+			fmt.Sprintf("%s names %s more than once. %s", req.Path, elem, repeatedIDDetail),
+		)
 	}
 }
 

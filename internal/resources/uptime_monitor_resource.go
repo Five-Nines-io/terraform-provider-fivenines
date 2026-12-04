@@ -735,7 +735,8 @@ const probeRegionIDsEmptyDetail = "probe_region_ids = [] does not mean \"no regi
 	"region ever checks. On a new monitor, leave probe_region_ids out to check from every active " +
 	"region. On an existing monitor, name its regions (for example " +
 	"data.fivenines_probe_regions.all.regions[*].id for all of them): leaving the attribute out keeps " +
-	"the regions it has."
+	"the regions it has. A module that passes a variable through can send null for no choice, such as " +
+	"length(var.regions) > 0 ? var.regions : null."
 
 // checkQuorumWithinRegions refuses a confirmation_count above the number of
 // probe regions, when both are known at plan time. The API refuses it with a

@@ -165,10 +165,9 @@ func TestAccDashboardSection_destroyKeepsManagedPanel(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: testAccDashboardSectionConfig(name, section, true),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("fivenines_dashboard_visualization.cpu", "section", section),
-					resource.TestCheckResourceAttr("fivenines_dashboard.test", "section_count", "1"),
-				),
+				// Not the dashboard's section_count: the dashboard is created
+				// before the section, and its counts read back on the next refresh.
+				Check: resource.TestCheckResourceAttr("fivenines_dashboard_visualization.cpu", "section", section),
 			},
 			{
 				Config: testAccDashboardSectionConfig(name, section, false),

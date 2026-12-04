@@ -239,10 +239,9 @@ func settingPort(description string) schema.Int64Attribute {
 // (lib/wizard/agent.rb) both drop a blank or null value for every key of
 // Host::BLANK_MEANS_KEEP_SECRET_PARAM_KEYS, and no collector toggle's reset
 // touches a credential. The exception is MongoDB's "Enable MongoDB on the
-// other members" copy (the mongodb_password note). One gap: vLLM and SGLang
-// strip their value after the scrub, and Ruby's strip also removes NUL, so a
-// value of only NULs and spaces stores an empty one, and notBlankValidator
-// (unicode.IsSpace) does not refuse NUL. `notes` adds what is true of one
+// other members" copy (the mongodb_password note), and a vLLM or SGLang value
+// of only NULs and spaces (inferenceAuthStripNote), which notBlankValidator
+// (unicode.IsSpace) does not refuse yet. `notes` adds what is true of one
 // credential only.
 func instanceSecret(description string, notes ...string) schema.StringAttribute {
 	return schema.StringAttribute{
@@ -266,6 +265,15 @@ func instanceSecret(description string, notes ...string) schema.StringAttribute 
 		},
 	}
 }
+
+// inferenceAuthStripNote is the vLLM and SGLang exception to "replaced but not
+// cleared": the server strips these two values (Host `normalizes ... strip`)
+// after the blank scrub has let them through, and Ruby's strip also removes
+// NUL, which `blank?` does not count as blank.
+const inferenceAuthStripNote = " The one exception: the server strips this value after its blank check, and " +
+	"that strip also removes NUL characters, so a value made only of NULs and spaces is stored as " +
+	"none, clearing the credential. This provider does not refuse such a value yet, and the apply " +
+	"then fails with an inconsistent result, so do not use it to clear one."
 
 func secretPresence(description string) schema.BoolAttribute {
 	return schema.BoolAttribute{Description: description, Computed: true}
@@ -523,12 +531,12 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"vllm_enabled":             settingBool("Whether vLLM monitoring is enabled."),
 			"vllm_metrics_url":         settingStringTrimmed("Full metrics URL, not a base — vLLM moves the path with `--root-path`."),
 			"vllm_auth_header_name":    settingStringTrimmed("Name of the auth header sent to vLLM."),
-			"vllm_auth_header_value":   instanceSecret("Value of the auth header sent to vLLM."),
+			"vllm_auth_header_value":   instanceSecret("Value of the auth header sent to vLLM.", inferenceAuthStripNote),
 			"vllm_verify_ssl":          settingBool("Whether to verify vLLM's TLS certificate."),
 			"sglang_enabled":           settingBool("Whether SGLang monitoring is enabled."),
 			"sglang_metrics_url":       settingStringTrimmed("Full metrics URL of the SGLang server."),
 			"sglang_auth_header_name":  settingStringTrimmed("Name of the auth header sent to SGLang."),
-			"sglang_auth_header_value": instanceSecret("Value of the auth header sent to SGLang."),
+			"sglang_auth_header_value": instanceSecret("Value of the auth header sent to SGLang.", inferenceAuthStripNote),
 			"sglang_verify_ssl":        settingBool("Whether to verify SGLang's TLS certificate."),
 
 			// VPN / host-level collectors

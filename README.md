@@ -789,8 +789,10 @@ credentials: `redis_password`, `postgresql_password`, `mysql_password`,
 with a `<name>_set` boolean reporting whether the server holds one. Unlike the MQTT
 credentials, sending null does not clear one: the API reads an empty or null value as
 "keep the stored one", as the dashboard does, so a stored collector credential can be
-replaced but not cleared (the one exception is the dashboard's "Enable MongoDB on the
-other members", described under `mongodb_password`). Turning a collector off stops
+replaced but not cleared (the exceptions are the dashboard's "Enable MongoDB on the
+other members", described under `mongodb_password`, and a `vllm_auth_header_value` or
+`sglang_auth_header_value` made only of NUL characters and spaces, described under
+each). Turning a collector off stops
 sending its credential to the agent, but the server keeps it stored. Collector
 settings you do not put in the configuration keep their server-side values, so
 adopting an instance does not flatten choices made in the dashboard.

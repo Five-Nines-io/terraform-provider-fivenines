@@ -613,6 +613,17 @@ The API strips it, so the apply used to fail with "Provider produced
 inconsistent result after apply" (or, for a blank name on `pagerduty` or
 `pushover`, with the API's `422`).
 
+### Upgrading: workflow node type `name` and `description` are deprecated
+
+The API no longer returns a node type's name or description, so `name` and
+`description` on each entry of `fivenines_workflow_node_types.node_types` now
+read as an empty string. Identify a node type by `type`, read the fields its
+`data` takes from `schema_json` (a JSON Schema string: use `jsondecode()`), and
+whether this organization may use it from `available`. The
+[data source page](docs/data-sources/workflow_node_types.md) has the details.
+Both attributes are removed in the next major version, so drop any reference to
+them before then.
+
 ### Upgrading: uptime monitor rules are checked at plan time
 
 `fivenines_uptime_monitor` used to accept configurations the API then rejected

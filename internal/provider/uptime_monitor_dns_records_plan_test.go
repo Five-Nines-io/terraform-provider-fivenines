@@ -253,8 +253,9 @@ func TestUptimeMonitorPlan_DNSRecordsPinned(t *testing.T) {
 
 // A protocol change does not touch the records server-side, and a
 // configuration that leaves them out sends nothing, so a move out of dns
-// plans the seeded records from state and keeps them. An https monitor still
-// refuses the attribute at plan time, with a message that says so.
+// plans the seeded records from state and keeps them. On the https monitor,
+// dns_expected_records = [] clears them (a list is refused there, see
+// TestUptimeMonitorPlan_HTTPSRejectsDNSRecords).
 func TestUptimeMonitorPlan_DNSRecordsAcrossAProtocolChange(t *testing.T) {
 	fake := newDNSSeedFake(t)
 	https := providerConfig + `

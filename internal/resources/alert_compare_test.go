@@ -286,3 +286,53 @@ func TestAlertKept_LargeReorderedList(t *testing.T) {
 		t.Fatalf("missing at %q", at)
 	}
 }
+
+// Order is meaning for levels, routes and gates: two read backs holding them
+// in another order are two alerts, though each contains the other. Elsewhere
+// (the destinations the read sorts by id) order says nothing.
+func TestAlertReadsAlike_OrderedLists(t *testing.T) {
+	cases := []struct {
+		name, a, b string
+		alike      bool
+	}{
+		{"levels swapped",
+			`{"levels": [{"start": {"kind": "with_alert"}, "routes": [{"alert": [{"type": "slack", "data": {"c": 1}}]}]},
+			             {"start": {"kind": "after", "delay": {"data": {"duration_seconds": 900}}}, "routes": [{"alert": [{"type": "pagerduty", "data": {"i": 3}}]}]}]}`,
+			`{"levels": [{"start": {"kind": "after", "delay": {"data": {"duration_seconds": 900}}}, "routes": [{"alert": [{"type": "pagerduty", "data": {"i": 3}}]}]},
+			             {"start": {"kind": "with_alert"}, "routes": [{"alert": [{"type": "slack", "data": {"c": 1}}]}]}]}`,
+			false},
+		{"later levels swapped, their numbers renumbered",
+			`{"levels": [{"start": {"kind": "after", "gate": {"data": {"level": 2}}, "delay": {"data": {"duration_seconds": 300}}}, "routes": [{"alert": [{"type": "slack", "data": {"c": 1}}]}]},
+			             {"start": {"kind": "after", "gate": {"data": {"level": 3}}, "delay": {"data": {"duration_seconds": 900}}}, "routes": [{"alert": [{"type": "pagerduty", "data": {"i": 3}}]}]}]}`,
+			`{"levels": [{"start": {"kind": "after", "gate": {"data": {"level": 2}}, "delay": {"data": {"duration_seconds": 900}}}, "routes": [{"alert": [{"type": "pagerduty", "data": {"i": 3}}]}]},
+			             {"start": {"kind": "after", "gate": {"data": {"level": 3}}, "delay": {"data": {"duration_seconds": 300}}}, "routes": [{"alert": [{"type": "slack", "data": {"c": 1}}]}]}]}`,
+			false},
+		{"time routes swapped (inside and outside the schedule)",
+			`{"levels": [{"routing": {"kind": "time", "gates": [{"tz": "UTC"}]}, "routes": [{"alert": [{"type": "slack", "data": {"c": 1}}]}, {"alert": [{"type": "pagerduty", "data": {"i": 3}}]}]}]}`,
+			`{"levels": [{"routing": {"kind": "time", "gates": [{"tz": "UTC"}]}, "routes": [{"alert": [{"type": "pagerduty", "data": {"i": 3}}]}, {"alert": [{"type": "slack", "data": {"c": 1}}]}]}]}`,
+			false},
+		{"severity gates swapped",
+			`{"levels": [{"routing": {"kind": "severity", "gates": [{"min": "critical"}, {"min": "warning"}]}, "routes": [{"alert": []}, {"alert": []}]}]}`,
+			`{"levels": [{"routing": {"kind": "severity", "gates": [{"min": "warning"}, {"min": "critical"}]}, "routes": [{"alert": []}, {"alert": []}]}]}`,
+			false},
+		{"destinations in another order",
+			`{"levels": [{"routes": [{"alert": [{"id": "a", "type": "slack", "data": {"c": 1}}, {"id": "b", "type": "pagerduty", "data": {"i": 3}}]}]}]}`,
+			`{"levels": [{"routes": [{"alert": [{"id": "c", "type": "pagerduty", "data": {"i": 3}}, {"id": "d", "type": "slack", "data": {"c": 1}}]}]}]}`,
+			true},
+		{"the same alert, new ids",
+			`{"levels": [{"id": "l1", "routes": [{"alert": [{"id": "a", "type": "slack", "data": {"c": 1}}]}, {"alert": []}]}]}`,
+			`{"levels": [{"id": "l9", "routes": [{"alert": [{"id": "z", "type": "slack", "data": {"c": 1}}]}, {"alert": []}]}]}`,
+			true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := mustAlert(t, tc.a), mustAlert(t, tc.b)
+			if got := alertReadsAlike(a, b); got != tc.alike {
+				t.Errorf("alertReadsAlike = %v, want %v", got, tc.alike)
+			}
+			if got := alertReadsAlike(b, a); got != tc.alike {
+				t.Errorf("alertReadsAlike (reversed) = %v, want %v", got, tc.alike)
+			}
+		})
+	}
+}

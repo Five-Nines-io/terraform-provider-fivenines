@@ -51,15 +51,22 @@ your `alert_json` while every value in it is still in the read back:
 When a value you wrote is no longer read back (the alert was edited in the
 dashboard), or when the read back changed since the last refresh (a destination
 added there), the state takes the server's read back and the plan shows the
-difference as drift. The next apply writes your alert again. The server
-derives the read back on every read, so a FiveNines release that changes how an
-alert reads back (a new default filled in, for example) shows the same way:
-one apply publishes each alert again, and the plans after it are empty.
+difference as drift. The next apply writes your alert again. Levels, routes
+and severity gates are compared in order too: two levels or two routes swapped
+in the dashboard are drift, while destinations may read back in any order.
+
+The server derives the read back on every read, so a FiveNines release that
+changes how an alert reads back (a new default filled in, for example) shows
+the same way: one apply publishes each alert again, and the plans after it are
+empty. A release that stops reading back a value you wrote fails that apply
+with `Not kept as sent: <path>` instead: remove the value from `alert_json`.
 
 An apply sends the ETag of the last refresh as `If-Match`: if the alert was
 published since (in the dashboard, or by another client), nothing is written
 and the apply fails with "Alert published since the last refresh". Refresh and
-apply again: the plan then shows what changed.
+apply again: the plan then shows what changed. A publish that lands while the
+apply runs (after its write, or during an apply that writes no alert) is not
+taken as the alert Terraform wrote: the next plan shows it as drift.
 
 The `fivenines_workflow` resource manages the same alerts in the graph format
 (nodes and edges). Do not manage one alert with both.
@@ -161,3 +168,6 @@ After an import the state holds the server's read back, ids included, until
 Terraform writes the alert once: a configuration that leaves the ids out plans
 one in-place update of `alert_json`, which publishes it as a new version, and
 nothing after. A configuration written as `alert_read_json` reads plans nothing.
+
+`active` defaults to `false`: to import an alert that is running, set
+`active = true`, or the apply pauses it.

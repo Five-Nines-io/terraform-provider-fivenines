@@ -1,9 +1,12 @@
 package provider_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -214,5 +217,46 @@ func TestAlertPlan_ActiveThenPaused(t *testing.T) {
 	})
 	if puts, _, _ := fake.counts(); puts != 1 {
 		t.Errorf("%d alert writes, want 1: turning active off publishes nothing", puts)
+	}
+}
+
+// Value: protects=a publish made by someone else during an apply (here while it activates the alert, an apply that writes no alert) is never recorded as the baseline, so the next plan shows it; fails_when=Create or Update record whatever version is published when the apply ends; why_new=the 412 tests cover a publish before the write, not one after it or with no write; seam=fake publishOnActivate; no_claim=a publish between the PUT and the reconcile of an apply that writes (same code path, same expected-version rule)
+func TestAlertPlan_PublishDuringTheApplyIsDrift(t *testing.T) {
+	fake := newAlertFake()
+	planTest(t, fake.serve)
+	cfg := alertPlanConfig("tf-acc-alert", planAlert, "")
+	active := alertPlanConfig("tf-acc-alert", planAlert, "  active = true\n")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: cfg},
+			{
+				// Turning the alert on writes no alert; someone adds a
+				// destination in the dashboard meanwhile.
+				PreConfig: func() {
+					fake.mu.Lock()
+					defer fake.mu.Unlock()
+					fake.publishOnActivate = func(read map[string]any) {
+						level := asMap(asList(read["levels"])[1])
+						route := asMap(asList(level["routes"])[0])
+						route["alert"] = append(asList(route["alert"]), map[string]any{
+							"id": "dash", "type": "webhook_notification", "data": map[string]any{"integration_id": json.Number("9")},
+						})
+					}
+				},
+				Config:             active,
+				ExpectNonEmptyPlan: true,
+			},
+			{
+				Config: active,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("fivenines_alert.test", plancheck.ResourceActionUpdate),
+				}},
+			},
+		},
+	})
+	if strings.Contains(fmt.Sprint(fake.readBack()), "dash") {
+		t.Error("the destination added during the apply was never shown nor removed")
 	}
 }

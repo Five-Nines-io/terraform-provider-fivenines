@@ -48,8 +48,9 @@ import (
 // as changed, which would plan an update on every run.
 //
 // alertKept alone cannot see an addition (a destination added in the
-// dashboard keeps every configured value), so Read also compares the read back
-// with the one recorded at the last refresh (alertReadsAlike).
+// dashboard keeps every configured value) nor two levels or routes swapped, so
+// Read also compares the read back with the one recorded at the last refresh
+// (alertReadsAlike: alike both ways, and the ordered lists in the same order).
 
 // alertIgnoredKeys are the keys the server's comparison never reads: ids are
 // given when missing, gate id lists sit beside them, host_group_ids is derived
@@ -128,7 +129,51 @@ func alertKept(sent, read any) (path string, kept bool) {
 func alertReadsAlike(a, b any) bool {
 	_, ab := alertKept(a, b)
 	_, ba := alertKept(b, a)
-	return ab && ba
+	return ab && ba && alertOrderAlike(a, b)
+}
+
+// alertOrderedKeys name the lists whose order means something on the server,
+// so that two read backs holding them in another order are two alerts: the
+// escalation `levels` run in sequence, and under a level's routing `routes[i]`
+// belongs to `gates[i]` (severity) or to inside / outside the schedule (time).
+// Containment alone matches list elements in any order, which is right for
+// what the read sorts (destinations by id) but would hide two levels or two
+// routes swapped in the dashboard.
+var alertOrderedKeys = map[string]bool{"levels": true, "routes": true, "gates": true}
+
+// alertOrderAlike reports whether every ordered list both read backs hold has
+// alike elements (alertReadsAlike) at the same places, at any depth below
+// objects. It compares two read backs, both in the server's order, never a
+// configuration with a read back.
+func alertOrderAlike(a, b any) bool {
+	am, aok := a.(map[string]any)
+	bm, bok := b.(map[string]any)
+	if !aok || !bok {
+		return true
+	}
+	for key, av := range am {
+		bv, ok := bm[key]
+		if !ok {
+			continue
+		}
+		al, alist := av.([]any)
+		bl, blist := bv.([]any)
+		if alertOrderedKeys[key] && alist && blist {
+			if len(al) != len(bl) {
+				return false
+			}
+			for i := range al {
+				if !alertReadsAlike(al[i], bl[i]) {
+					return false
+				}
+			}
+			continue
+		}
+		if !alertOrderAlike(av, bv) {
+			return false
+		}
+	}
+	return true
 }
 
 // pruneAlert returns v with what says nothing taken out, or nil when nothing

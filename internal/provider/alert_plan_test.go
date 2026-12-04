@@ -39,6 +39,9 @@ type alertFake struct {
 	// raceOnWrite simulates a publish made by someone else between the
 	// refresh and the write: the next PUT finds the ETag moved.
 	raceOnWrite bool
+	// publishOnActivate, when set, is a publish made by someone else while
+	// the apply activates the alert (between its refresh and its end).
+	publishOnActivate func(read map[string]any)
 
 	puts, patches, deletes int
 	ifMatches              []string
@@ -227,6 +230,12 @@ func (f *alertFake) serve(w http.ResponseWriter, r *http.Request) {
 		f.stamp++
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
 	case r.Method == http.MethodPost && path == "/42/activate":
+		if change := f.publishOnActivate; change != nil {
+			f.publishOnActivate = nil
+			read := deepCopyJSON(f.versions[f.published]).(map[string]any)
+			change(read)
+			f.publish(read)
+		}
 		f.status = "active"
 		f.stamp++
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": f.workflow()})
@@ -434,6 +443,12 @@ func TestAlertPlan_DashboardEditShowsAsDrift(t *testing.T) {
 			route["alert"] = append(asList(route["alert"]), map[string]any{
 				"id": "dash", "type": "webhook_notification", "data": map[string]any{"integration_id": json.Number("9")},
 			})
+		},
+		// Each level still holds what it held, so the configured alert is
+		// kept: only the order of the two read backs tells.
+		"the levels swapped": func(read map[string]any) {
+			levels := asList(read["levels"])
+			levels[0], levels[1] = levels[1], levels[0]
 		},
 		"only_if_unacknowledged unset": func(read map[string]any) {
 			for _, d := range asList(asMap(read["recovery"])["destinations"]) {

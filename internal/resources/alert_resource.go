@@ -150,7 +150,7 @@ func (r *alertResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 	tflog.Debug(ctx, "Created the alert's workflow, publishing the alert", map[string]interface{}{"id": workflow.ID})
 
-	_, _, _, err = r.client.WriteWorkflowAlert(ctx, workflow.ID, "", client.WriteAlertInput{
+	_, written, _, err := r.client.WriteWorkflowAlert(ctx, workflow.ID, "", client.WriteAlertInput{
 		Alert:           alert,
 		IntervalSeconds: int64Ptr(plan.IntervalSeconds),
 		ManagedBy:       client.TerraformManaged(),
@@ -182,7 +182,7 @@ func (r *alertResource) Create(ctx context.Context, req resource.CreateRequest, 
 	resp.Diagnostics.Append(d...)
 
 	mapAlertToState(reconciled, &plan)
-	readBack, d := r.readPublishedAlert(ctx, reconciled)
+	readBack, d := r.readWrittenAlert(ctx, reconciled, writtenVersionID(written), &plan)
 	if d.HasError() {
 		keepCreatedAlert(ctx, reconciled, &plan, resp, d)
 		return
@@ -361,6 +361,9 @@ func (r *alertResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	intervalChanged := !plan.IntervalSeconds.IsUnknown() && !plan.IntervalSeconds.IsNull() &&
 		!plan.IntervalSeconds.Equal(state.IntervalSeconds)
 
+	// The version this apply leaves published: the one it writes, or else the
+	// one the state holds. Never whatever is published when the apply ends.
+	expected := optionalInt64Value(state.PublishedVersionID)
 	if alertChanged || intervalChanged {
 		alert, d := alertBody(plan.AlertJSON)
 		resp.Diagnostics.Append(d...)
@@ -368,14 +371,16 @@ func (r *alertResource) Update(ctx context.Context, req resource.UpdateRequest, 
 			return
 		}
 		tflog.Debug(ctx, "Publishing the alert", map[string]interface{}{"id": id})
-		if _, _, _, err := r.client.WriteWorkflowAlert(ctx, id, etag, client.WriteAlertInput{
+		_, written, _, err := r.client.WriteWorkflowAlert(ctx, id, etag, client.WriteAlertInput{
 			Alert:           alert,
 			IntervalSeconds: int64Ptr(plan.IntervalSeconds),
 			ManagedBy:       client.TerraformManaged(),
-		}); err != nil {
+		})
+		if err != nil {
 			resp.Diagnostics.Append(alertWriteDiagnostics(err, id)...)
 			return
 		}
+		expected = writtenVersionID(written)
 	}
 
 	workflow, etag, d := reconcileWorkflowActive(ctx, r.client, id, plan.Active.ValueBool(), alertActivationDetail)
@@ -385,7 +390,7 @@ func (r *alertResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	}
 
 	mapAlertToState(workflow, &plan)
-	readBack, d := r.readPublishedAlert(ctx, workflow)
+	readBack, d := r.readWrittenAlert(ctx, workflow, expected, &plan)
 	resp.Diagnostics.Append(d...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -425,30 +430,71 @@ func (r *alertResource) ImportState(ctx context.Context, req resource.ImportStat
 // getPublishedVersion reads the workflow's published version and refuses one
 // the alert page cannot read: that workflow is fivenines_workflow's.
 func (r *alertResource) getPublishedVersion(ctx context.Context, w *client.Workflow) (*client.WorkflowVersion, diag.Diagnostics) {
+	return r.getVersion(ctx, w.ID, *w.PublishedVersionID)
+}
+
+// getVersion reads one version of the alert, refused as getPublishedVersion
+// says.
+func (r *alertResource) getVersion(ctx context.Context, id, versionID int64) (*client.WorkflowVersion, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	version, err := r.client.GetWorkflowVersion(ctx, w.ID, *w.PublishedVersionID)
+	version, err := r.client.GetWorkflowVersion(ctx, id, versionID)
 	if err != nil {
-		diags.AddError("Error reading alert", fmt.Sprintf("reading version %d: %s", *w.PublishedVersionID, err))
+		diags.AddError("Error reading alert", fmt.Sprintf("reading version %d: %s", versionID, err))
 		return nil, diags
 	}
 	if !version.HasAlert() {
-		diags.Append(alertRefusalDiagnostic(w.ID, version))
+		diags.Append(alertRefusalDiagnostic(id, version))
 		return nil, diags
 	}
 	return version, diags
 }
 
-// readPublishedAlert is the published version's alert, canonically encoded,
-// for alert_read_json after a write. Read from the version endpoint rather
-// than taken from the write's answer, so the next refresh compares like with
-// like.
-func (r *alertResource) readPublishedAlert(ctx context.Context, w *client.Workflow) (jsontypes.Normalized, diag.Diagnostics) {
+// writtenVersionID is the id of the version an alert write published, or nil
+// when its answer names none (readWrittenAlert then falls back to the
+// workflow's published version).
+func writtenVersionID(v *client.WorkflowVersion) *int64 {
+	if v == nil || v.ID == 0 {
+		return nil
+	}
+	id := v.ID
+	return &id
+}
+
+func optionalInt64Value(v types.Int64) *int64 {
+	if v.IsNull() || v.IsUnknown() {
+		return nil
+	}
+	id := v.ValueInt64()
+	return &id
+}
+
+// readWrittenAlert is the alert of the version this apply leaves published
+// (`expected`: the one it wrote, or the one the state held), canonically
+// encoded, for alert_read_json; the model's published_version_id names it.
+// Read from the version endpoint rather than taken from the write's answer, so
+// the next refresh compares like with like.
+//
+// It is never simply what is published when the apply ends: someone may have
+// published between the write and the read (or since the refresh, when the
+// apply writes no alert), and recording that version as the baseline would
+// hide their change from every later refresh. Recording the expected one, the
+// next refresh compares the newer version with it and shows the difference as
+// drift.
+func (r *alertResource) readWrittenAlert(ctx context.Context, w *client.Workflow, expected *int64, m *alertModel) (jsontypes.Normalized, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	if w.PublishedVersionID == nil {
+	if expected == nil {
+		expected = w.PublishedVersionID
+	}
+	if expected == nil {
 		diags.AddError("Error reading alert", fmt.Sprintf("Alert %d reads no published version after its publish.", w.ID))
 		return jsontypes.NewNormalizedNull(), diags
 	}
-	version, d := r.getPublishedVersion(ctx, w)
+	if w.PublishedVersionID == nil || *w.PublishedVersionID != *expected {
+		tflog.Info(ctx, "Another version was published during the apply; the next refresh shows it as drift",
+			map[string]interface{}{"id": w.ID, "expected": *expected, "published": optionalInt64(w.PublishedVersionID).String()})
+	}
+	m.PublishedVersionID = types.Int64Value(*expected)
+	version, d := r.getVersion(ctx, w.ID, *expected)
 	diags.Append(d...)
 	if diags.HasError() {
 		return jsontypes.NewNormalizedNull(), diags

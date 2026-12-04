@@ -525,3 +525,28 @@ resource "fivenines_uptime_monitor" "test" {
 		},
 	})
 }
+
+// #97 against the live provider: a null probe region id is refused at plan
+// time, with the attribute named. Plan-only, so nothing is created; the plan
+// tests cover an element known only at apply against the fake.
+func TestAccUptimeMonitor_refusesNullRegion(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-monitor")
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{{
+			Config: fmt.Sprintf(providerConfig+`
+resource "fivenines_uptime_monitor" "test" {
+  name               = %[1]q
+  protocol           = "https"
+  url                = "https://example.com/health"
+  probe_region_ids   = [1, null]
+  confirmation_count = 1
+}
+`, name),
+			PlanOnly:    true,
+			ExpectError: nullRefused("probe_region_ids[1]", "probe_region_ids", probeRegionEntry),
+		}},
+	})
+}

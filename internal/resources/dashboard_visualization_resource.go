@@ -202,14 +202,20 @@ func (r *dashboardVisualizationResource) Schema(_ context.Context, _ resource.Sc
 				Optional: true,
 				Computed: true,
 				Attributes: map[string]schema.Attribute{
-					"hosts":           targetListAttribute("Instance (host) UUIDs."),
-					"uptime_monitors": targetListAttribute("Uptime monitor UUIDs."),
-					"tasks":           targetListAttribute("Task UUIDs."),
-					"network_devices": targetListAttribute("Network device UUIDs."),
-					"ceph_clusters":   targetListAttribute("Ceph cluster UUIDs."),
-					"proxmox_clusters": targetListAttribute("Proxmox cluster ids, the `id` of an entry in the " +
-						"`fivenines_proxmox_clusters` data source (not its `cluster_key`), for a " +
-						"`proxmox_cluster_*` metric."),
+					"hosts": targetListAttribute("Instance (host) UUIDs.",
+						"an instance id, such as fivenines_instance.<name>.id"),
+					"uptime_monitors": targetListAttribute("Uptime monitor UUIDs.",
+						"an uptime monitor id, such as fivenines_uptime_monitor.<name>.id"),
+					"tasks": targetListAttribute("Task UUIDs.",
+						"a task id, such as fivenines_task.<name>.id"),
+					"network_devices": targetListAttribute("Network device UUIDs.",
+						"a network device id, such as fivenines_network_device.<name>.id"),
+					"ceph_clusters": targetListAttribute("Ceph cluster UUIDs.",
+						"a Ceph cluster id, from the fivenines_ceph_clusters data source"),
+					"proxmox_clusters": targetListAttribute("Proxmox cluster ids, the `id` of an entry in the "+
+						"`fivenines_proxmox_clusters` data source (not its `cluster_key`), for a "+
+						"`proxmox_cluster_*` metric.",
+						"a Proxmox cluster id, from the fivenines_proxmox_clusters data source"),
 				},
 			},
 			"host_scope": schema.StringAttribute{
@@ -263,7 +269,10 @@ func (r *dashboardVisualizationResource) Schema(_ context.Context, _ resource.Sc
 							"exactly one.",
 						Optional:    true,
 						ElementType: types.StringType,
-						Validators:  []validator.List{listvalidator.SizeAtMost(50)},
+						Validators: []validator.List{
+							listvalidator.SizeAtMost(50),
+							NoNullEntries("a dimension name"),
+						},
 					},
 					"limit": schema.Int64Attribute{
 						Description: "Series cap for `top_n` and `pie` panels. Defaults to 10.",
@@ -328,17 +337,19 @@ func (r *dashboardVisualizationResource) Schema(_ context.Context, _ resource.Sc
 	}
 }
 
-// targetListAttribute is one list of `targets`. Each id at most once: the API
-// keeps a target once (`Api::V1::PanelInput` resolves `ids.uniq`), so a repeated
-// id would read back as a shorter list and fail the apply as an inconsistent
-// result. The plan refuses it instead.
-func targetListAttribute(description string) schema.ListAttribute {
+// targetListAttribute is one list of `targets`; entry names what each element
+// is, for the null-element refusal. Each id at most once: the API keeps a
+// target once (`Api::V1::PanelInput` resolves `ids.uniq`), so a repeated id
+// would read back as a shorter list and fail the apply as an inconsistent
+// result. A null element would be dropped on the way out (objectStringSlice),
+// with the same result. The plan refuses both instead.
+func targetListAttribute(description, entry string) schema.ListAttribute {
 	return schema.ListAttribute{
 		Description: description + " Each id at most once.",
 		Optional:    true,
 		Computed:    true,
 		ElementType: types.StringType,
-		Validators:  []validator.List{listvalidator.SizeAtMost(2000), NoRepeatedIDs()},
+		Validators:  []validator.List{listvalidator.SizeAtMost(2000), NoNullEntries(entry), NoRepeatedIDs()},
 	}
 }
 

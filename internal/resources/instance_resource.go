@@ -341,7 +341,7 @@ func (r *instanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				ElementType: types.StringType,
 				Optional:    true,
 				Computed:    true,
-				Validators:  []validator.Set{uuidSetElements()},
+				Validators:  []validator.Set{NoNullEntries("a service id, such as fivenines_service.<name>.id"), uuidSetElements()},
 				PlanModifiers: []planmodifier.Set{
 					setplanmodifier.UseStateForUnknown(),
 				},

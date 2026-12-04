@@ -421,7 +421,7 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 				Validators: []validator.List{
 					listvalidator.SizeAtMost(50),
-					NoNullElements(),
+					NoNullEntries(`an expected record, such as "192.0.2.10"`),
 					listvalidator.ValueStringsAre(
 						// Characters, not bytes: the API caps `record.length`, a
 						// Ruby String#length, so UTF8LengthAtMost is the match and
@@ -801,8 +801,10 @@ func checkQuorumWithinRegions(plan, config uptimeMonitorModel, state *uptimeMoni
 	distinct := map[int64]bool{}
 	for _, elem := range regions.Elements() {
 		v, ok := elem.(types.Int64)
-		// A null element is no region id (read as one it would be id 0): the
-		// request is the API's to refuse, not a list to count.
+		// A null element never gets here from a configuration: probe_region_ids'
+		// NoNullEntries refuses it at validation, before the plan (#97). Should
+		// one get through, it is no region id (read as one it would be id 0),
+		// so it is not counted and the check stands aside.
 		if !ok || v.IsUnknown() || v.IsNull() {
 			return
 		}

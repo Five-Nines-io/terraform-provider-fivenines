@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/nonull"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -310,119 +311,22 @@ func NoBlankOrPadded() validator.String {
 	return noBlankOrPaddedValidator{}
 }
 
-// The framework's element validators (ValueStringsAre, and the string validators
-// underneath it) all skip a null by contract, so nothing else can catch this: a
-// null element passes every check and then marshals as "" in Create/Update,
-// which the API stores and echoes back. The plan promised null, the apply wrote
-// "", and Terraform aborts with "Provider produced inconsistent result after
-// apply". Rejecting it at plan time names the element instead.
-const nullElementDetail = "A null entry is sent to the API as an empty string, which it stores. " +
+// nullValueDetail is why NoNullValues refuses a null map value: the
+// framework's element validators (ValueStringsAre, and the string validators
+// underneath it) all skip a null by contract, so nothing else can catch it, and
+// a null value then marshals as "" in Create/Update, which the API stores and
+// echoes back. The plan promised null, the apply wrote "", and Terraform
+// aborts with "Provider produced inconsistent result after apply". Refusing it
+// at plan time names the value instead.
+const nullValueDetail = "A null entry is sent to the API as an empty string, which it stores. " +
 	"Remove the entry, or give it a value."
-
-// noNullElementsValidator rejects a null element inside a list.
-type noNullElementsValidator struct{}
-
-func (v noNullElementsValidator) Description(_ context.Context) string {
-	return "must not contain a null element"
-}
-
-func (v noNullElementsValidator) MarkdownDescription(ctx context.Context) string {
-	return v.Description(ctx)
-}
-
-func (v noNullElementsValidator) ValidateList(ctx context.Context, req validator.ListRequest, resp *validator.ListResponse) {
-	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
-		return
-	}
-	for i, elem := range req.ConfigValue.Elements() {
-		if elem.IsNull() {
-			resp.Diagnostics.AddAttributeError(req.Path.AtListIndex(i), "Null Element", nullElementDetail)
-		}
-	}
-}
-
-// NoNullElements returns a validator rejecting null elements in a list.
-func NoNullElements() validator.List {
-	return noNullElementsValidator{}
-}
-
-// noNullEntriesValidator rejects a known null element in a list or a set whose
-// entries are ids, numbers or names, where nothing could make a null mean
-// anything. Left through, a null element is decoded on the way out as the
-// zero value (region id 0, status code 0, an empty section name), dropped (so
-// the API reads back a list the plan did not promise, and the apply fails as an
-// inconsistent result), or refused at apply by the framework with an error
-// asking the user to report a provider bug. A literal null is rare; a module
-// variable or a `for` expression that yields one is not.
-//
-// One diagnostic per attribute, at the first null, whatever the count: a
-// generated list can be long. The detail names the attribute itself because
-// for a list nested in an object attribute (a visualization's `targets.hosts`)
-// Terraform points the diagnostic at the whole resource block. An unknown list
-// or element (another resource's output) passes: it is checked once known,
-// when Terraform plans the resource again during the apply.
-type noNullEntriesValidator struct {
-	// entry names what each element holds, with its article: "a region id".
-	entry string
-}
-
-func (v noNullEntriesValidator) Description(_ context.Context) string {
-	return "must not contain a null element"
-}
-
-func (v noNullEntriesValidator) MarkdownDescription(ctx context.Context) string {
-	return v.Description(ctx)
-}
-
-func (v noNullEntriesValidator) detail(where string, nulls int, attribute string) string {
-	more := ""
-	if nulls > 1 {
-		more = fmt.Sprintf(" (and %d more null entries)", nulls-1)
-	}
-	return fmt.Sprintf("%s is null%s. Each entry of %s must be %s: write it there, or leave the entry "+
-		"out. A module variable or a for expression that yields null is the usual source, and "+
-		"[for v in <list> : v if v != null] filters the nulls out.", where, more, attribute, v.entry)
-}
-
-func (v noNullEntriesValidator) ValidateList(_ context.Context, req validator.ListRequest, resp *validator.ListResponse) {
-	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
-		return
-	}
-	first, nulls := -1, 0
-	for i, elem := range req.ConfigValue.Elements() {
-		if elem.IsNull() {
-			if first < 0 {
-				first = i
-			}
-			nulls++
-		}
-	}
-	if nulls == 0 {
-		return
-	}
-	at := req.Path.AtListIndex(first)
-	resp.Diagnostics.AddAttributeError(at, "Null Element", v.detail(at.String(), nulls, req.Path.String()))
-}
-
-func (v noNullEntriesValidator) ValidateSet(_ context.Context, req validator.SetRequest, resp *validator.SetResponse) {
-	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
-		return
-	}
-	// A set holds at most one null: Terraform collapses equal elements.
-	for _, elem := range req.ConfigValue.Elements() {
-		if elem.IsNull() {
-			resp.Diagnostics.AddAttributeError(req.Path.AtSetValue(elem), "Null Element",
-				v.detail("An entry of "+req.Path.String(), 1, req.Path.String()))
-			return
-		}
-	}
-}
 
 // NoNullEntries returns a validator, for a list or a set, rejecting a null
 // element. entry names what each element must be, with its article ("a region
-// id", "a status code"): the diagnostic says to write one.
-func NoNullEntries(entry string) noNullEntriesValidator {
-	return noNullEntriesValidator{entry: entry}
+// id", "a status code"): the diagnostic says to write one. See nonull.Entries,
+// which the data sources share.
+func NoNullEntries(entry string) nonull.EntriesValidator {
+	return nonull.Entries(entry)
 }
 
 // notEmptyListValidator rejects a known list with no element, for an attribute
@@ -511,7 +415,7 @@ func NotEmptyList(detail string) validator.List {
 	return notEmptyListValidator{detail: detail}
 }
 
-// noNullValuesValidator is NoNullElements for a map's values.
+// noNullValuesValidator rejects a null value in a map of strings.
 type noNullValuesValidator struct{}
 
 func (v noNullValuesValidator) Description(_ context.Context) string {
@@ -528,7 +432,7 @@ func (v noNullValuesValidator) ValidateMap(ctx context.Context, req validator.Ma
 	}
 	for key, elem := range req.ConfigValue.Elements() {
 		if elem.IsNull() {
-			resp.Diagnostics.AddAttributeError(req.Path.AtMapKey(key), "Null Value", nullElementDetail)
+			resp.Diagnostics.AddAttributeError(req.Path.AtMapKey(key), "Null Value", nullValueDetail)
 		}
 	}
 }

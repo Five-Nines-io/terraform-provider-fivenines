@@ -515,7 +515,7 @@ resource "fivenines_uptime_monitor" "test" {
 			{
 				Config:      config(`[]`),
 				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`(?s)Empty List.*Leave\s+probe_region_ids\s+out\s+to\s+check\s+from\s+every\s+active\s+region`),
+				ExpectError: regexp.MustCompile(`(?s)Empty List.*On\s+a\s+new\s+monitor,\s+leave\s+probe_region_ids\s+out\s+to\s+check\s+from\s+every\s+active\s+region.*On\s+an\s+existing\s+monitor,\s+name\s+its\s+regions`),
 			},
 			{
 				Config:      config(`[1, 1]`),

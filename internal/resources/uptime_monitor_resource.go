@@ -726,11 +726,16 @@ func (r *uptimeMonitorResource) ModifyPlan(ctx context.Context, req resource.Mod
 // probeRegionIDsEmptyDetail explains the refusal of `probe_region_ids = []`.
 // The API's create reads an empty list as no list (assign_create_defaults:
 // every active region), so the apply failed as an inconsistent result; its
-// update stores it, and a monitor with no region is never checked.
+// update stores it, and a monitor with no region is never checked. Leaving the
+// attribute out means every active region only on a create: on an existing
+// monitor it keeps the stored regions, which for one an older provider cleared
+// with [] are none, so the detail says to name them there.
 const probeRegionIDsEmptyDetail = "probe_region_ids = [] does not mean \"no region\": on a create the API " +
 	"reads an empty list as every active region, and on an update it would leave a monitor that no " +
-	"region ever checks. Leave probe_region_ids out to check from every active region, or name at " +
-	"least one region."
+	"region ever checks. On a new monitor, leave probe_region_ids out to check from every active " +
+	"region. On an existing monitor, name its regions (for example " +
+	"data.fivenines_probe_regions.all.regions[*].id for all of them): leaving the attribute out keeps " +
+	"the regions it has."
 
 // checkQuorumWithinRegions refuses a confirmation_count above the number of
 // probe regions, when both are known at plan time. The API refuses it with a
@@ -745,10 +750,10 @@ const probeRegionIDsEmptyDetail = "probe_region_ids = [] does not mean \"no regi
 // shows the computed attribute unknown. Anything unknown (a region list from
 // another resource) waits for the apply: Terraform plans the resource again
 // once it is known, and this check refuses it then, before any request (a
-// destroy-first replacement has deleted the old monitor by then). An
-// empty list (every active region on a create, no limit on an update) and a
-// create that omits the regions (every active region, a number only the server
-// knows) are left to the server.
+// destroy-first replacement has deleted the old monitor by then). A create
+// that omits the regions (every active region, a number only the server
+// knows) is left to the server, and so is an empty list, which can only be a
+// stored [] written before the schema refused `probe_region_ids = []` (#92).
 func checkQuorumWithinRegions(plan, config uptimeMonitorModel, state *uptimeMonitorModel, diags *diag.Diagnostics) {
 	count := plan.ConfirmationCount
 	if count.IsNull() || count.IsUnknown() {

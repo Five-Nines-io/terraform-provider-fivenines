@@ -18,7 +18,7 @@ import (
 //     it, and a monitor with no region is never checked.
 //   - A repeated id: the API holds each region and each panel target once.
 
-var emptyRegionsRefused = regexp.MustCompile(`(?s)Empty List.*probe_region_ids = \[\] does not mean "no\s+region".*Leave\s+probe_region_ids\s+out\s+to\s+check\s+from\s+every\s+active\s+region`)
+var emptyRegionsRefused = regexp.MustCompile(`(?s)Empty List.*probe_region_ids = \[\] does not mean "no\s+region".*On\s+a\s+new\s+monitor,\s+leave\s+probe_region_ids\s+out\s+to\s+check\s+from\s+every\s+active\s+region.*On\s+an\s+existing\s+monitor,\s+name\s+its\s+regions`)
 
 // writesSoFar counts the POST and PATCH bodies the fake has received.
 func writesSoFar(f *uptimeFake) int {

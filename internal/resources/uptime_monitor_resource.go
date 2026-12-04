@@ -412,7 +412,10 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					"is written once per monitor: after a change of hostname or dns_record_type the " +
 					"records still hold the old answer, so set the new records, or [], in that change. Monitors " +
 					"of other protocols keep the records they held as dns monitors (only dns checks read " +
-					"them): [] is accepted on any protocol and clears them, in the protocol change or later.",
+					"them): [] is accepted on any protocol and clears them, in the protocol change or later. " +
+					"Configuration generated at import (terraform plan -generate-config-out) for such a " +
+					"monitor writes the records it holds, which the plan refuses on a protocol other than " +
+					"dns: delete the generated line to keep them, or write [] to clear them.",
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.StringType,

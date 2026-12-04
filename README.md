@@ -810,6 +810,13 @@ terraform import fivenines_organization_member.lead <membership-id-or-email>
 terraform import fivenines_organization_invitation.new_hire <invitation-id>
 ```
 
+A `fivenines_uptime_monitor` that was a dns monitor and now uses another
+protocol may still hold its `dns_expected_records` (only dns checks read them).
+Configuration generated at import (`terraform plan -generate-config-out`)
+writes them, and the plan refuses a non-empty list on any protocol but dns:
+delete the generated `dns_expected_records` line to keep the records, or write
+`dns_expected_records = []` to clear them.
+
 `fivenines_integration` has no import: the API never returns an integration's
 URL, routing key or tokens, so an imported channel would plan an immediate
 destroy-and-recreate. Reference channels created elsewhere — including Slack,

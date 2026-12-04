@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/nonull"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -51,6 +52,7 @@ func (d *sslStatusDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 				Required:    true,
 				Validators: []validator.List{
 					listvalidator.SizeAtLeast(1),
+					nonull.Entries("an uptime monitor id, such as fivenines_uptime_monitor.<name>.id"),
 				},
 			},
 			"collapse_scope": schema.BoolAttribute{

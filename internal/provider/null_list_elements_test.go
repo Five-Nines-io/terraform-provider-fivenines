@@ -2,99 +2,278 @@ package provider_test
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"testing"
 
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/nonull"
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/provider"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	dschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-// #97: every list, set or map a resource's configuration can set refuses a
-// null element at plan time. The framework's element validators all skip a
-// null by contract, so without one a null element is decoded on the way out as
-// the zero value (region id 0), dropped (the apply then fails as an
-// inconsistent result), or refused at apply with an error that asks the user to
-// report a provider bug. This fails offline when a new attribute misses it:
-// give it resources.NoNullEntries (or NoNullValues for a map).
-func TestResourceSchemas_ConfigurableCollectionsRefuseANullElement(t *testing.T) {
-	const (
-		nullElement = "must not contain a null element" // NoNullEntries, NoNullElements
-		nullValue   = "must not contain a null value"   // NoNullValues
-	)
-	ctx := context.Background()
-	var missing []string
-	checked := 0
+// #97, #102: every list, set or map a configuration can set, in a resource or
+// a data source, refuses a null element at plan time. The framework's element
+// validators all skip a null by contract, so without one a null element is
+// decoded on the way out as the zero value (region id 0), dropped (the apply
+// then fails as an inconsistent result), sent as JSON null, or refused at
+// apply (or, in a data source, at read) with an error that asks the user to
+// report a provider bug. These fail offline when a new attribute misses it:
+// give it resources.NoNullEntries or nonull.Entries (NoNullValues or
+// nonull.ListValues for a map).
 
+// collection is a configurable list, set or map attribute: where it is and the
+// descriptions of its validators.
+type collection struct {
+	where        string
+	descriptions []string
+}
+
+func refusesANull(c collection) bool {
+	for _, d := range c.descriptions {
+		if d == nonull.ElementDescription || d == nonull.ValueDescription {
+			return true
+		}
+	}
+	return false
+}
+
+func describe[V interface{ Description(context.Context) string }](ctx context.Context, validators []V) []string {
+	out := make([]string, 0, len(validators))
+	for _, v := range validators {
+		out = append(out, v.Description(ctx))
+	}
+	return out
+}
+
+// resourceCollections walks a resource schema: every attribute, inside nested
+// attributes (a list, set or map of objects is itself a collection that can
+// hold a null object) and inside blocks (a block is never null, its
+// attributes can be anything).
+func resourceCollections(ctx context.Context, prefix string, attrs map[string]rschema.Attribute, blocks map[string]rschema.Block) []collection {
+	var out []collection
+	add := func(where string, configurable bool, descriptions []string) {
+		if configurable {
+			out = append(out, collection{where, descriptions})
+		}
+	}
+	for name, a := range attrs {
+		where := prefix + name
+		configurable := a.IsOptional() || a.IsRequired()
+		switch a := a.(type) {
+		case rschema.ListAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+		case rschema.SetAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+		case rschema.MapAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+		case rschema.SingleNestedAttribute:
+			out = append(out, resourceCollections(ctx, where+".", a.Attributes, nil)...)
+		case rschema.ListNestedAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+			out = append(out, resourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
+		case rschema.SetNestedAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+			out = append(out, resourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
+		case rschema.MapNestedAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+			out = append(out, resourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
+		}
+	}
+	for name, b := range blocks {
+		where := prefix + name
+		switch b := b.(type) {
+		case rschema.SingleNestedBlock:
+			out = append(out, resourceCollections(ctx, where+".", b.Attributes, b.Blocks)...)
+		case rschema.ListNestedBlock:
+			out = append(out, resourceCollections(ctx, where+"[*].", b.NestedObject.Attributes, b.NestedObject.Blocks)...)
+		case rschema.SetNestedBlock:
+			out = append(out, resourceCollections(ctx, where+"[*].", b.NestedObject.Attributes, b.NestedObject.Blocks)...)
+		}
+	}
+	return out
+}
+
+// dataSourceCollections is resourceCollections for a data source schema.
+func dataSourceCollections(ctx context.Context, prefix string, attrs map[string]dschema.Attribute, blocks map[string]dschema.Block) []collection {
+	var out []collection
+	add := func(where string, configurable bool, descriptions []string) {
+		if configurable {
+			out = append(out, collection{where, descriptions})
+		}
+	}
+	for name, a := range attrs {
+		where := prefix + name
+		configurable := a.IsOptional() || a.IsRequired()
+		switch a := a.(type) {
+		case dschema.ListAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+		case dschema.SetAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+		case dschema.MapAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+		case dschema.SingleNestedAttribute:
+			out = append(out, dataSourceCollections(ctx, where+".", a.Attributes, nil)...)
+		case dschema.ListNestedAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+			out = append(out, dataSourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
+		case dschema.SetNestedAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+			out = append(out, dataSourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
+		case dschema.MapNestedAttribute:
+			add(where, configurable, describe(ctx, a.Validators))
+			out = append(out, dataSourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
+		}
+	}
+	for name, b := range blocks {
+		where := prefix + name
+		switch b := b.(type) {
+		case dschema.SingleNestedBlock:
+			out = append(out, dataSourceCollections(ctx, where+".", b.Attributes, b.Blocks)...)
+		case dschema.ListNestedBlock:
+			out = append(out, dataSourceCollections(ctx, where+"[*].", b.NestedObject.Attributes, b.NestedObject.Blocks)...)
+		case dschema.SetNestedBlock:
+			out = append(out, dataSourceCollections(ctx, where+"[*].", b.NestedObject.Attributes, b.NestedObject.Blocks)...)
+		}
+	}
+	return out
+}
+
+func expectNullRefused(t *testing.T, collections []collection, fix string) {
+	t.Helper()
+	if len(collections) == 0 {
+		t.Fatal("found no configurable list, set or map: the walk is broken")
+	}
+	var missing []string
+	for _, c := range collections {
+		if !refusesANull(c) {
+			missing = append(missing, c.where)
+		}
+	}
+	sort.Strings(missing)
+	for _, m := range missing {
+		t.Errorf("%s accepts a null element: give it %s", m, fix)
+	}
+}
+
+func TestResourceSchemas_ConfigurableCollectionsRefuseANullElement(t *testing.T) {
+	ctx := context.Background()
+	var all []collection
 	for _, newResource := range provider.New().Resources(ctx) {
 		r := newResource()
 		var meta fwresource.MetadataResponse
 		r.Metadata(ctx, fwresource.MetadataRequest{ProviderTypeName: "fivenines"}, &meta)
 		var resp fwresource.SchemaResponse
 		r.Schema(ctx, fwresource.SchemaRequest{}, &resp)
+		all = append(all, resourceCollections(ctx, meta.TypeName+".", resp.Schema.Attributes, resp.Schema.Blocks)...)
+	}
+	expectNullRefused(t, all, "resources.NoNullEntries (NoNullValues for a map)")
+}
 
-		var walk func(prefix string, attrs map[string]schema.Attribute)
-		walk = func(prefix string, attrs map[string]schema.Attribute) {
-			for name, a := range attrs {
-				where := prefix + name
-				var descriptions []string
-				switch a := a.(type) {
-				case schema.ListAttribute:
-					if !a.Optional && !a.Required {
-						continue
-					}
-					for _, v := range a.Validators {
-						descriptions = append(descriptions, v.Description(ctx))
-					}
-				case schema.SetAttribute:
-					if !a.Optional && !a.Required {
-						continue
-					}
-					for _, v := range a.Validators {
-						descriptions = append(descriptions, v.Description(ctx))
-					}
-				case schema.MapAttribute:
-					if !a.Optional && !a.Required {
-						continue
-					}
-					for _, v := range a.Validators {
-						descriptions = append(descriptions, v.Description(ctx))
-					}
-				case schema.SingleNestedAttribute:
-					walk(where+".", a.Attributes)
-					continue
-				case schema.ListNestedAttribute:
-					walk(where+"[*].", a.NestedObject.Attributes)
-					continue
-				case schema.SetNestedAttribute:
-					walk(where+"[*].", a.NestedObject.Attributes)
-					continue
-				case schema.MapNestedAttribute:
-					walk(where+"[*].", a.NestedObject.Attributes)
-					continue
-				default:
-					continue
-				}
-				checked++
-				refused := false
-				for _, d := range descriptions {
-					if d == nullElement || d == nullValue {
-						refused = true
-					}
-				}
-				if !refused {
-					missing = append(missing, where)
-				}
+func TestDataSourceSchemas_ConfigurableCollectionsRefuseANullElement(t *testing.T) {
+	ctx := context.Background()
+	var all []collection
+	for _, newDataSource := range provider.New().DataSources(ctx) {
+		d := newDataSource()
+		var meta datasource.MetadataResponse
+		d.Metadata(ctx, datasource.MetadataRequest{ProviderTypeName: "fivenines"}, &meta)
+		var resp datasource.SchemaResponse
+		d.Schema(ctx, datasource.SchemaRequest{}, &resp)
+		all = append(all, dataSourceCollections(ctx, "data."+meta.TypeName+".", resp.Schema.Attributes, resp.Schema.Blocks)...)
+	}
+	expectNullRefused(t, all, "nonull.Entries (nonull.ListValues for a map of lists)")
+}
+
+// No schema has a block or a configurable map of objects today, so the guards
+// above would pass over a broken branch of the walk. This pins each branch on
+// a schema that has them all.
+func TestSchemaWalk_SeesNestedCollectionsAndBlocks(t *testing.T) {
+	ctx := context.Background()
+	str := rschema.StringAttribute{Optional: true}
+	list := func() rschema.ListAttribute {
+		return rschema.ListAttribute{Optional: true, ElementType: types.StringType}
+	}
+	resourceSchema := rschema.Schema{
+		Attributes: map[string]rschema.Attribute{
+			"computed": rschema.ListAttribute{Computed: true, ElementType: types.StringType},
+			"guarded": rschema.ListAttribute{Optional: true, ElementType: types.StringType,
+				Validators: []validator.List{nonull.Entries("an id")}},
+			"single": rschema.SingleNestedAttribute{Optional: true,
+				Attributes: map[string]rschema.Attribute{"tags": list()}},
+			"list_nested": rschema.ListNestedAttribute{Optional: true,
+				NestedObject: rschema.NestedAttributeObject{Attributes: map[string]rschema.Attribute{"tags": list(), "name": str}}},
+			"set_nested": rschema.SetNestedAttribute{Required: true,
+				NestedObject: rschema.NestedAttributeObject{Attributes: map[string]rschema.Attribute{"tags": list()}}},
+			"map_nested": rschema.MapNestedAttribute{Optional: true,
+				NestedObject: rschema.NestedAttributeObject{Attributes: map[string]rschema.Attribute{"tags": list()}}},
+		},
+		Blocks: map[string]rschema.Block{
+			"single_block": rschema.SingleNestedBlock{
+				Attributes: map[string]rschema.Attribute{"tags": list()},
+				Blocks: map[string]rschema.Block{"inner": rschema.ListNestedBlock{
+					NestedObject: rschema.NestedBlockObject{Attributes: map[string]rschema.Attribute{"tags": list()}}}},
+			},
+			"list_block": rschema.ListNestedBlock{
+				NestedObject: rschema.NestedBlockObject{Attributes: map[string]rschema.Attribute{"tags": list()}}},
+			"set_block": rschema.SetNestedBlock{
+				NestedObject: rschema.NestedBlockObject{Attributes: map[string]rschema.Attribute{
+					"labels": rschema.MapAttribute{Optional: true, ElementType: types.StringType}}}},
+		},
+	}
+	want := []string{
+		"r.list_block[*].tags", "r.list_nested", "r.list_nested[*].tags", "r.map_nested",
+		"r.map_nested[*].tags", "r.set_block[*].labels", "r.set_nested", "r.set_nested[*].tags",
+		"r.single.tags", "r.single_block.inner[*].tags", "r.single_block.tags",
+	}
+	unguarded := func(collections []collection) []string {
+		var out []string
+		for _, c := range collections {
+			if !refusesANull(c) {
+				out = append(out, c.where)
 			}
 		}
-		walk(meta.TypeName+".", resp.Schema.Attributes)
+		sort.Strings(out)
+		return out
+	}
+	if got := unguarded(resourceCollections(ctx, "r.", resourceSchema.Attributes, resourceSchema.Blocks)); !slices.Equal(got, want) {
+		t.Errorf("resource walk:\n got %v\nwant %v", got, want)
 	}
 
-	if checked == 0 {
-		t.Fatal("found no configurable list, set or map: the walk is broken")
+	dlist := func() dschema.ListAttribute {
+		return dschema.ListAttribute{Optional: true, ElementType: types.StringType}
 	}
-	sort.Strings(missing)
-	for _, m := range missing {
-		t.Errorf("%s accepts a null element: give it resources.NoNullEntries (NoNullValues for a map)", m)
+	dataSourceSchema := dschema.Schema{
+		Attributes: map[string]dschema.Attribute{
+			"computed": dschema.ListAttribute{Computed: true, ElementType: types.StringType},
+			"guarded": dschema.ListAttribute{Optional: true, ElementType: types.StringType,
+				Validators: []validator.List{nonull.Entries("an id")}},
+			"single": dschema.SingleNestedAttribute{Optional: true,
+				Attributes: map[string]dschema.Attribute{"tags": dlist()}},
+			"list_nested": dschema.ListNestedAttribute{Optional: true,
+				NestedObject: dschema.NestedAttributeObject{Attributes: map[string]dschema.Attribute{"tags": dlist()}}},
+			"set_nested": dschema.SetNestedAttribute{Required: true,
+				NestedObject: dschema.NestedAttributeObject{Attributes: map[string]dschema.Attribute{"tags": dlist()}}},
+			"map_nested": dschema.MapNestedAttribute{Optional: true,
+				NestedObject: dschema.NestedAttributeObject{Attributes: map[string]dschema.Attribute{"tags": dlist()}}},
+		},
+		Blocks: map[string]dschema.Block{
+			"single_block": dschema.SingleNestedBlock{
+				Attributes: map[string]dschema.Attribute{"tags": dlist()},
+				Blocks: map[string]dschema.Block{"inner": dschema.ListNestedBlock{
+					NestedObject: dschema.NestedBlockObject{Attributes: map[string]dschema.Attribute{"tags": dlist()}}}},
+			},
+			"list_block": dschema.ListNestedBlock{
+				NestedObject: dschema.NestedBlockObject{Attributes: map[string]dschema.Attribute{"tags": dlist()}}},
+			"set_block": dschema.SetNestedBlock{
+				NestedObject: dschema.NestedBlockObject{Attributes: map[string]dschema.Attribute{
+					"labels": dschema.MapAttribute{Optional: true, ElementType: types.StringType}}}},
+		},
+	}
+	if got := unguarded(dataSourceCollections(ctx, "r.", dataSourceSchema.Attributes, dataSourceSchema.Blocks)); !slices.Equal(got, want) {
+		t.Errorf("data source walk:\n got %v\nwant %v", got, want)
 	}
 }

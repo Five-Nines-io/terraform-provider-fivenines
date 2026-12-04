@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/nonull"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -91,6 +92,7 @@ func (d *cveStatsDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 				Optional:    true,
 				Validators: []validator.List{
 					listvalidator.SizeAtLeast(1),
+					nonull.Entries("an instance id, such as fivenines_instance.<name>.id"),
 				},
 			},
 			"from": schema.StringAttribute{

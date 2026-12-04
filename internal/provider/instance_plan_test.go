@@ -343,15 +343,17 @@ resource "fivenines_instance" "test" {
 	})
 }
 
-// The reconcile half of the `_set` contract. A credential cleared in the
-// dashboard flips its `_set` boolean false on refresh, which clears the
+// The reconcile half of the `_set` contract. A credential the server no
+// longer holds (a mongodb_password the dashboard's "Enable MongoDB on the
+// other members" copied over from a member that stores none, for one) reads
+// its `_set` boolean false on refresh, which clears the
 // configured value out of state (storedSecret) — so the next plan re-sends
 // the credential instead of reporting "No changes" against a host that holds
 // none. Applying then restores it and the plan settles.
-func TestInstancePlan_DashboardClearedSecretPlansResend(t *testing.T) {
+func TestInstancePlan_UnstoredSecretPlansResend(t *testing.T) {
 	var mu sync.Mutex
 	inst := freshInstanceBody()
-	dashboardCleared := false
+	serverLost := false
 	planTest(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			w.WriteHeader(http.StatusNoContent)
@@ -379,7 +381,7 @@ func TestInstancePlan_DashboardClearedSecretPlansResend(t *testing.T) {
 				inst[key] = value
 			}
 		}
-		if dashboardCleared {
+		if serverLost {
 			inst["redis_password_set"] = false
 		}
 		resp := maps.Clone(inst)
@@ -399,7 +401,7 @@ resource "fivenines_instance" "test" {
 	setCleared := func(v bool) func() {
 		return func() {
 			mu.Lock()
-			dashboardCleared = v
+			serverLost = v
 			mu.Unlock()
 		}
 	}
@@ -411,8 +413,8 @@ resource "fivenines_instance" "test" {
 				Check:  resource.TestCheckResourceAttr("fivenines_instance.test", "redis_password_set", "true"),
 			},
 			{
-				// The operator clears the credential in the dashboard: the
-				// refresh must surface a diff, not report "No changes".
+				// The server stops holding the credential: the refresh
+				// must surface a diff, not report "No changes".
 				PreConfig:          setCleared(true),
 				Config:             cfg,
 				PlanOnly:           true,

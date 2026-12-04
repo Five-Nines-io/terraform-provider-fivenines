@@ -53,7 +53,7 @@ func TestMapInstanceToState(t *testing.T) {
 	// cannot echo them, so a read keeps one exactly while its _set boolean
 	// reports it stored — and clears one the API reports gone.
 	state.RedisPassword = types.StringValue("s3cret")
-	state.ProxmoxTokenSecret = types.StringValue("cleared-in-dashboard")
+	state.ProxmoxTokenSecret = types.StringValue("no-longer-stored")
 	mapInstanceToState(inst, state)
 
 	if state.ID.ValueString() != "uuid-1" {

@@ -234,11 +234,16 @@ func settingPort(description string) schema.Int64Attribute {
 // returns the value — the paired `<name>_set` attribute reports whether one is
 // stored — so the configured value stays in state as written.
 //
-// Nothing clears a stored one: the server's shared settings scrub
-// (HostSettingsParams.scrub!) drops a blank or null value for every key of
-// Host::BLANK_MEANS_KEEP_SECRET_PARAM_KEYS on the API, the dashboard form and
-// the setup wizard alike, and no collector toggle's reset touches a
-// credential. `notes` adds what is true of one credential only.
+// A settings write never clears a stored one: HostSettingsParams.scrub! (the
+// API and the dashboard form) and the setup wizard's own loop
+// (lib/wizard/agent.rb) both drop a blank or null value for every key of
+// Host::BLANK_MEANS_KEEP_SECRET_PARAM_KEYS, and no collector toggle's reset
+// touches a credential. The exception is MongoDB's "Enable MongoDB on the
+// other members" copy (the mongodb_password note). One gap: vLLM and SGLang
+// strip their value after the scrub, and Ruby's strip also removes NUL, so a
+// value of only NULs and spaces stores an empty one, and notBlankValidator
+// (unicode.IsSpace) does not refuse NUL. `notes` adds what is true of one
+// credential only.
 func instanceSecret(description string, notes ...string) schema.StringAttribute {
 	return schema.StringAttribute{
 		Description: description + " Write-only: the API never returns it; the paired `_set` attribute " +

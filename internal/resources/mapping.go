@@ -276,8 +276,8 @@ func slicesEqual(a, b []string) bool {
 // echo it). When the API reports none stored (refused server-side: a blank,
 // or a Linux-only credential on a Windows host; or a MongoDB password the
 // dashboard's "Enable MongoDB on the other members" replaced with a source
-// member's empty one, the only server path that clears a stored credential),
-// keeping the configured value would leave `terraform plan` claiming
+// member's empty one; see instanceSecret for the other ways a stored one
+// goes), keeping the configured value would leave `terraform plan` claiming
 // "No changes" against a host that has no credential, so the attribute goes
 // null: a managed secret then diffs and is re-sent, and a refused one fails
 // the apply loudly instead of recording a value the server never kept.

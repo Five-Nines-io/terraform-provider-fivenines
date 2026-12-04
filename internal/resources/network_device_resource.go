@@ -22,6 +22,7 @@ import (
 var (
 	_ resource.Resource                = &networkDeviceResource{}
 	_ resource.ResourceWithImportState = &networkDeviceResource{}
+	_ resource.ResourceWithModifyPlan  = &networkDeviceResource{}
 )
 
 type networkDeviceResource struct {
@@ -127,9 +128,11 @@ func (r *networkDeviceResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 			},
 			"snmp_community": schema.StringAttribute{
-				Description: "SNMP community string (required for v2c). Write-only — not returned by the API.",
-				Optional:    true,
-				Sensitive:   true,
+				Description: "SNMP community string (required for v2c). Write-only: not returned by the API. Dropping " +
+					"it from the configuration keeps the stored value, except when `ip_address` or `snmp_version` " +
+					"change: the API then requires it again, so set it in the configuration that makes the change.",
+				Optional:  true,
+				Sensitive: true,
 			},
 			"snmp_username": schema.StringAttribute{
 				Description: "SNMPv3 username. Omit it to clear it server-side.",
@@ -158,9 +161,12 @@ func (r *networkDeviceResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 			},
 			"snmp_auth_password": schema.StringAttribute{
-				Description: "SNMPv3 authentication password. Write-only — not returned by the API.",
-				Optional:    true,
-				Sensitive:   true,
+				Description: "SNMPv3 authentication password. Write-only: not returned by the API. Dropping it from " +
+					"the configuration keeps the stored value, except when `ip_address`, `snmp_version` or " +
+					"`snmp_security_level` change: the API then requires it again (while the security level uses " +
+					"it), so set it in the configuration that makes the change.",
+				Optional:  true,
+				Sensitive: true,
 			},
 			"snmp_priv_protocol": schema.StringAttribute{
 				Description: "SNMPv3 privacy protocol.",
@@ -172,9 +178,12 @@ func (r *networkDeviceResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 			},
 			"snmp_priv_password": schema.StringAttribute{
-				Description: "SNMPv3 privacy password. Write-only — not returned by the API.",
-				Optional:    true,
-				Sensitive:   true,
+				Description: "SNMPv3 privacy password. Write-only: not returned by the API. Dropping it from the " +
+					"configuration keeps the stored value, except when `ip_address`, `snmp_version` or " +
+					"`snmp_security_level` change: the API then requires it again (while the security level is " +
+					"`auth_priv`), so set it in the configuration that makes the change.",
+				Optional:  true,
+				Sensitive: true,
 			},
 			"maintenance_mode": schema.BoolAttribute{
 				Description: "Whether the device is in maintenance mode.",
@@ -234,6 +243,94 @@ func (r *networkDeviceResource) Schema(_ context.Context, _ resource.SchemaReque
 			},
 		},
 	}
+}
+
+// ModifyPlan refuses, at plan time, an update that re-aims the device while
+// the configuration drops a secret it presents and state holds. The API
+// refuses that update with a 422 (see credential_reentry.go), so the plan
+// says so first, naming what to put back.
+//
+// It follows NetworkDevice on the server, secret by secret:
+//   - which secrets are in use is read from the PLANNED version and level
+//     (credentials_in_use): the community on anything but v3, the auth
+//     password on v3 auth_no_priv, both passwords on v3 auth_priv, nothing on
+//     v3 no_auth_no_priv;
+//   - the triggers are ip_address, snmp_version and snmp_security_level, but
+//     a new spelling of the same address is no change (equivalent_change?,
+//     canonicalPollAddress here), and the level is no change unless the
+//     device is v3 before or after. A device that presents the community is
+//     not v3 after the save, so for the community the level only ever moves
+//     with the version: its triggers are the address and the version.
+//
+// Stored is what state can see: the secret the last apply sent. One set
+// outside Terraform, or on an imported device, is left to the server's 422.
+func (r *networkDeviceResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var plan, state, config networkDeviceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// Which secrets go is unknowable until the version is known.
+	if plan.SNMPVersion.IsUnknown() {
+		return
+	}
+
+	var changed []string
+	if !plan.IPAddress.IsUnknown() && !state.IPAddress.IsUnknown() &&
+		canonicalPollAddress(plan.IPAddress.ValueString()) != canonicalPollAddress(state.IPAddress.ValueString()) {
+		changed = append(changed, "ip_address")
+	}
+	if changedString(plan.SNMPVersion, state.SNMPVersion) {
+		changed = append(changed, "snmp_version")
+	}
+
+	if plan.SNMPVersion.ValueString() != "v3" {
+		if len(changed) > 0 && droppedSecret(config.SNMPCommunity, heldSecret(state.SNMPCommunity)) {
+			resp.Diagnostics.AddError(credentialReentrySummary, credentialReentryDetail("network device", changed,
+				[]string{"snmp_community"}, []string{"ip_address", "snmp_version"}, ""))
+		}
+		return
+	}
+
+	if plan.SNMPSecurityLevel.IsUnknown() {
+		return
+	}
+	// The device is v3 after the save, so a level change always counts.
+	if changedString(plan.SNMPSecurityLevel, state.SNMPSecurityLevel) {
+		changed = append(changed, "snmp_security_level")
+	}
+	if len(changed) == 0 {
+		return
+	}
+
+	var inUse []string
+	switch plan.SNMPSecurityLevel.ValueString() {
+	case "auth_no_priv":
+		inUse = []string{"snmp_auth_password"}
+	case "auth_priv":
+		inUse = []string{"snmp_auth_password", "snmp_priv_password"}
+	}
+	held := map[string]struct{ config, state types.String }{
+		"snmp_auth_password": {config.SNMPAuthPassword, state.SNMPAuthPassword},
+		"snmp_priv_password": {config.SNMPPrivPassword, state.SNMPPrivPassword},
+	}
+	var dropped []string
+	for _, secret := range inUse {
+		if droppedSecret(held[secret].config, heldSecret(held[secret].state)) {
+			dropped = append(dropped, secret)
+		}
+	}
+	if len(dropped) == 0 {
+		return
+	}
+
+	resp.Diagnostics.AddError(credentialReentrySummary, credentialReentryDetail("network device", changed, dropped,
+		[]string{"ip_address", "snmp_version", "snmp_security_level"}, ""))
 }
 
 func (r *networkDeviceResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {

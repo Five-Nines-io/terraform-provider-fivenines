@@ -244,8 +244,8 @@ func instanceSecret(description string) schema.StringAttribute {
 			// A blank means "keep the stored value" to the API (Rails
 			// `blank?`, which counts Unicode spaces such as NBSP, vertical tab
 			// and NEL as blank), and state would claim a credential the
-			// server silently discarded. The same reason the MQTT broker
-			// credentials reject an empty string.
+			// server silently discarded. The MQTT broker credentials refuse a
+			// blank for the same reason.
 			notBlankValidator{detail: "Value must contain a non-whitespace character. The API reads a " +
 				"blank value, Unicode spaces included, as \"keep the stored credential\", so state would " +
 				"claim a credential the server discarded. Omit the attribute to keep the stored one."},

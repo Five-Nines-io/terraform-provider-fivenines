@@ -7,7 +7,6 @@ import (
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
-	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -23,6 +22,7 @@ import (
 var (
 	_ resource.Resource                = &mqttBrokerResource{}
 	_ resource.ResourceWithImportState = &mqttBrokerResource{}
+	_ resource.ResourceWithModifyPlan  = &mqttBrokerResource{}
 )
 
 type mqttBrokerResource struct {
@@ -95,26 +95,26 @@ func (r *mqttBrokerResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Default:     booldefault.StaticBool(false),
 			},
 			"username": schema.StringAttribute{
-				Description: "Broker username. Write-only — the API never returns it, so `username_set` reports " +
+				Description: "Broker username. Write-only: the API never returns it, so `username_set` reports " +
 					"whether one is stored. Setting it rotates the stored value; dropping it from the " +
 					"configuration leaves that value alone rather than wiping a credential Terraform cannot " +
-					"read back. Clear one from the dashboard.",
+					"read back, except when `host`, `port` or `tls` change: the API then requires it again, " +
+					"so set it in the configuration that makes the change. Neither Terraform nor the dashboard " +
+					"can clear a stored username: only an API request that sends it as null does.",
 				Optional:  true,
 				Sensitive: true,
 				Validators: []validator.String{
-					// An empty string means "keep the stored value" to the API, which would
-					// leave state claiming "" while the server still holds a credential. The
-					// same reason task.host_id and instance secrets reject one.
-					stringvalidator.LengthAtLeast(1),
+					mqttCredentialNotBlank,
 				},
 			},
 			"password": schema.StringAttribute{
-				Description: "Broker password. Write-only — the API never returns it, so `password_set` reports " +
-					"whether one is stored. Same preserve-on-omission rule as `username`.",
+				Description: "Broker password. Write-only: the API never returns it, so `password_set` reports " +
+					"whether one is stored. Same preserve-on-omission rule as `username`, with the same " +
+					"exception: a change to `host`, `port` or `tls` requires it again.",
 				Optional:  true,
 				Sensitive: true,
 				Validators: []validator.String{
-					stringvalidator.LengthAtLeast(1),
+					mqttCredentialNotBlank,
 				},
 			},
 			"username_set": schema.BoolAttribute{
@@ -168,6 +168,66 @@ func (r *mqttBrokerResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			},
 		},
 	}
+}
+
+// mqttCredentialNotBlank refuses a blank username or password, whitespace
+// only included. broker_params drops any credential Rails reads as blank and
+// keeps the stored one, so a blank would plan fine and leave state claiming a
+// value the server discarded.
+var mqttCredentialNotBlank = notBlankValidator{detail: "Value must contain a non-whitespace character. The API " +
+	"reads a blank value, Unicode spaces included, as \"keep the stored credential\", so state would record a " +
+	"value the server discarded. Omit the attribute to keep the stored one."}
+
+// mqttReentryTriggers are the attributes whose change makes the API ask for
+// every stored credential again: they decide where the watcher sends its
+// CONNECT (MqttBroker::REENTRY_TRIGGERS).
+var mqttReentryTriggers = []string{"host", "port", "tls"}
+
+// ModifyPlan refuses, at plan time, an update that changes `host`, `port` or
+// `tls` while the configuration drops a credential the broker has stored.
+// The API refuses that update with a 422 (see credential_reentry.go), so the
+// plan says so first, naming what to put back. Stored is what state can see:
+// `username_set` and `password_set`, as the last refresh read them.
+func (r *mqttBrokerResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var plan, state, config mqttBrokerModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	var changed []string
+	if changedString(plan.Host, state.Host) {
+		changed = append(changed, "host")
+	}
+	if changedInt64(plan.Port, state.Port) {
+		changed = append(changed, "port")
+	}
+	if changedBool(plan.TLS, state.TLS) {
+		changed = append(changed, "tls")
+	}
+	if len(changed) == 0 {
+		return
+	}
+
+	var dropped []string
+	if droppedSecret(config.Username, state.UsernameSet.ValueBool()) {
+		dropped = append(dropped, "username")
+	}
+	if droppedSecret(config.Password, state.PasswordSet.ValueBool()) {
+		dropped = append(dropped, "password")
+	}
+	if len(dropped) == 0 {
+		return
+	}
+
+	resp.Diagnostics.AddError(credentialReentrySummary, credentialReentryDetail("MQTT broker", changed, dropped,
+		mqttReentryTriggers, ". Any value is accepted and replaces the stored one: neither Terraform nor the "+
+			"dashboard can clear a stored credential, only an API request that sends it as null"))
 }
 
 func (r *mqttBrokerResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {

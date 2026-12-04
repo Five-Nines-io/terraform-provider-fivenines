@@ -94,8 +94,12 @@ func TestAccMQTTBroker_lifecycle(t *testing.T) {
 // The preserve-on-omission contract against the real API: drop both credentials
 // from the configuration and the broker keeps them, so `username_set` and
 // `password_set` stay true. If the update ever sends an explicit null instead of
-// omitting the key, this is the test that catches it — and the only place it
+// omitting the key, this is the test that catches it, and the only place it
 // CAN be caught, since no unit test knows what the server stored.
+//
+// The update is a rename: the server keeps an omitted credential only while
+// host, port and tls stay as they are (its credential re-entry rule). Dropping
+// them AND moving the port is the 422 case, which the plan refuses first.
 func TestAccMQTTBroker_droppedCredentialsArePreserved(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-mqtt-creds")
 
@@ -112,11 +116,18 @@ func TestAccMQTTBroker_droppedCredentialsArePreserved(t *testing.T) {
 				),
 			},
 			{
-				// Same broker, credentials gone from the configuration, port moved
-				// so the update is a real one.
-				Config: testAccMQTTBrokerConfig(name, "mqtt.internal", 8883),
+				// Credentials dropped and the port moved: refused at plan time,
+				// before the API is asked.
+				Config:      testAccMQTTBrokerConfig(name, "mqtt.internal", 8883),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)Stored credentials must be set again.*changes\s+.port.,.*no\s+longer\s+sets\s+.username.\s+and\s+.password.`),
+			},
+			{
+				// Same broker renamed, credentials gone from the configuration.
+				Config: testAccMQTTBrokerConfig(name+"-renamed", "mqtt.internal", 1883),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("fivenines_mqtt_broker.test", "port", "8883"),
+					resource.TestCheckResourceAttr("fivenines_mqtt_broker.test", "name", name+"-renamed"),
+					resource.TestCheckNoResourceAttr("fivenines_mqtt_broker.test", "username"),
 					resource.TestCheckResourceAttr("fivenines_mqtt_broker.test", "username_set", "true"),
 					resource.TestCheckResourceAttr("fivenines_mqtt_broker.test", "password_set", "true"),
 				),

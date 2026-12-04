@@ -62,6 +62,18 @@
   `acceptance-failure` issue, and `cmd/tf-acc-sweep` removes crashed runs'
   leftovers. CLAUDE.md, "Acceptance suite", has the operating notes
 
+### Workflow: archived between plan and apply is reactivated
+- Since #65, `Read` drops an archived workflow, so a refresh plans a fresh
+  create. The window left is a workflow archived (deleted in the dashboard)
+  after the plan and before its apply (`terraform plan -out`, or
+  `-refresh=false`): `Update` PATCHes it and, under `active = true`,
+  `reconcileActive` calls /activate, whose `Workflow#activate!` has no
+  archived guard on the server, so the deleted alert runs again
+- Fix: `reconcileActive` refuses a workflow whose status reads `archived`
+  with an error asking for a new plan, with a plan test that archives the fake
+  between plan and apply
+- Found by: #65's /ship state-machines review, 2026-12-04
+
 ### Workflow: publishing activates a draft even under `active = false`
 - POST /workflows/:id/publish runs `Workflows::Publisher` with its default
   `activate: true`, so a draft's first publish makes it evaluable at once.

@@ -736,6 +736,15 @@ func TestWorkflowCreate_FromTemplateReadsBackThePublishedGraph(t *testing.T) {
 	if sent == nil || sent["name"] != "My Workflow" {
 		t.Errorf("expected the configured name to be patched over the template's, got %v", patchBody)
 	}
+	// Value: protects=a templated workflow is marked managed_by = terraform by
+	// the patch that follows the template POST (#65); fails_when=the template
+	// branch stops patching, or builds a patch without managed_by;
+	// why_new=TestWorkflowUpdateInput_AlwaysSendsManagedByTerraform checks the
+	// builder, not that this branch sends it; seam=none; no_claim=the server
+	// stores the mark (httptest fake; the template POST itself sends only slug).
+	if sent == nil || sent["managed_by"] != client.ManagedByTerraform {
+		t.Errorf("the template's patch must mark the workflow managed_by = terraform, got %v", patchBody)
+	}
 
 	var got workflowModel
 	resp.State.Get(ctx, &got)

@@ -72,6 +72,10 @@ func TestWorkflowPlan_AnUnmarkedWorkflowIsMarkedOnce(t *testing.T) {
 				fake.mu.Lock()
 				defer fake.mu.Unlock()
 				fake.managedBy = nil
+				// The create left updated_at at the marked value: back to the
+				// earlier one, so the marking PATCH really moves it and a plan
+				// that kept it known fails the apply, not just the plan check.
+				fake.updatedAt = ""
 				writesBefore = len(fake.writes)
 				publishesBefore = countAction(fake.actions, "publish")
 			},

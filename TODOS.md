@@ -246,8 +246,11 @@
   which `resources.NoNullEntries` wraps), so both packages share it: every
   list argument of a data source carries `nonull.Entries`, and
   `fivenines_metric_query` `filters` / `exclude` carry `nonull.ListValues`,
-  which refuses a null value (it used to be sent as `"filters":{"device":null}`)
-  and a null inside a value's list. `dns_expected_records` moved onto
+  which refuses a null value and a null inside a value's list. A null value
+  used to be sent as `"filters":{"device":null}`, which the server's
+  `Metrics::QueryValidator#validate_filters` reads as `[]` (`Array(nil)`), a
+  real matcher: the refusal says to write `[]` for that, and the README's
+  Upgrading notes say so too. `dns_expected_records` moved onto
   `NoNullEntries` too, and `NoNullElements` is gone
 - The schema walk in `null_list_elements_test.go` now covers every data source,
   the configurable `ListNested` / `SetNested` / `MapNested` attributes

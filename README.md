@@ -768,6 +768,16 @@ That apply needs a token allowed to update the workflow: a read-only token gets
 a `403`. A `fivenines_alert` imported from the dashboard plans the same one-time
 update.
 
+### Upgrading: a null value in `fivenines_metric_query` `filters` or `exclude` is refused
+
+A null element in a data source's list argument, and a null value in
+`fivenines_metric_query` `filters` or `exclude`, are now refused at plan time,
+naming the argument. A null inside a list used to fail the read with an error
+asking to report a provider bug, so no working configuration had one. A null
+`filters` / `exclude` value did work: the API read `device = null` as
+`device = []`. Write `device = []` to keep that query, or remove the key to drop
+the filter.
+
 ## Importing existing resources
 
 Import resources created outside of Terraform:

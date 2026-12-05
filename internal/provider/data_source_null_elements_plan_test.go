@@ -16,7 +16,8 @@ import (
 // the argument and what to write instead, as #97 did for the resources. It
 // used to fail the read with the framework's "report this to the provider
 // developer" conversion error, naming nothing (a list), or be sent to the API
-// as JSON null (a filters value). A data source's attribute validators run
+// as JSON null (a filters value, which the API reads as [], an empty value
+// list: the refusal says to write [] for that). A data source's attribute validators run
 // only in a real plan, so a unit test that calls Read never sees them.
 
 const (
@@ -125,10 +126,11 @@ func nullValueRefused(where, attribute string) *regexp.Regexp {
 		return strings.ReplaceAll(regexp.QuoteMeta(s), " ", `\s+`)
 	}
 	return regexp.MustCompile(`(?s)Null Value.*` + phrase(where+" is null") + `.*` +
-		phrase("Each value of "+attribute+" must be a list of label values: write one there, or leave the key out."))
+		phrase("Each value of "+attribute+" must be a list of label values: write one there ([] for an empty one), or leave the key out."))
 }
 
-// A null filters / exclude value used to be sent as "filters":{"device":null}.
+// A null filters / exclude value used to be sent as "filters":{"device":null},
+// which the API reads as `device = []`.
 func TestMetricQueryDataSourcePlan_NullLabelFilterIsRefused(t *testing.T) {
 	for _, attribute := range []string{"filters", "exclude"} {
 		t.Run(attribute, func(t *testing.T) {

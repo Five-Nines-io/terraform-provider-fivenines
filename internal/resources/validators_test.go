@@ -6,6 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/nonull"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -154,5 +155,60 @@ func TestNoRepeatedIDs(t *testing.T) {
 	resp = runListValidator(v, path.Root("probe_region_ids"), int64List(t, 3, 3))
 	if !resp.Diagnostics.HasError() || resp.Diagnostics[0].Detail() != "probe_region_ids names 3 more than once. "+repeatedIDDetail {
 		t.Errorf("expected the int64 repeat named, got %v", resp.Diagnostics)
+	}
+}
+
+// protects: custom_headers = { Authorization = null } is refused at plan time,
+// at the header's key, instead of marshalling as "" and failing the apply as an
+// inconsistent result.
+// fails_when: NoNullValues stops reporting a null value, reports it at the map
+// rather than the key, loses nullValueDetail (renamed in #102), errors on a
+// null or unknown map or an unknown value, or its description drifts from
+// nonull.ValueDescription, which the schema-walk guard looks for.
+// why_new: no test exercised NoNullValues; the walk only checks it is present.
+// seam: none. no_claim: unit level; the plan-time wiring on custom_headers is
+// the schema walk's to check.
+func TestNoNullValues(t *testing.T) {
+	p := path.Root("custom_headers")
+	run := func(value types.Map) validator.MapResponse {
+		var resp validator.MapResponse
+		NoNullValues().ValidateMap(context.Background(), validator.MapRequest{Path: p, ConfigValue: value}, &resp)
+		return resp
+	}
+	strMap := func(elems map[string]attr.Value) types.Map { return types.MapValueMust(types.StringType, elems) }
+
+	resp := run(strMap(map[string]attr.Value{
+		"Accept":        types.StringValue("application/json"),
+		"Authorization": types.StringNull(),
+	}))
+	if n := resp.Diagnostics.ErrorsCount(); n != 1 {
+		t.Fatalf("expected one error, got %d: %v", n, resp.Diagnostics)
+	}
+	withPath, ok := resp.Diagnostics[0].(diag.DiagnosticWithPath)
+	if !ok || !withPath.Path().Equal(p.AtMapKey("Authorization")) {
+		t.Errorf("expected the error at %s, got %v", p.AtMapKey("Authorization"), resp.Diagnostics[0])
+	}
+	if got := resp.Diagnostics[0].Summary(); got != "Null Value" {
+		t.Errorf("summary: got %q", got)
+	}
+	if got := resp.Diagnostics[0].Detail(); got != nullValueDetail {
+		t.Errorf("detail: got %q, want %q", got, nullValueDetail)
+	}
+	if got := NoNullValues().Description(context.Background()); got != nonull.ValueDescription {
+		t.Errorf("description: got %q, the schema-walk guard looks for %q", got, nonull.ValueDescription)
+	}
+
+	for name, value := range map[string]types.Map{
+		"no null":       strMap(map[string]attr.Value{"Accept": types.StringValue("*/*")}),
+		"empty":         strMap(map[string]attr.Value{}),
+		"null":          types.MapNull(types.StringType),
+		"unknown":       types.MapUnknown(types.StringType),
+		"unknown value": strMap(map[string]attr.Value{"Authorization": types.StringUnknown()}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if resp := run(value); resp.Diagnostics.HasError() {
+				t.Errorf("expected no error, got %v", resp.Diagnostics)
+			}
+		})
 	}
 }

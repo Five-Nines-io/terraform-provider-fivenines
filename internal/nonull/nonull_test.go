@@ -142,8 +142,8 @@ func TestListValues(t *testing.T) {
 		t.Errorf("first error: expected it at %s, got %s", p.AtMapKey("device"), got)
 	}
 	wantValue := `filters["device"] is null. Each value of filters must be a list of label values: write one ` +
-		`there, or leave the key out. A module variable or a for expression that yields null is the usual ` +
-		`source, and {for k, v in <map> : k => v if v != null} filters the nulls out.`
+		`there ([] for an empty one), or leave the key out. A module variable or a for expression that yields ` +
+		`null is the usual source, and {for k, v in <map> : k => v if v != null} filters the nulls out.`
 	if got := resp.Diagnostics[0].Detail(); got != wantValue {
 		t.Errorf("null value detail:\n got %q\nwant %q", got, wantValue)
 	}
@@ -158,8 +158,8 @@ func TestListValues(t *testing.T) {
 	if got := resp.Diagnostics[1].Detail(); !strings.HasPrefix(got, wantElement) {
 		t.Errorf("null element detail:\n got %q\nwant prefix %q", got, wantElement)
 	}
-	if got := v.Description(context.Background()); got != ValueDescription {
-		t.Errorf("description: got %q, the schema-walk guards look for %q", got, ValueDescription)
+	if got := v.Description(context.Background()); got != ListValuesDescription {
+		t.Errorf("description: got %q, the schema-walk guards look for %q", got, ListValuesDescription)
 	}
 
 	for name, value := range map[string]types.Map{

@@ -419,7 +419,7 @@ func NotEmptyList(detail string) validator.List {
 type noNullValuesValidator struct{}
 
 func (v noNullValuesValidator) Description(_ context.Context) string {
-	return "must not contain a null value"
+	return nonull.ValueDescription
 }
 
 func (v noNullValuesValidator) MarkdownDescription(ctx context.Context) string {

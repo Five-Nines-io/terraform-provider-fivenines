@@ -2,12 +2,15 @@ package provider_test
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sort"
 	"testing"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/nonull"
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/provider"
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/resources"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	dschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
@@ -23,23 +26,39 @@ import (
 // then fails as an inconsistent result), sent as JSON null, or refused at
 // apply (or, in a data source, at read) with an error that asks the user to
 // report a provider bug. These fail offline when a new attribute misses it:
-// give it resources.NoNullEntries or nonull.Entries (NoNullValues or
-// nonull.ListValues for a map).
+// give it resources.NoNullEntries or nonull.Entries (NoNullValues for a map
+// of scalars, nonull.ListValues for a map of lists).
 
-// collection is a configurable list, set or map attribute: where it is and the
-// descriptions of its validators.
+// collection is a configurable list, set or map attribute: where it is, the
+// descriptions of its validators, and whether its elements are collections
+// themselves (a map of lists).
 type collection struct {
-	where        string
-	descriptions []string
+	where         string
+	descriptions  []string
+	ofCollections bool
 }
 
+// refusesANull reports whether c carries a validator refusing a null. A
+// collection of collections needs nonull.ListValues, which also looks inside
+// each value: NoNullValues or Entries there would refuse `{ k = null }` and
+// let `{ k = ["a", null] }` through to a read that fails.
 func refusesANull(c collection) bool {
 	for _, d := range c.descriptions {
-		if d == nonull.ElementDescription || d == nonull.ValueDescription {
+		if d == nonull.ListValuesDescription {
+			return true
+		}
+		if !c.ofCollections && (d == nonull.ElementDescription || d == nonull.ValueDescription) {
 			return true
 		}
 	}
 	return false
+}
+
+// holdsCollections reports whether elem, a collection's element type, is a
+// list, set or map itself. nil (a nested attribute's objects) is not.
+func holdsCollections(elem attr.Type) bool {
+	_, ok := elem.(attr.TypeWithElementType)
+	return ok
 }
 
 func describe[V interface{ Description(context.Context) string }](ctx context.Context, validators []V) []string {
@@ -56,9 +75,9 @@ func describe[V interface{ Description(context.Context) string }](ctx context.Co
 // attributes can be anything).
 func resourceCollections(ctx context.Context, prefix string, attrs map[string]rschema.Attribute, blocks map[string]rschema.Block) []collection {
 	var out []collection
-	add := func(where string, configurable bool, descriptions []string) {
+	add := func(where string, configurable bool, descriptions []string, elem attr.Type) {
 		if configurable {
-			out = append(out, collection{where, descriptions})
+			out = append(out, collection{where, descriptions, holdsCollections(elem)})
 		}
 	}
 	for name, a := range attrs {
@@ -66,21 +85,21 @@ func resourceCollections(ctx context.Context, prefix string, attrs map[string]rs
 		configurable := a.IsOptional() || a.IsRequired()
 		switch a := a.(type) {
 		case rschema.ListAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), a.ElementType)
 		case rschema.SetAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), a.ElementType)
 		case rschema.MapAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), a.ElementType)
 		case rschema.SingleNestedAttribute:
 			out = append(out, resourceCollections(ctx, where+".", a.Attributes, nil)...)
 		case rschema.ListNestedAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), nil)
 			out = append(out, resourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
 		case rschema.SetNestedAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), nil)
 			out = append(out, resourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
 		case rschema.MapNestedAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), nil)
 			out = append(out, resourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
 		}
 	}
@@ -101,9 +120,9 @@ func resourceCollections(ctx context.Context, prefix string, attrs map[string]rs
 // dataSourceCollections is resourceCollections for a data source schema.
 func dataSourceCollections(ctx context.Context, prefix string, attrs map[string]dschema.Attribute, blocks map[string]dschema.Block) []collection {
 	var out []collection
-	add := func(where string, configurable bool, descriptions []string) {
+	add := func(where string, configurable bool, descriptions []string, elem attr.Type) {
 		if configurable {
-			out = append(out, collection{where, descriptions})
+			out = append(out, collection{where, descriptions, holdsCollections(elem)})
 		}
 	}
 	for name, a := range attrs {
@@ -111,21 +130,21 @@ func dataSourceCollections(ctx context.Context, prefix string, attrs map[string]
 		configurable := a.IsOptional() || a.IsRequired()
 		switch a := a.(type) {
 		case dschema.ListAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), a.ElementType)
 		case dschema.SetAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), a.ElementType)
 		case dschema.MapAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), a.ElementType)
 		case dschema.SingleNestedAttribute:
 			out = append(out, dataSourceCollections(ctx, where+".", a.Attributes, nil)...)
 		case dschema.ListNestedAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), nil)
 			out = append(out, dataSourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
 		case dschema.SetNestedAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), nil)
 			out = append(out, dataSourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
 		case dschema.MapNestedAttribute:
-			add(where, configurable, describe(ctx, a.Validators))
+			add(where, configurable, describe(ctx, a.Validators), nil)
 			out = append(out, dataSourceCollections(ctx, where+"[*].", a.NestedObject.Attributes, nil)...)
 		}
 	}
@@ -275,5 +294,30 @@ func TestSchemaWalk_SeesNestedCollectionsAndBlocks(t *testing.T) {
 	}
 	if got := unguarded(dataSourceCollections(ctx, "r.", dataSourceSchema.Attributes, dataSourceSchema.Blocks)); !slices.Equal(got, want) {
 		t.Errorf("data source walk:\n got %v\nwant %v", got, want)
+	}
+}
+
+// A map of lists needs nonull.ListValues (the testing review of #102): a
+// validator refusing only a null value, like resources.NoNullValues, would
+// let `{ device = ["sda", null] }` through to a read that fails, and used to
+// satisfy the guard because it shares the "null value" description.
+func TestSchemaWalk_MapOfListsNeedsListValues(t *testing.T) {
+	ctx := context.Background()
+	listOfStrings := types.ListType{ElemType: types.StringType}
+	attrs := map[string]dschema.Attribute{
+		"only_values": dschema.MapAttribute{Optional: true, ElementType: listOfStrings,
+			Validators: []validator.Map{resources.NoNullValues()}},
+		"list_values": dschema.MapAttribute{Optional: true, ElementType: listOfStrings,
+			Validators: []validator.Map{nonull.ListValues("a list of label values", "a label value")}},
+		"scalars": dschema.MapAttribute{Optional: true, ElementType: types.StringType,
+			Validators: []validator.Map{resources.NoNullValues()}},
+	}
+	got := map[string]bool{}
+	for _, c := range dataSourceCollections(ctx, "", attrs, nil) {
+		got[c.where] = refusesANull(c)
+	}
+	want := map[string]bool{"only_values": false, "list_values": true, "scalars": true}
+	if !maps.Equal(got, want) {
+		t.Errorf("guarded: got %v, want %v", got, want)
 	}
 }

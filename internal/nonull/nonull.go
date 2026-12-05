@@ -22,19 +22,28 @@ package nonull
 import (
 	"context"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-// ElementDescription is the description of Entries: the schema-walk guards
-// look for it (or ValueDescription) on every configurable collection.
+// ElementDescription is the description of Entries. The schema-walk guards
+// look for it, ValueDescription or ListValuesDescription on every
+// configurable collection.
 const ElementDescription = "must not contain a null element"
 
-// ValueDescription is the description of ListValues, for a map.
+// ValueDescription is the description of a validator refusing a null value in
+// a map of scalars (resources.NoNullValues).
 const ValueDescription = "must not contain a null value"
+
+// ListValuesDescription is the description of ListValues. It differs from
+// ValueDescription because it says more: the guards require it on a map whose
+// values are lists, where refusing a null value alone would let a null inside
+// a value through.
+const ListValuesDescription = "must not contain a null value, or a null element in a value"
 
 // EntriesValidator refuses a known null element in a list or a set whose
 // entries are ids, numbers, names or objects, where nothing could make a null
@@ -128,7 +137,7 @@ func ListValues(list, entry string) ListValuesValidator {
 }
 
 func (v ListValuesValidator) Description(_ context.Context) string {
-	return ValueDescription
+	return ListValuesDescription
 }
 
 func (v ListValuesValidator) MarkdownDescription(ctx context.Context) string {
@@ -143,17 +152,13 @@ func (v ListValuesValidator) ValidateMap(_ context.Context, req validator.MapReq
 		return
 	}
 	elems := req.ConfigValue.Elements()
-	keys := make([]string, 0, len(elems))
-	for key := range elems {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(elems)) {
 		at := req.Path.AtMapKey(key)
 		elem := elems[key]
 		if elem.IsNull() {
 			resp.Diagnostics.AddAttributeError(at, "Null Value", fmt.Sprintf(
-				"%s is null. Each value of %s must be %s: write one there, or leave the key out. A "+
+				"%s is null. Each value of %s must be %s: write one there ([] for an empty one), or "+
+					"leave the key out. A "+
 					"module variable or a for expression that yields null is the usual source, and "+
 					"{for k, v in <map> : k => v if v != null} filters the nulls out.", at, req.Path, v.list))
 			continue

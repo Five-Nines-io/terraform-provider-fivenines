@@ -30,35 +30,57 @@ import (
 // of scalars, nonull.ListValues for a map of lists).
 
 // collection is a configurable list, set or map attribute: where it is, the
-// descriptions of its validators, and whether its elements are collections
-// themselves (a map of lists).
+// descriptions of its validators, and what its elements are.
 type collection struct {
-	where         string
-	descriptions  []string
-	ofCollections bool
+	where        string
+	descriptions []string
+	elements     elementKind
 }
 
+// elementKind is what a collection holds: scalars or objects, lists (a map of
+// lists), or other collections (a set or a map in a map).
+type elementKind int
+
+const (
+	scalarElements elementKind = iota
+	listElements
+	otherCollectionElements
+)
+
 // refusesANull reports whether c carries a validator refusing a null. A
-// collection of collections needs nonull.ListValues, which also looks inside
-// each value: NoNullValues or Entries there would refuse `{ k = null }` and
-// let `{ k = ["a", null] }` through to a read that fails.
+// collection of lists needs nonull.ListValues, which also looks inside each
+// value: NoNullValues or Entries there would refuse `{ k = null }` and let
+// `{ k = ["a", null] }` through to a read that fails. A collection of sets or
+// maps has nothing to satisfy it yet: ListValues looks inside a list only, so
+// it would pass `{ k = toset(["a", null]) }` through (the adversarial review
+// of #102). Such an attribute needs a validator that looks inside its values.
 func refusesANull(c collection) bool {
 	for _, d := range c.descriptions {
-		if d == nonull.ListValuesDescription {
-			return true
-		}
-		if !c.ofCollections && (d == nonull.ElementDescription || d == nonull.ValueDescription) {
-			return true
+		switch c.elements {
+		case listElements:
+			if d == nonull.ListValuesDescription {
+				return true
+			}
+		case scalarElements:
+			if d == nonull.ListValuesDescription || d == nonull.ElementDescription || d == nonull.ValueDescription {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// holdsCollections reports whether elem, a collection's element type, is a
-// list, set or map itself. nil (a nested attribute's objects) is not.
-func holdsCollections(elem attr.Type) bool {
-	_, ok := elem.(attr.TypeWithElementType)
-	return ok
+// elementsOf classifies elem, a collection's element type. nil (a nested
+// attribute's objects) is a scalar here. A list counts only as the framework's
+// own list type, the one nonull.ListValues reads.
+func elementsOf(elem attr.Type) elementKind {
+	if _, ok := elem.(types.ListType); ok {
+		return listElements
+	}
+	if _, ok := elem.(attr.TypeWithElementType); ok {
+		return otherCollectionElements
+	}
+	return scalarElements
 }
 
 func describe[V interface{ Description(context.Context) string }](ctx context.Context, validators []V) []string {
@@ -77,7 +99,7 @@ func resourceCollections(ctx context.Context, prefix string, attrs map[string]rs
 	var out []collection
 	add := func(where string, configurable bool, descriptions []string, elem attr.Type) {
 		if configurable {
-			out = append(out, collection{where, descriptions, holdsCollections(elem)})
+			out = append(out, collection{where, descriptions, elementsOf(elem)})
 		}
 	}
 	for name, a := range attrs {
@@ -122,7 +144,7 @@ func dataSourceCollections(ctx context.Context, prefix string, attrs map[string]
 	var out []collection
 	add := func(where string, configurable bool, descriptions []string, elem attr.Type) {
 		if configurable {
-			out = append(out, collection{where, descriptions, holdsCollections(elem)})
+			out = append(out, collection{where, descriptions, elementsOf(elem)})
 		}
 	}
 	for name, a := range attrs {
@@ -300,7 +322,9 @@ func TestSchemaWalk_SeesNestedCollectionsAndBlocks(t *testing.T) {
 // A map of lists needs nonull.ListValues (the testing review of #102): a
 // validator refusing only a null value, like resources.NoNullValues, would
 // let `{ device = ["sda", null] }` through to a read that fails, and used to
-// satisfy the guard because it shares the "null value" description.
+// satisfy the guard because it shares the "null value" description. And
+// ListValues satisfies it on a map of lists only: on a map of sets it would
+// check nothing inside a value.
 func TestSchemaWalk_MapOfListsNeedsListValues(t *testing.T) {
 	ctx := context.Background()
 	listOfStrings := types.ListType{ElemType: types.StringType}
@@ -311,12 +335,15 @@ func TestSchemaWalk_MapOfListsNeedsListValues(t *testing.T) {
 			Validators: []validator.Map{nonull.ListValues("a list of label values", "a label value")}},
 		"scalars": dschema.MapAttribute{Optional: true, ElementType: types.StringType,
 			Validators: []validator.Map{resources.NoNullValues()}},
+		// ListValues looks inside a list only, so it guards no map of sets.
+		"set_values": dschema.MapAttribute{Optional: true, ElementType: types.SetType{ElemType: types.StringType},
+			Validators: []validator.Map{nonull.ListValues("a set of label values", "a label value")}},
 	}
 	got := map[string]bool{}
 	for _, c := range dataSourceCollections(ctx, "", attrs, nil) {
 		got[c.where] = refusesANull(c)
 	}
-	want := map[string]bool{"only_values": false, "list_values": true, "scalars": true}
+	want := map[string]bool{"only_values": false, "list_values": true, "scalars": true, "set_values": false}
 	if !maps.Equal(got, want) {
 		t.Errorf("guarded: got %v, want %v", got, want)
 	}

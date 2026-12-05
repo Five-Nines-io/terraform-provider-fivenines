@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/nonull"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -64,17 +65,20 @@ func (d *metricQueryDataSource) Schema(_ context.Context, _ datasource.SchemaReq
 				Description: "Instance UUIDs to query.",
 				ElementType: types.StringType,
 				Optional:    true,
+				Validators:  []validator.List{nonull.Entries("an instance id, such as fivenines_instance.<name>.id")},
 			},
 			"monitors": schema.ListAttribute{
 				Description: "Uptime monitor UUIDs to query, for the `uptime_check_success` and " +
 					"`uptime_response_time_ms` metrics.",
 				ElementType: types.StringType,
 				Optional:    true,
+				Validators:  []validator.List{nonull.Entries("an uptime monitor id, such as fivenines_uptime_monitor.<name>.id")},
 			},
 			"devices": schema.ListAttribute{
 				Description: "Network device UUIDs to query, for the SNMP `network_*` metrics.",
 				ElementType: types.StringType,
 				Optional:    true,
+				Validators:  []validator.List{nonull.Entries("a network device id, such as fivenines_network_device.<name>.id")},
 			},
 			"resource": schema.StringAttribute{
 				Description: "Metric name, for example `cpu_usage`.",
@@ -133,11 +137,13 @@ func (d *metricQueryDataSource) Schema(_ context.Context, _ datasource.SchemaReq
 					"for example `{ device = [\"sda\", \"sdb\"] }`.",
 				ElementType: types.ListType{ElemType: types.StringType},
 				Optional:    true,
+				Validators:  []validator.Map{nonull.ListValues("a list of label values", "a label value")},
 			},
 			"exclude": schema.MapAttribute{
 				Description: "The inverse of `filters`: drop these label values. The same keys apply.",
 				ElementType: types.ListType{ElemType: types.StringType},
 				Optional:    true,
+				Validators:  []validator.Map{nonull.ListValues("a list of label values", "a label value")},
 			},
 			"from": schema.StringAttribute{
 				Description: "Start of the window, ISO 8601. Defaults to one hour ago.",

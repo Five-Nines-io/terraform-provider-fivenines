@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/nonull"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -122,6 +123,7 @@ func (d *vulnerabilitiesDataSource) Schema(_ context.Context, _ datasource.Schem
 				ElementType: types.StringType,
 				Validators: []validator.List{
 					listvalidator.SizeAtLeast(1),
+					nonull.Entries(`"Critical", "High", "Medium", "Low" or "Unknown"`),
 					listvalidator.ValueStringsAre(
 						stringvalidator.OneOf("Critical", "High", "Medium", "Low", "Unknown"),
 					),

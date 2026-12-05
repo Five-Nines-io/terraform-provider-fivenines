@@ -768,6 +768,16 @@ That apply needs a token allowed to update the workflow: a read-only token gets
 a `403`. A `fivenines_alert` imported from the dashboard plans the same one-time
 update.
 
+### Upgrading: a null value in `fivenines_metric_query` `filters` or `exclude` is refused
+
+A null element in a data source's list argument, and a null value in
+`fivenines_metric_query` `filters` or `exclude`, are now refused at plan time,
+naming the argument. A null inside a list used to fail the read with an error
+asking to report a provider bug, so no working configuration had one. A null
+`filters` / `exclude` value did work: the API read `device = null` as
+`device = []`. Write `device = []` to keep that query, or remove the key to drop
+the filter.
+
 ## Importing existing resources
 
 Import resources created outside of Terraform:
@@ -809,6 +819,13 @@ terraform import fivenines_organization.this organization          # the ID is i
 terraform import fivenines_organization_member.lead <membership-id-or-email>
 terraform import fivenines_organization_invitation.new_hire <invitation-id>
 ```
+
+A `fivenines_uptime_monitor` that was a dns monitor and now uses another
+protocol may still hold its `dns_expected_records` (only dns checks read them).
+Configuration generated at import (`terraform plan -generate-config-out`)
+writes them, and the plan refuses a non-empty list on any protocol but dns:
+delete the generated `dns_expected_records` line to keep the records, or write
+`dns_expected_records = []` to clear them.
 
 `fivenines_integration` has no import: the API never returns an integration's
 URL, routing key or tokens, so an imported channel would plan an immediate

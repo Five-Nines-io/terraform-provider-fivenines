@@ -412,7 +412,10 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					"is written once per monitor: after a change of hostname or dns_record_type the " +
 					"records still hold the old answer, so set the new records, or [], in that change. Monitors " +
 					"of other protocols keep the records they held as dns monitors (only dns checks read " +
-					"them): [] is accepted on any protocol and clears them, in the protocol change or later.",
+					"them): [] is accepted on any protocol and clears them, in the protocol change or later. " +
+					"Configuration generated at import (terraform plan -generate-config-out) for such a " +
+					"monitor writes the records it holds, which the plan refuses on a protocol other than " +
+					"dns: delete the generated line to keep them, or write [] to clear them.",
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.StringType,
@@ -421,7 +424,7 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				},
 				Validators: []validator.List{
 					listvalidator.SizeAtMost(50),
-					NoNullElements(),
+					NoNullEntries(`an expected record, such as "192.0.2.10"`),
 					listvalidator.ValueStringsAre(
 						// Characters, not bytes: the API caps `record.length`, a
 						// Ruby String#length, so UTF8LengthAtMost is the match and
@@ -801,8 +804,10 @@ func checkQuorumWithinRegions(plan, config uptimeMonitorModel, state *uptimeMoni
 	distinct := map[int64]bool{}
 	for _, elem := range regions.Elements() {
 		v, ok := elem.(types.Int64)
-		// A null element is no region id (read as one it would be id 0): the
-		// request is the API's to refuse, not a list to count.
+		// A null element never gets here from a configuration: probe_region_ids'
+		// NoNullEntries refuses it at validation, before the plan (#97). Should
+		// one get through, it is no region id (read as one it would be id 0),
+		// so it is not counted and the check stands aside.
 		if !ok || v.IsUnknown() || v.IsNull() {
 			return
 		}

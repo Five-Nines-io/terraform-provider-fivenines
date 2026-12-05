@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/client"
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/nonull"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -66,16 +67,19 @@ func (d *uptimeDataSource) Schema(_ context.Context, _ datasource.SchemaRequest,
 				Description: "Instance UUIDs to measure.",
 				ElementType: types.StringType,
 				Optional:    true,
+				Validators:  []validator.List{nonull.Entries("an instance id, such as fivenines_instance.<name>.id")},
 			},
 			"monitors": schema.ListAttribute{
 				Description: "Uptime monitor UUIDs to measure. Takes precedence over `tasks` and `hosts`.",
 				ElementType: types.StringType,
 				Optional:    true,
+				Validators:  []validator.List{nonull.Entries("an uptime monitor id, such as fivenines_uptime_monitor.<name>.id")},
 			},
 			"tasks": schema.ListAttribute{
 				Description: "Task UUIDs to measure. Takes precedence over `hosts`.",
 				ElementType: types.StringType,
 				Optional:    true,
+				Validators:  []validator.List{nonull.Entries("a task id, such as fivenines_task.<name>.id")},
 			},
 			"from": schema.StringAttribute{
 				Description: "Start of the window, ISO 8601. Defaults to 30 days ago.",

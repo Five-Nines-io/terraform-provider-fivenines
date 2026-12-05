@@ -6,6 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/Five-Nines-io/terraform-provider-fivenines/internal/nonull"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -157,83 +158,57 @@ func TestNoRepeatedIDs(t *testing.T) {
 	}
 }
 
-// #97: a null element in an id, number or name list is refused at plan time,
-// once per attribute at its first null, with the attribute named in the
-// detail (Terraform shows a nested list's error on the whole block). An
-// unknown list or element is left for the apply, when it is known.
-func TestNoNullEntries(t *testing.T) {
-	v := NoNullEntries("a region id")
-	p := path.Root("probe_region_ids")
-	one := types.Int64Value(1)
-	intList := func(elems ...attr.Value) types.List { return types.ListValueMust(types.Int64Type, elems) }
+// protects: custom_headers = { Authorization = null } is refused at plan time,
+// at the header's key, instead of marshalling as "" and failing the apply as an
+// inconsistent result.
+// fails_when: NoNullValues stops reporting a null value, reports it at the map
+// rather than the key, loses nullValueDetail (renamed in #102), errors on a
+// null or unknown map or an unknown value, or its description drifts from
+// nonull.ValueDescription, which the schema-walk guard looks for.
+// why_new: no test exercised NoNullValues; the walk only checks it is present.
+// seam: none. no_claim: unit level; the plan-time wiring on custom_headers is
+// the schema walk's to check.
+func TestNoNullValues(t *testing.T) {
+	p := path.Root("custom_headers")
+	run := func(value types.Map) validator.MapResponse {
+		var resp validator.MapResponse
+		NoNullValues().ValidateMap(context.Background(), validator.MapRequest{Path: p, ConfigValue: value}, &resp)
+		return resp
+	}
+	strMap := func(elems map[string]attr.Value) types.Map { return types.MapValueMust(types.StringType, elems) }
 
-	resp := runListValidator(v, p, intList(one, types.Int64Null(), one, types.Int64Null()))
+	resp := run(strMap(map[string]attr.Value{
+		"Accept":        types.StringValue("application/json"),
+		"Authorization": types.StringNull(),
+	}))
 	if n := resp.Diagnostics.ErrorsCount(); n != 1 {
-		t.Fatalf("expected one error for the attribute, got %d: %v", n, resp.Diagnostics)
+		t.Fatalf("expected one error, got %d: %v", n, resp.Diagnostics)
 	}
 	withPath, ok := resp.Diagnostics[0].(diag.DiagnosticWithPath)
-	if !ok || !withPath.Path().Equal(p.AtListIndex(1)) {
-		t.Errorf("expected the error at the first null, %s, got %v", p.AtListIndex(1), resp.Diagnostics[0])
+	if !ok || !withPath.Path().Equal(p.AtMapKey("Authorization")) {
+		t.Errorf("expected the error at %s, got %v", p.AtMapKey("Authorization"), resp.Diagnostics[0])
 	}
-	want := "probe_region_ids[1] is null (and 1 more null entries). Each entry of probe_region_ids must be " +
-		"a region id: write it there, or leave the entry out. A module variable or a for expression that " +
-		"yields null is the usual source, and [for v in <list> : v if v != null] filters the nulls out."
-	if got := resp.Diagnostics[0].Detail(); got != want {
-		t.Errorf("detail:\n got %q\nwant %q", got, want)
-	}
-	if got := resp.Diagnostics[0].Summary(); got != "Null Element" {
+	if got := resp.Diagnostics[0].Summary(); got != "Null Value" {
 		t.Errorf("summary: got %q", got)
 	}
-
-	nested := path.Root("targets").AtName("hosts")
-	resp = runListValidator(NoNullEntries("an instance id"), nested,
-		types.ListValueMust(types.StringType, []attr.Value{types.StringNull()}))
-	if !resp.Diagnostics.HasError() ||
-		!regexp.MustCompile(`^targets\.hosts\[0\] is null\. Each entry of targets\.hosts must be an instance id:`).
-			MatchString(resp.Diagnostics[0].Detail()) {
-		t.Errorf("expected the nested list named, got %v", resp.Diagnostics)
+	if got := resp.Diagnostics[0].Detail(); got != nullValueDetail {
+		t.Errorf("detail: got %q, want %q", got, nullValueDetail)
+	}
+	if got := NoNullValues().Description(context.Background()); got != nonull.ValueDescription {
+		t.Errorf("description: got %q, the schema-walk guard looks for %q", got, nonull.ValueDescription)
 	}
 
-	for name, value := range map[string]types.List{
-		"no null":          intList(one, types.Int64Value(2)),
-		"empty":            intList(),
-		"null":             types.ListNull(types.Int64Type),
-		"unknown":          types.ListUnknown(types.Int64Type),
-		"unknown elements": intList(types.Int64Unknown(), one),
+	for name, value := range map[string]types.Map{
+		"no null":       strMap(map[string]attr.Value{"Accept": types.StringValue("*/*")}),
+		"empty":         strMap(map[string]attr.Value{}),
+		"null":          types.MapNull(types.StringType),
+		"unknown":       types.MapUnknown(types.StringType),
+		"unknown value": strMap(map[string]attr.Value{"Authorization": types.StringUnknown()}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if resp := runListValidator(v, p, value); resp.Diagnostics.HasError() {
+			if resp := run(value); resp.Diagnostics.HasError() {
 				t.Errorf("expected no error, got %v", resp.Diagnostics)
 			}
 		})
 	}
-
-	t.Run("set", func(t *testing.T) {
-		sp := path.Root("host_ids")
-		run := func(value types.Set) validator.SetResponse {
-			var resp validator.SetResponse
-			NoNullEntries("an instance id").ValidateSet(context.Background(),
-				validator.SetRequest{Path: sp, ConfigValue: value}, &resp)
-			return resp
-		}
-		resp := run(types.SetValueMust(types.StringType, []attr.Value{types.StringValue("a"), types.StringNull()}))
-		if n := resp.Diagnostics.ErrorsCount(); n != 1 {
-			t.Fatalf("expected one error, got %d: %v", n, resp.Diagnostics)
-		}
-		if got, wantPrefix := resp.Diagnostics[0].Detail(), "An entry of host_ids is null. Each entry of host_ids must be an instance id:"; len(got) < len(wantPrefix) || got[:len(wantPrefix)] != wantPrefix {
-			t.Errorf("detail: got %q", got)
-		}
-		for name, value := range map[string]types.Set{
-			"no null":         types.SetValueMust(types.StringType, []attr.Value{types.StringValue("a")}),
-			"null":            types.SetNull(types.StringType),
-			"unknown":         types.SetUnknown(types.StringType),
-			"unknown element": types.SetValueMust(types.StringType, []attr.Value{types.StringUnknown()}),
-		} {
-			t.Run(name, func(t *testing.T) {
-				if resp := run(value); resp.Diagnostics.HasError() {
-					t.Errorf("expected no error, got %v", resp.Diagnostics)
-				}
-			})
-		}
-	})
 }

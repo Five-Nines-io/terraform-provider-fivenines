@@ -142,6 +142,7 @@ func (r *statusPageMaintenanceWindowResource) Schema(_ context.Context, _ resour
 				Optional: true,
 				Validators: []validator.List{
 					listvalidator.SizeAtMost(200),
+					NoNullEntries("an object with item_type and item_id"),
 				},
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{

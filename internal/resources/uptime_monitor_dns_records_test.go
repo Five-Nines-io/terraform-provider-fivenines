@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"cmp"
 	"context"
 	"testing"
 
@@ -13,8 +14,8 @@ import (
 )
 
 // #108: dns_expected_records is Optional+Computed, so an omitted value is the
-// server's, planned from state except where the probe's first check may seed
-// it during the apply.
+// server's, planned from state except where the server or the probe's first
+// check may write it during the apply.
 func TestUptimeMonitorSchema_DNSExpectedRecordsIsComputed(t *testing.T) {
 	a := uptimeMonitorSchema(t).Attributes["dns_expected_records"].(rschema.ListAttribute)
 	if !a.Optional || !a.Computed {
@@ -40,7 +41,7 @@ func TestDNSExpectedRecordsFollowState(t *testing.T) {
 	null := types.ListNull(types.StringType)
 	seeded := stringList(t, "198.51.100.14")
 	empty := stringList(t)
-	proto := func(v string) tftypes.Value {
+	str := func(v string) tftypes.Value {
 		if v == "?" {
 			return tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
 		}
@@ -54,6 +55,8 @@ func TestDNSExpectedRecordsFollowState(t *testing.T) {
 		state         types.List
 		stateProtocol string // "" for a create (no prior state)
 		planProtocol  string // "?" for unknown
+		hostname      string // the configuration's; the state's when ""
+		recordType    string // the same
 		want          types.List
 	}{
 		{
@@ -67,13 +70,39 @@ func TestDNSExpectedRecordsFollowState(t *testing.T) {
 			stateProtocol: "dns", planProtocol: "dns", want: seeded,
 		},
 		{
-			// The server does nothing to the records on a protocol change.
-			name: "seeded records are kept on a move out of dns", config: null, plan: unknown, state: seeded,
-			stateProtocol: "dns", planProtocol: "https", want: seeded,
+			// #114: the PATCH that moves the target forgets the records a
+			// check filled in, and the provider cannot tell them from written ones.
+			name: "records are unknown on a move out of dns", config: null, plan: unknown, state: seeded,
+			stateProtocol: "dns", planProtocol: "https", want: unknown,
 		},
 		{
-			name: "seeded records are kept on a move into dns", config: null, plan: unknown, state: seeded,
-			stateProtocol: "https", planProtocol: "dns", want: seeded,
+			name: "records are unknown on a move into dns", config: null, plan: unknown, state: seeded,
+			stateProtocol: "https", planProtocol: "dns", want: unknown,
+		},
+		{
+			name: "records are unknown under an unknown protocol", config: null, plan: unknown, state: seeded,
+			stateProtocol: "dns", planProtocol: "?", want: unknown,
+		},
+		{
+			name: "records are unknown under a new hostname", config: null, plan: unknown, state: seeded,
+			stateProtocol: "dns", planProtocol: "dns", hostname: "new.example.com", want: unknown,
+		},
+		{
+			name: "records are unknown under an unknown hostname", config: null, plan: unknown, state: seeded,
+			stateProtocol: "dns", planProtocol: "dns", hostname: "?", want: unknown,
+		},
+		{
+			name: "records are unknown under a new record type", config: null, plan: unknown, state: seeded,
+			stateProtocol: "dns", planProtocol: "dns", recordType: "AAAA", want: unknown,
+		},
+		{
+			// The server touches the records of a dns monitor only.
+			name: "records are kept under a new hostname on a tcp monitor", config: null, plan: unknown, state: seeded,
+			stateProtocol: "tcp", planProtocol: "tcp", hostname: "new.example.com", want: seeded,
+		},
+		{
+			name: "a configured value is left alone under a new hostname", config: seeded, plan: seeded, state: seeded,
+			stateProtocol: "dns", planProtocol: "dns", hostname: "new.example.com", want: seeded,
 		},
 		{
 			// Not checked yet, or cleared: the provider cannot tell which, and
@@ -86,7 +115,7 @@ func TestDNSExpectedRecordsFollowState(t *testing.T) {
 			stateProtocol: "https", planProtocol: "dns", want: unknown,
 		},
 		{
-			// A dns result processed after the move still runs the seed.
+			// A dns result processed after the move may still fill them in.
 			name: "empty records on a move out of dns stay unknown", config: null, plan: unknown, state: empty,
 			stateProtocol: "dns", planProtocol: "https", want: unknown,
 		},
@@ -119,15 +148,22 @@ func TestDNSExpectedRecordsFollowState(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			stateRaw := tftypes.NewValue(objType, nil)
 			if tt.stateProtocol != "" {
-				stateRaw = nullObjectValue(t, objType, map[string]tftypes.Value{"protocol": proto(tt.stateProtocol)})
+				stateRaw = nullObjectValue(t, objType, map[string]tftypes.Value{
+					"protocol": str(tt.stateProtocol), "hostname": str("old.example.com"), "dns_record_type": str("A"),
+				})
 			}
-			planRaw := nullObjectValue(t, objType, map[string]tftypes.Value{"protocol": proto(tt.planProtocol)})
+			configRaw := nullObjectValue(t, objType, map[string]tftypes.Value{
+				"protocol":        str(tt.planProtocol),
+				"hostname":        str(cmp.Or(tt.hostname, "old.example.com")),
+				"dns_record_type": str(cmp.Or(tt.recordType, "A")),
+			})
 			req := planmodifier.ListRequest{
 				Path:        path.Root("dns_expected_records"),
 				ConfigValue: tt.config,
 				PlanValue:   tt.plan,
 				StateValue:  tt.state,
-				Plan:        tfsdk.Plan{Schema: s, Raw: planRaw},
+				Config:      tfsdk.Config{Schema: s, Raw: configRaw},
+				Plan:        tfsdk.Plan{Schema: s, Raw: configRaw},
 				State:       tfsdk.State{Schema: s, Raw: stateRaw},
 			}
 			resp := &planmodifier.ListResponse{PlanValue: tt.plan}

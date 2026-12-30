@@ -52,10 +52,14 @@ type uptimeFake struct {
 	versionRows bool
 	writes      []map[string]interface{} // every POST and PATCH body, in order
 
-	// dnsSeed is the answer a dns monitor's first successful check reads, and
+	// dnsSeed is the answer a dns monitor's first successful check reads,
 	// dnsChecked the server's `dns_record_events.any?`: see firstDNSCheck.
-	dnsSeed    []interface{}
-	dnsChecked bool
+	// recordsWritten is `dns_expected_records_pinned_at`: a client wrote the
+	// records, [] on a dns monitor included, so the server neither fills them
+	// in nor forgets them.
+	dnsSeed        []interface{}
+	dnsChecked     bool
+	recordsWritten bool
 	// seedOnWrite runs firstDNSCheck after the next POST or PATCH is stored
 	// and before it answers: the check landing inside the apply, ahead of
 	// its read-back.
@@ -84,9 +88,8 @@ func (f *uptimeFake) switchIPv6Off() {
 }
 
 // firstDNSCheck is Uptime::ResultProcessorJob#detect_dns_record_change for a
-// successful dns check: the first one ever seeds dns_expected_records when the
-// monitor holds none (the server cannot tell [] from never set: it stores both
-// as null), and records an event, so no later check seeds again.
+// successful dns check: the first one of a name seeds dns_expected_records when
+// no client ever sent any, and records an event, so no later check seeds again.
 func (f *uptimeFake) firstDNSCheck() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -97,10 +100,16 @@ func (f *uptimeFake) firstDNSCheckLocked() {
 	if f.mon == nil || f.mon["protocol"] != "dns" || f.dnsChecked {
 		return
 	}
-	if records, _ := f.mon["dns_expected_records"].([]interface{}); len(records) == 0 {
+	if records, _ := f.mon["dns_expected_records"].([]interface{}); len(records) == 0 && !f.recordsWritten {
 		f.mon["dns_expected_records"] = slices.Clone(f.dnsSeed)
 	}
 	f.dnsChecked = true
+}
+
+// target is what a dns check asks: a write that changes it makes the server
+// forget what was seen of the former one (#114).
+func (f *uptimeFake) target() [3]interface{} {
+	return [3]interface{}{f.mon["protocol"], f.mon["hostname"], f.mon["dns_record_type"]}
 }
 
 func (f *uptimeFake) lastWrite() map[string]interface{} {
@@ -136,6 +145,7 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if r.Method == http.MethodPost {
+			f.dnsChecked, f.recordsWritten = false, false
 			f.mon = map[string]interface{}{
 				"id": "mon-uuid", "status": "unknown", "url": nil, "hostname": nil, "port": nil,
 				"http_method": "GET", "ip_version": "auto",
@@ -181,11 +191,25 @@ func (f *uptimeFake) handler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		before := f.target()
+		held, _ := f.mon["dns_expected_records"].([]interface{})
 		for k, v := range attrs {
 			if k == "ip_version" || k == "ip_families" {
 				continue
 			}
 			f.mon[k] = v
+		}
+		dns := f.mon["protocol"] == "dns"
+		records, named := attrs["dns_expected_records"].([]interface{})
+		if none := dns && len(records) == 0; named && (none || !slices.Equal(records, held)) {
+			f.recordsWritten = none || len(records) > 0
+		}
+		if after := f.target(); r.Method == http.MethodPatch && after != before && (dns || after[0] != before[0]) {
+			f.dnsChecked = false
+			f.recordsWritten = f.recordsWritten || len(records) > 0
+			if !f.recordsWritten {
+				f.mon["dns_expected_records"] = []interface{}{}
+			}
 		}
 		if v, ok := attrs["probe_region_ids"].([]interface{}); ok {
 			// The API reads the regions through a join with no ORDER BY: the

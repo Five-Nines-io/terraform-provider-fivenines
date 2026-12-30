@@ -141,11 +141,8 @@ resource "fivenines_uptime_monitor" "test" {
 // Optional+Computed: removing it keeps the records the monitor holds, and []
 // is the clear.
 //
-// Step 1 waits for the monitor's first check before step 3 clears the list
-// (#104). The server auto-seeds the list from the first successful check when
-// it finds it empty and the monitor has no DNS record event yet, so a clear
-// that lands before that check is processed gets re-seeded with the live
-// records, and the refresh after step 3 plans to clear them again.
+// Step 1 waits for the monitor's first check, so that the steps after it are
+// not raced by it (#104).
 func TestAccUptimeMonitor_clearsDNSExpectedRecords(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-monitor")
 
@@ -259,6 +256,55 @@ resource "fivenines_uptime_monitor" "test" {
 	})
 }
 
+// #114 against the live API: the records a check filled in go with the name it
+// asked, so the PATCH that changes the hostname answers [] (or the new name's,
+// when its check lands first). Planning the former name's failed the apply as
+// an inconsistent result. The second name's addresses are its own, so the last
+// step proves that the former name's are gone.
+func TestAccUptimeMonitor_dnsRecordsFollowTheName(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-monitor")
+	addr := "fivenines_uptime_monitor.test"
+
+	dnsConfig := func(hostname string) string {
+		return fmt.Sprintf(providerConfig+`
+resource "fivenines_uptime_monitor" "test" {
+  name            = %[1]q
+  protocol        = "dns"
+  hostname        = %[2]q
+  dns_record_type = "A"
+}
+`, name, hostname)
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckUptimeMonitorDestroyed(),
+		Steps: []resource.TestStep{
+			{
+				Config: dnsConfig("example.com"),
+				Check:  testAccWaitForDNSSeed(t, addr),
+			},
+			{
+				Config: dnsConfig("one.one.one.one"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectUnknownValue(addr, tfjsonpath.New("dns_expected_records")),
+					},
+				},
+				Check: testAccWaitForDNSSeed(t, addr),
+			},
+			{
+				Config: dnsConfig("one.one.one.one"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.TestCheckTypeSetElemAttr(addr, "dns_expected_records.*", "1.1.1.1"),
+			},
+		},
+	})
+}
+
 // testAccWaitForDNSSeed polls a dns monitor until the server has seeded its
 // dns_expected_records from the first successful check, bounded by
 // firstCheckTimeout, and logs how long that took.
@@ -304,20 +350,8 @@ func deref(s *string) string {
 const firstCheckTimeout = 3 * time.Minute
 
 // testAccWaitForFirstCheck polls the monitor until its first successful check
-// has been processed: last_check_at set and last_error still null. A step
-// that clears a dns monitor's pinned dns_expected_records with [] needs it on
-// the step before.
-//
-// That is the point after which the server never auto-seeds
-// dns_expected_records again (Uptime::ResultProcessorJob). Each result is
-// processed under the monitor's result lock, which reloads the monitor, stamps
-// last_check_at and then, for a successful dns check, records the DNS record
-// event in one block; the seed reads the pin from that reload and is gated on
-// the monitor having no event at all. So once last_check_at is visible, the
-// result that set it has already read the pin (here the pinned record, so it
-// does not seed), and every later result waits for its event and finds it.
-// A failed check stamps last_check_at too but records no event and sets
-// last_error, so the wait goes on until a successful one has been processed.
+// has been processed: last_check_at set and last_error still null. A failed
+// check stamps last_check_at too, and sets last_error, so the wait goes on.
 func testAccWaitForFirstCheck(t *testing.T, addr string) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		rs, ok := s.RootModule().Resources[addr]

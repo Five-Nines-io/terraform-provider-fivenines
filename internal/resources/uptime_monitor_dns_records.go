@@ -9,32 +9,28 @@ import (
 )
 
 // dnsExpectedRecordsFollowState is UseStateForUnknown for dns_expected_records
-// (#108), minus the one case where the server can write the records inside
-// the apply: the probe's auto-seed.
+// (#108), minus the cases where the server can write the records inside the
+// apply though the configuration leaves the attribute out and sends nothing:
 //
-// A configuration that leaves the attribute out sends nothing, so the server
-// keeps what it holds, and only two things ever write the records:
+//   - The protocol changes, or the name or the record type of a dns monitor
+//     (#114). Records that its first check filled in belong to the name that
+//     was checked: the PATCH forgets them, and the new name's first check
+//     fills them in again. Records a client wrote are kept. The provider
+//     cannot tell the two apart, so the value stays unknown for both.
+//   - The records of a dns monitor are empty: its first successful check may
+//     land between the refresh and the read-back of this apply and fill them
+//     in. The provider cannot see whether that check already ran.
 //
-//   - a write that sends the key, which this plan does not make;
-//   - Uptime::ResultProcessorJob's seed, after a dns monitor's first
-//     successful check. It writes only when the stored records are empty and
-//     the monitor has no DNS record event at all, and it writes once.
-//
-// A protocol change does not touch them (no callback clears them on a move
-// out of dns), so non-empty prior records are stable and are planned as they
-// are. Empty prior records on a monitor that is, or was until this plan, a dns
-// monitor may be seeded by a check that lands between the refresh and the
-// read-back of this apply: the provider cannot see whether the monitor already
-// has an event, so the value stays unknown there. Planning [] and reading the
-// seed back would fail the apply as an inconsistent result. "Was" covers a
-// dns result processed after the move, in the plan that makes it; a later
-// plan of the non-dns monitor plans its empty records as they are.
+// Planning the prior state there would be "Provider produced inconsistent
+// result after apply". Otherwise nothing else writes them, and the prior state
+// is planned. Under ignore_changes the prior state is the configuration, which
+// no modifier may change: Update hands it back.
 type dnsExpectedRecordsFollowState struct{}
 
 var _ planmodifier.List = dnsExpectedRecordsFollowState{}
 
 func (dnsExpectedRecordsFollowState) Description(context.Context) string {
-	return "Keeps the prior state unless the records are empty on a dns monitor, where the first check may seed them during the apply."
+	return "Keeps the prior state unless the plan changes the protocol, or the monitor is a dns one whose hostname or record type changes or whose records are empty: the server or the first check may then write them during the apply."
 }
 
 func (m dnsExpectedRecordsFollowState) MarkdownDescription(ctx context.Context) string {
@@ -45,18 +41,17 @@ func (dnsExpectedRecordsFollowState) PlanModifyList(ctx context.Context, req pla
 	if !followsState(req.PlanValue, req.StateValue, req.ConfigValue) {
 		return
 	}
-	if len(req.StateValue.Elements()) > 0 {
-		resp.PlanValue = req.StateValue
+	if configMoves(ctx, []string{"protocol"}, req.Config, req.State, &resp.Diagnostics) {
 		return
 	}
-	var planProtocol, stateProtocol types.String
-	d := req.Plan.GetAttribute(ctx, path.Root("protocol"), &planProtocol)
-	d.Append(req.State.GetAttribute(ctx, path.Root("protocol"), &stateProtocol)...)
-	if d.HasError() {
-		// Unknown is the safe answer: the apply reads the value back.
+	// The protocol does not change here: the state's is the plan's.
+	var protocol types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("protocol"), &protocol)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	if planProtocol.IsUnknown() || planProtocol.ValueString() == "dns" || stateProtocol.ValueString() == "dns" {
+	if protocol.ValueString() == "dns" && (len(req.StateValue.Elements()) == 0 ||
+		configMoves(ctx, []string{"hostname", "dns_record_type"}, req.Config, req.State, &resp.Diagnostics)) {
 		return
 	}
 	resp.PlanValue = req.StateValue

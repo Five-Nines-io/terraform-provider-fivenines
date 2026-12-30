@@ -94,7 +94,14 @@ func ipVersionsMayMove(ctx context.Context, config tfsdk.Config, state tfsdk.Sta
 		return true
 	}
 
-	for _, name := range ipVersionsInputs {
+	return configMoves(ctx, ipVersionsInputs, config, state, diags)
+}
+
+// configMoves reports whether the configuration changes one of the named
+// string attributes, in the sense of configChanges. A diagnostic reading
+// either side counts as a change.
+func configMoves(ctx context.Context, names []string, config tfsdk.Config, state tfsdk.State, diags *diag.Diagnostics) bool {
+	for _, name := range names {
 		var configValue, stateValue types.String
 		d := config.GetAttribute(ctx, path.Root(name), &configValue)
 		d.Append(state.GetAttribute(ctx, path.Root(name), &stateValue)...)

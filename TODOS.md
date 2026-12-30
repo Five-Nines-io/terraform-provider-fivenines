@@ -155,13 +155,9 @@
 - Fixed in #108: the attribute is Optional+Computed. Left out, it is not sent
   (create or update) and reads back what the server holds, the first check's
   seed included, with no diff; `[]` clears; a list pins.
-  `dnsExpectedRecordsFollowState` plans the prior records, except empty ones on
-  a monitor that is or was dns in that plan, which stay unknown because the
-  seed may land inside the apply. Removing the attribute no longer clears
-  (README "Upgrading")
-- Residual, server-side: `[]` on a monitor whose first successful check has not
-  run is seeded over once (the server stores `[]` as null, like never set), and
-  a move out of dns keeps the records
+  `dnsExpectedRecordsFollowState` plans the prior records, except where the
+  server or the first check may write them inside the apply (#114). Removing the
+  attribute no longer clears (README "Upgrading")
 - Found by: /ship api-contract + red team, 2026-09-04
 
 ### The ETag race is now destructive, not just loud

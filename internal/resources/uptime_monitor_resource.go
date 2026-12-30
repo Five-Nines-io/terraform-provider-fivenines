@@ -70,7 +70,8 @@ var protocolRequirements = map[string][]string{
 //
 // dns_expected_records is the exception: Optional+Computed since #108, it is
 // sent only when configured and never cleared by its absence, so leaving it
-// out of a non-dns monitor keeps the records it held as a dns monitor. A list
+// out of a non-dns monitor keeps the records written while it was a dns one (the
+// server clears those a check filled in, #114). A list
 // is refused because no other protocol reads it (dnsExpectedRecordsNotUsed);
 // [] is accepted on any protocol, as the clear (forbiddenProtocolAttributes).
 var protocolForbidden = map[string][]string{
@@ -178,8 +179,9 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 				Description: `Protocol: "https", "tcp", "icmp", or "dns". Can be changed in place; ` +
 					`the attributes the new protocol requires must be set in the same plan. Switching ` +
 					`clears the attributes the new protocol does not use (port, keyword, ` +
-					`dns_record_type, custom_headers, custom_body, content_type). url, hostname and ` +
-					`dns_expected_records are computed and are retained across the switch.`,
+					`dns_record_type, custom_headers, custom_body, content_type), and the ` +
+					`dns_expected_records that a check filled in. url and hostname are computed and are ` +
+					`retained across the switch.`,
 				Required: true,
 				Validators: []validator.String{
 					stringvalidator.OneOf("https", "tcp", "icmp", "dns"),
@@ -406,16 +408,16 @@ func (r *uptimeMonitorResource) Schema(_ context.Context, _ resource.SchemaReque
 					"Left out, the provider sends nothing and reads back what the monitor holds, without " +
 					"planning a change: on a new dns monitor that is the baseline the probe auto-seeds " +
 					"from its first successful check, and removing the attribute later keeps the current " +
-					"records. Set it to [] to clear the records. On a monitor whose first successful " +
-					"check has not run yet, that check still seeds them once (the server cannot tell [] " +
-					"from never set), so the next plan clears them again and they stay cleared. The seed " +
-					"is written once per monitor: after a change of hostname or dns_record_type the " +
-					"records still hold the old answer, so set the new records, or [], in that change. Monitors " +
-					"of other protocols keep the records they held as dns monitors (only dns checks read " +
-					"them): [] is accepted on any protocol and clears them, in the protocol change or later. " +
+					"records. That baseline goes with the name it was read from: a change of hostname, " +
+					"dns_record_type or protocol clears it, and the next successful dns check fills in the " +
+					"new one. A list set here stays as written: set the new records in the same change. " +
+					"Set it to [] to expect no record in particular: the records are cleared, and no check " +
+					"fills them in. A monitor of another protocol may still hold records set while it was a dns " +
+					"monitor (only dns checks read them): [] is accepted on any protocol and clears them, in " +
+					"the protocol change or later. " +
 					"Configuration generated at import (terraform plan -generate-config-out) for such a " +
 					"monitor writes the records it holds, which the plan refuses on a protocol other than " +
-					"dns: delete the generated line to keep them, or write [] to clear them.",
+					"dns: delete the generated line, or write [] to clear them.",
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.StringType,
@@ -601,8 +603,8 @@ func (r *uptimeMonitorResource) ValidateConfig(ctx context.Context, req resource
 // dns_expected_records, which, unlike the others, is not cleared when it is
 // left out (#108).
 const dnsExpectedRecordsNotUsed = "%q monitors do not use \"dns_expected_records\": only dns checks read it. " +
-	"Remove it from the configuration, which keeps any records the monitor held as a dns monitor, or " +
-	"set dns_expected_records = [] to clear them."
+	"Remove it from the configuration, or set dns_expected_records = [] to clear any records the monitor " +
+	"still holds from when it was a dns monitor."
 
 // addPostOnlyErrors reports the post-only attributes that are not already
 // covered by a protocol diagnostic. On a non-https protocol both of them are
@@ -1198,8 +1200,8 @@ func (r *uptimeMonitorResource) Update(ctx context.Context, req resource.UpdateR
 	// dns_expected_records is Optional+Computed (#108): it goes only when the
 	// configuration sets it, [] included, which clears the records. A
 	// configuration that leaves it out plans the prior state or unknown
-	// (dnsExpectedRecordsFollowState) and sends no key, so the records the
-	// probe seeded survive. Whether to send is read from the configuration (a
+	// (dnsExpectedRecordsFollowState) and sends no key, so the records are the
+	// server's to keep or to forget. Whether to send is read from the configuration (a
 	// planned prior state looks the same as a configured list, and re-sending
 	// it would overwrite a seed that landed after the refresh); what to send
 	// is the plan's value, which under `ignore_changes` is the prior state,
@@ -1300,7 +1302,14 @@ func (r *uptimeMonitorResource) Update(ctx context.Context, req resource.UpdateR
 		}
 	}
 
+	planned := plan.DNSExpectedRecords
 	r.mapToState(ctx, monitor, &plan, &resp.Diagnostics)
+	if configRecords.IsNull() && !planned.IsUnknown() {
+		// Terraform expects back what it planned, which under ignore_changes is
+		// the prior records whatever this apply moves. Sending them instead would
+		// hold a new name to the former one's; the next refresh reads the server's.
+		plan.DNSExpectedRecords = planned
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
